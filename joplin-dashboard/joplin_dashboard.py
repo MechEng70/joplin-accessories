@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -21,6 +22,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 
 import done_snapshot
+import owner_bulk
 import branding
 import task_edit as te
 import themes
@@ -60,6 +62,8 @@ AUTH_COOKIE_MAX_AGE = 400 * 24 * 3600  # browsers cap cookie lifetime at 400 day
 
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE") or Path(__file__).parent / "settings.json")
 # Custom themes and uploaded backgrounds live next to settings.json (/data/themes in Docker).
+# Every owner change written to Joplin is logged here, one JSON object per line (undo reads it).
+OWNER_LOG = Path(os.getenv("OWNER_LOG") or SETTINGS_FILE.parent / "owner_changes.jsonl")
 BRANDING_DIR = Path(os.getenv("BRANDING_DIR") or SETTINGS_FILE.parent / "branding")
 THEMES_DIR = Path(os.getenv("THEMES_DIR") or SETTINGS_FILE.parent / "themes")
 
@@ -1035,6 +1039,15 @@ def _task_write_locked(op):
     if not tid or not note_id:
         return jsonify({"ok": False, "error": "Missing id or note id"}), 400
 
+    owner = None
+    if op == "owner":
+        try:
+            owner = te.clean_owner_name(data.get("owner"))
+        except ValueError as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+        if tid.startswith("todo-"):
+            return jsonify({"ok": False, "error": "A to-do note has no owner field"}), 400
+
     iso = None
     if op == "due":
         if "due" not in data:
@@ -1068,7 +1081,8 @@ def _task_write_locked(op):
 
     body = note.get("body", "")
     try:
-        new_body, new_text = te.edit_body(body, tid, text, op, iso)
+        idx = te.locate_line(body, tid, text)
+        new_body, new_text = te.edit_body(body, tid, text, op, iso, owner=owner)
     except te.TaskLineError as e:
         return _conflict(str(e))
 
@@ -1078,10 +1092,31 @@ def _task_write_locked(op):
         except Exception as e:
             return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
         snapshot_set_body(note_id, new_body)
+        if op == "owner":
+            _log_owner_changes("assign", f"single-{secrets.token_hex(4)}", note_id,
+                               [(body.splitlines()[idx], new_body.splitlines()[idx])])
 
     due, due_text = te.parse_due(new_text)
-    return jsonify({"ok": True, "text": new_text,
-                    "due": due.isoformat() if due else None, "due_text": due_text})
+    out = {"ok": True, "text": new_text,
+           "due": due.isoformat() if due else None, "due_text": due_text}
+    if op == "owner":
+        out["owners"] = _owners_for(new_text)
+    return jsonify(out)
+
+
+def _owners_for(text):
+    """Owners a task line reads as, after the alias map (what the UI shows)."""
+    return te.apply_aliases(te.normalize_owners(tp.extract_owners(text)), owner_aliases(load_settings()))
+
+
+def _log_owner_changes(kind, merge_id, note_id, pairs):
+    """Record written lines. A failing log never undoes the write; it is reported in the server log."""
+    try:
+        owner_bulk.append_log(OWNER_LOG, [
+            {"merge_id": merge_id, "kind": kind, "ts": owner_bulk.now_iso(), "note_id": note_id,
+             "old_line": old, "new_line": new} for old, new in pairs])
+    except OSError as e:
+        app.logger.error("could not write %s: %s", OWNER_LOG, e)
 
 
 @app.route("/api/task/complete", methods=["POST"])
@@ -1094,6 +1129,115 @@ def api_task_complete():
 @require_write_auth
 def api_task_due():
     return _task_write("due")
+
+
+@app.route("/api/task/owner", methods=["POST"])
+@require_write_auth
+def api_task_owner():
+    return _task_write("owner")
+
+
+# ── Bulk owner changes: plan (no writes), then apply one note at a time ───────
+
+def _bulk_tasks(data):
+    """Validated [{tid, note_id, text}] from a request, or an error string."""
+    raw = data.get("tasks")
+    if not isinstance(raw, list) or not raw:
+        return None, "No tasks given"
+    if len(raw) > owner_bulk.MAX_TASKS:
+        return None, f"Too many tasks (max {owner_bulk.MAX_TASKS})"
+    out, seen = [], set()
+    for t in raw:
+        if not isinstance(t, dict) or not all(isinstance(t.get(k), str) and t.get(k) for k in ("id", "note_id")):
+            return None, "Each task needs an id and a note id"
+        text = t.get("text")
+        if text is not None and not isinstance(text, str):
+            return None, "Task text must be text"
+        key = (t["note_id"], t["id"])
+        if key not in seen:
+            seen.add(key)
+            out.append({"tid": t["id"].strip(), "note_id": t["note_id"].strip(), "text": (text or "").strip() or None})
+    return out, None
+
+
+@app.route("/api/owners/plan", methods=["POST"])
+@require_write_auth
+def api_owners_plan():
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        owner = te.clean_owner_name(data.get("assign_to"))
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    tasks, err = _bulk_tasks(data)
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
+    try:
+        notes = {n["id"]: n for n in (joplin_snapshot()["notes"] or [])}
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
+    items, skipped, per_note, examples = [], [], {}, []
+    for t in tasks:
+        if t["tid"].startswith("todo-"):
+            skipped.append({"text": t["text"] or t["tid"], "reason": "A to-do note has no owner field"})
+            continue
+        items.append(t)
+        note = notes.get(t["note_id"]) or {}
+        per_note.setdefault(t["note_id"], {"note_id": t["note_id"], "title": note.get("title") or t["note_id"], "count": 0})
+        per_note[t["note_id"]]["count"] += 1
+        if len(examples) < 3 and note:
+            try:
+                lines = (note.get("body") or "").splitlines()
+                idx = te.locate_line(note.get("body") or "", t["tid"], t["text"])
+                examples.append({"note": per_note[t["note_id"]]["title"], "old": lines[idx],
+                                 "new": te.set_owner_line(lines[idx], owner)})
+            except te.TaskLineError:
+                pass
+    if not items:
+        return jsonify({"ok": False, "error": "Nothing to assign"}), 400
+    pid = owner_bulk.PLANS.put({"kind": "assign", "owner": owner, "items": items})
+    return jsonify({"ok": True, "plan_id": pid, "owner": owner, "lines": len(items),
+                    "notes": list(per_note.values()), "examples": examples, "skipped": skipped})
+
+
+@app.route("/api/owners/apply", methods=["POST"])
+@require_write_auth
+def api_owners_apply():
+    data = request.get_json(force=True, silent=True) or {}
+    plan = owner_bulk.PLANS.get(str(data.get("plan_id") or ""))
+    if not plan:
+        return jsonify({"ok": False, "error": "This plan expired. Start again."}), 404
+    note_id = str(data.get("note_id") or "")
+    items = [i for i in plan["items"] if i["note_id"] == note_id]
+    if not items:
+        return jsonify({"ok": False, "error": "That note is not part of the plan"}), 404
+    with _write_lock:
+        if note_id in plan["applied"]:
+            return jsonify({"ok": True, "changed": 0, "skipped": [], "already": True})
+        try:
+            note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,body"})
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
+        body = note.get("body", "")
+        cur, pairs, skipped = body, [], []
+        for it in items:
+            try:
+                idx = te.locate_line(cur, it["tid"], it["text"])
+                old = cur.splitlines()[idx]
+                cur, _ = te.edit_body(cur, it["tid"], it["text"], "owner", owner=plan["owner"])
+                new = cur.splitlines()[idx]
+                if new != old:
+                    pairs.append((old, new))
+            except te.TaskLineError as e:
+                skipped.append({"text": it["text"] or it["tid"], "reason": f"Changed in Joplin ({e})"})
+        if cur != body:
+            try:
+                joplin_request("PUT", f"notes/{note_id}", json_body={"body": cur})
+            except Exception as e:
+                return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+            snapshot_set_body(note_id, cur)
+            _log_owner_changes(plan["kind"], data["plan_id"], note_id, pairs)
+        plan["applied"].add(note_id)
+    return jsonify({"ok": True, "changed": len(pairs), "skipped": skipped})
 
 
 if __name__ == "__main__":

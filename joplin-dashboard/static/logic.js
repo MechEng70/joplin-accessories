@@ -149,6 +149,32 @@
     };
   }
 
+  // Names offered by the Assign picker: me first, then by task count. Never Unassigned.
+  function knownPeople(tasks, me) {
+    const counts = {};
+    tasks.forEach((t) => (t.owners || []).forEach((o) => { if (o !== 'Unassigned') counts[o] = (counts[o] || 0) + 1; }));
+    const names = Object.keys(counts).filter((n) => n !== me).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b));
+    return [me, ...names];
+  }
+
+  // Open Unassigned tasks a bulk assign can change. Native Joplin to-dos have no owner field.
+  function bulkTargets(tasks) {
+    const open = tasks.filter((t) => !t.done && (t.owners || []).includes('Unassigned'));
+    return { tasks: open.filter((t) => !String(t.id).startsWith('todo-')), native: open.filter((t) => String(t.id).startsWith('todo-')).length };
+  }
+
+  // Same rules as the server's clean_owner_name, for the ones the picker can check at once.
+  function checkOwnerName(raw) {
+    const n = String(raw == null ? '' : raw).trim();
+    if (!n) return { ok: false, error: 'Type a name' };
+    if (n.length > 60) return { ok: false, error: 'Name is too long (max 60 characters)' };
+    if (/[,;()<>\u0000-\u001f]/.test(n)) return { ok: false, error: 'Name cannot contain commas, semicolons, brackets or line breaks' };
+    if (n.toLowerCase() === 'unassigned') return { ok: false, error: 'Pick a person, not Unassigned' };
+    return { ok: true, name: n };
+  }
+
+  const bulkPayload = (tasks, name) => ({ assign_to: name, tasks: tasks.map((t) => ({ id: t.id, note_id: t.note_id, text: t.text })) });
+
   // Open and overdue counts for one person (tasks already filtered by notebook).
   function ownerSummary(tasks, owner, today) {
     const mine = tasks.filter((t) => !t.done && (t.owners || []).includes(owner));
@@ -342,7 +368,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { checkOwnerName, knownPeople, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

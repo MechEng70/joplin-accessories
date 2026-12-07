@@ -241,6 +241,57 @@ def clear_due_line(line):
     return _rebuild(m, m.group("mark"), body, eol)
 
 
+# ── Owner ─────────────────────────────────────────────────────────────────────
+
+_OWNER_KEY_RE = re.compile(r'\bowner\s*:\s*', re.I)
+_OWNER_END_RE = re.compile(r',\s*(?:due|priority|status)\s*:|;', re.I)
+MAX_OWNER_NAME = 60
+
+
+def clean_owner_name(name):
+    """A name safe to write as 'Owner: <name>'. Raises ValueError (message is safe to show)."""
+    import task_parser as tp
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Name is empty")
+    n = name.strip()
+    if len(n) > MAX_OWNER_NAME:
+        raise ValueError(f"Name is too long (max {MAX_OWNER_NAME} characters)")
+    if re.search(r'[,;()<>\x00-\x1f]', n) or '<!--' in n or '-->' in n:
+        raise ValueError("Name cannot contain commas, semicolons, brackets or line breaks")
+    if tp._is_unassigned_name(n) or n.lower() == "unassigned":
+        raise ValueError("That name counts as unassigned")
+    return n
+
+
+def set_owner_line(line, name):
+    """Write 'Owner: name' into one task line, keeping due: and the tid marker.
+    Replaces the whole owner value (empty, placeholder, one name or several).
+    No parenthetical yet: appends ' (Owner: name)' after the text."""
+    name = clean_owner_name(name)
+    content, eol, m = split_line(line)
+    if not m:
+        raise TaskLineError("not a task line")
+    body = m.group("body")
+    g = _meta_group(body)
+    if g:
+        inner = g.group(0)[1:-1]
+        base = g.start() + 1
+        k = _OWNER_KEY_RE.search(inner)
+        if k:
+            rest = inner[k.end():]
+            e = _OWNER_END_RE.search(rest)
+            cut = e.start() if e else len(rest)
+            raw = rest[:cut]
+            new_inner = inner[:k.end()] + name + raw[len(raw.rstrip()):] + rest[cut:]
+        else:
+            new_inner = f"Owner: {name}, " + inner.lstrip()
+        body = body[:base] + new_inner + body[base + len(inner):]
+    else:
+        stripped = body.rstrip()
+        body = f"{stripped} (Owner: {name}){body[len(stripped):]}"
+    return _rebuild(m, m.group("mark"), body, eol)
+
+
 def set_done_line(line):
     content, eol, m = split_line(line)
     if not m:
@@ -287,7 +338,7 @@ def locate_line(body, tid, text=None):
     raise TaskLineError("line not found")
 
 
-def edit_body(body, tid, text, op, iso=None):
+def edit_body(body, tid, text, op, iso=None, owner=None):
     """Apply op ('due', 'clear', 'done') to one task line of a note body.
     Returns (new_body, new_line_text). Every other line is untouched.
     Raises TaskLineError when the line changed."""
@@ -300,6 +351,8 @@ def edit_body(body, tid, text, op, iso=None):
         new = clear_due_line(old)
     elif op == "done":
         new = set_done_line(old)
+    elif op == "owner":
+        new = set_owner_line(old, owner)
     else:
         raise ValueError(op)
     lines[idx] = new

@@ -161,6 +161,71 @@ class OwnerRuleTests(unittest.TestCase):
                          ["Laura Williams", "Unassigned"])
 
 
+class SetOwnerTests(unittest.TestCase):
+    def own(self, line, name="Laura"):
+        return te.set_owner_line(line, name)
+
+    def test_no_metadata_appends_owner_before_the_tid(self):
+        self.assertEqual(self.own("- [ ] Test B <!-- tid:abc123 -->\n"),
+                         "- [ ] Test B (Owner: Laura) <!-- tid:abc123 -->\n")
+        self.assertEqual(self.own("- [ ] Test B"), "- [ ] Test B (Owner: Laura)")
+
+    def test_due_only_paren_gets_owner_first_and_keeps_due(self):
+        self.assertEqual(self.own("- [ ] A (due: 2026-12-08) <!-- tid:abc123 -->"),
+                         "- [ ] A (Owner: Laura, due: 2026-12-08) <!-- tid:abc123 -->")
+        self.assertEqual(self.own("- [ ] A (Due: May 14, 2026)"), "- [ ] A (Owner: Laura, Due: May 14, 2026)")
+
+    def test_empty_or_placeholder_owner_is_replaced_and_due_kept(self):
+        self.assertEqual(self.own("- [ ] A (Owner: , due: 2026-12-08)"), "- [ ] A (Owner: Laura, due: 2026-12-08)")
+        self.assertEqual(self.own("- [ ] A (Owner: )"), "- [ ] A (Owner: Laura)")
+        self.assertEqual(self.own("- [ ] A (Owner: Not specified, due: 2026-12-08)"), "- [ ] A (Owner: Laura, due: 2026-12-08)")
+        self.assertEqual(self.own("- [ ] A (Owner: Speaker 2 drafts, Speaker 1 structures, Due: 5/3/2026)"),
+                         "- [ ] A (Owner: Laura, Due: 5/3/2026)")
+
+    def test_whole_owner_value_is_replaced(self):
+        self.assertEqual(self.own("- [ ] A (Owner: Katie & Jason, due: 2026-12-08) <!-- tid:abc123 -->"),
+                         "- [ ] A (Owner: Laura, due: 2026-12-08) <!-- tid:abc123 -->")
+        self.assertEqual(self.own("- [ ] A (Owner: Jason)"), "- [ ] A (Owner: Laura)")
+
+    def test_prefix_style_owner_gets_an_explicit_owner_that_wins(self):
+        import task_parser as tp
+        out = self.own("- [ ] **Katie:** call them <!-- tid:abc123 -->")
+        self.assertEqual(out, "- [ ] **Katie:** call them (Owner: Laura) <!-- tid:abc123 -->")
+        self.assertEqual(tp.extract_owners("**Katie:** call them (Owner: Laura)"), ["Laura"])
+
+    def test_result_reads_back_with_the_same_due_and_owner(self):
+        import task_parser as tp
+        for line in ("- [ ] A", "- [ ] A (due: 2026-12-08)", "- [ ] A (Owner: , due: Monday 2026-12-08)",
+                     "- [ ] A (Owner: Speaker 1, Due: not specified)"):
+            new = self.own(line)
+            body = te.split_line(new)[2].group("body")
+            self.assertEqual(tp.extract_owners(body), ["Laura"], line)
+            self.assertEqual(te.parse_due(body), te.parse_due(te.split_line(line)[2].group("body")), line)
+
+    def test_eol_kept_and_other_lines_untouched(self):
+        self.assertEqual(self.own("- [ ] A\r\n"), "- [ ] A (Owner: Laura)\r\n")
+        body = "x\n- [ ] A <!-- tid:abc123 -->\n- [ ] B <!-- tid:def456 -->\n"
+        new, text = te.edit_body(body, "abc123", None, "owner", owner="Laura")
+        self.assertEqual(new, "x\n- [ ] A (Owner: Laura) <!-- tid:abc123 -->\n- [ ] B <!-- tid:def456 -->\n")
+        self.assertEqual(text, "A (Owner: Laura)")
+
+    def test_same_owner_again_changes_nothing(self):
+        line = "- [ ] A (Owner: Laura, due: 2026-12-08) <!-- tid:abc123 -->"
+        self.assertEqual(self.own(line), line)
+
+    def test_not_a_task_line(self):
+        with self.assertRaises(te.TaskLineError):
+            self.own("just text")
+
+    def test_name_rules(self):
+        self.assertEqual(te.clean_owner_name("  Laura Williams "), "Laura Williams")
+        for bad in ("", "  ", None, "x" * 61, "A, B", "A;B", "A (B)", "A<B", "a\nb", "a <!-- b", "Unassigned", "Speaker 2", "team", "not specified"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                te.clean_owner_name(bad)
+        self.assertEqual(te.clean_owner_name("x" * 60), "x" * 60)
+        self.assertEqual(te.clean_owner_name("O'Brien-Smith"), "O'Brien-Smith")
+
+
 class OwnerAliasTests(unittest.TestCase):
     A = {"katie": "Katie Pitz", "k pitz": "Katie Pitz"}
 

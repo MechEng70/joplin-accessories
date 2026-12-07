@@ -46,7 +46,7 @@
   <span id="clients" class="desk" style="display:contents"></span>
 </nav>
 
-<p class="ohdr" id="ohdr" hidden></p>
+<p class="ohdr" id="ohdr" hidden><span id="ohtxt"></span><button class="chip" id="bulkAssign" hidden>Assign all shown to…</button></p>
 
 <div class="banner" id="banner" role="alert" hidden></div>
 
@@ -96,6 +96,29 @@
     </header>
     <p class="sample" id="nbmsg"></p>
     <div id="nblist"></div>
+  </section>
+</div>
+
+<div class="sheetwrap" id="asheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="ah">
+    <header>
+      <h2 id="ah">Assign to…</h2>
+      <span class="sheetbtns"><button class="chip" id="acancel">Cancel</button><button class="chip primary" id="adone" disabled>Done</button></span>
+    </header>
+    <p class="sample" id="asub"></p>
+    <div class="plist" id="aList" role="group" aria-label="People"></div>
+    <label class="fld">New name…<input type="text" id="aNew" maxlength="60" autocomplete="off" placeholder="New name…"></label>
+    <div class="apwarn" id="aErr" role="alert"></div>
+  </section>
+</div>
+
+<div class="sheetwrap" id="csheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="ch">
+    <header>
+      <h2 id="ch">Confirm</h2>
+      <span class="sheetbtns"><button class="chip" id="ccancel">Cancel</button><button class="chip primary" id="cok">Confirm</button></span>
+    </header>
+    <div id="cbody"></div>
   </section>
 </div>
 

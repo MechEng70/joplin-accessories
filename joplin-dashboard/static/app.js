@@ -65,9 +65,9 @@
 
   // ── Pending writes (4 s undo window) ───────────────────────────────────────
   function payload(item, t) {
-    return item.op === 'done'
-      ? { url: '/api/task/complete', body: { tid: t.id, source_note_id: t.note_id, text: t.text } }
-      : { url: '/api/task/due', body: { id: t.id, source_note_id: t.note_id, text: t.text, due: item.after.due } };
+    if (item.op === 'done') return { url: '/api/task/complete', body: { tid: t.id, source_note_id: t.note_id, text: t.text } };
+    if (item.op === 'owner') return { url: '/api/task/owner', body: { id: t.id, source_note_id: t.note_id, text: t.text, owner: item.after.owners[0] } };
+    return { url: '/api/task/due', body: { id: t.id, source_note_id: t.note_id, text: t.text, due: item.after.due } };
   }
 
   async function sendItem(item) {
@@ -91,6 +91,7 @@
       if (t && !Q.has(t.id)) {
         t.text = res.body.text || t.text;
         if (item.op === 'due') t.due_text = res.body.due_text || null;
+        if (item.op === 'owner' && res.body.owners) t.owners = res.body.owners;
       }
       return;
     }
@@ -105,13 +106,17 @@
   // Show a change at once, hold the write for the undo window.
   function change(entries, label) {
     if (!canWrite()) return;
-    const items = entries.map(({ task, op, due }) => {
+    // An owner change and a date change on one task are different writes: never let one swallow the other.
+    const clash = entries.find(({ task, op }) => { const q = Q.items().find((i) => i.id === task.id); return q && (q.op === 'owner') !== (op === 'owner'); });
+    if (clash) return note('Wait a moment: the last change to that task is still saving');
+    const items = entries.map(({ task, op, due, owner }) => {
       const queued = Q.items().find((i) => i.id === task.id);
       if (queued) Object.assign(task, queued.prev); // a second change replaces the first
-      const prev = { due: task.due, due_text: task.due_text, done: task.done };
+      const prev = { due: task.due, due_text: task.due_text, done: task.done, owners: task.owners };
       if (op === 'done') task.done = true;
+      else if (op === 'owner') task.owners = [owner];
       else { task.due = due; task.due_text = null; }
-      return { id: task.id, op, prev, after: { due: task.due, due_text: task.due_text, done: task.done } };
+      return { id: task.id, op, prev, after: { due: task.due, due_text: task.due_text, done: task.done, owners: task.owners } };
     });
     Q.push(items);
     render();
@@ -213,7 +218,7 @@
       <button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : ''}></button>
       <div class="tx">${mdInline(t.title)}</div>
       <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${hideDue && t.due ? '' : whenHTML(t)}</div>
-      <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button></div>
+      <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button>${String(t.id).startsWith('todo-') ? '' : '<button data-act="assign">Assign…</button>'}</div>
     </article>`;
   }
 
@@ -433,6 +438,99 @@
     $('sCalV').textContent = !d || !d.calendar_configured ? 'Not set' : cal.error ? 'Error' : 'OK';
   }
 
+  // ── Assign: picker, single assign, bulk assign ─────────────────────────────
+  // pickPerson resolves to a name, or null when cancelled. Used by Assign… and Assign all.
+  let pickDone = null, pickSel = '';
+  function pickPerson({ title, sub }) {
+    $('ah').textContent = title;
+    $('asub').textContent = sub || '';
+    $('aNew').value = '';
+    $('aErr').textContent = '';
+    pickSel = '';
+    $('aList').innerHTML = L.knownPeople(S.tasks, ME).map((n) => `<button class="pbtn" data-p="${esc(n)}" aria-pressed="false">${esc(n)}</button>`).join('');
+    $('adone').disabled = true;
+    $('asheet').hidden = false;
+    $('aNew').blur();
+    return new Promise((resolve) => { pickDone = resolve; });
+  }
+  function closePick(v) { $('asheet').hidden = true; const r = pickDone; pickDone = null; if (r) r(v); }
+  const pickChoice = () => ($('aNew').value.trim() ? $('aNew').value : pickSel);
+  function pickRefresh() {
+    $('aList').querySelectorAll('.pbtn').forEach((b) => b.setAttribute('aria-pressed', !$('aNew').value.trim() && b.dataset.p === pickSel));
+    $('adone').disabled = !pickChoice().trim();
+    $('aErr').textContent = '';
+  }
+  $('aList').onclick = (e) => { const b = e.target.closest('.pbtn'); if (b) { pickSel = b.dataset.p; $('aNew').value = ''; pickRefresh(); } };
+  $('aNew').oninput = pickRefresh;
+  $('acancel').onclick = () => closePick(null);
+  $('asheet').addEventListener('click', (e) => { if (e.target === $('asheet')) closePick(null); });
+  $('adone').onclick = () => {
+    const c = L.checkOwnerName(pickChoice());
+    if (!c.ok) { $('aErr').textContent = c.error; return; }
+    closePick(c.name);
+  };
+
+  async function assignOne(t) {
+    const name = await pickPerson({ title: 'Assign to…', sub: t.title });
+    if (name) change([{ task: t, op: 'owner', owner: name }], 'Assigned to ' + name);
+  }
+
+  // A confirm sheet that runs in three steps: confirm, progress, result. Reused by merge later.
+  let confirmResolve = null;
+  function openConfirm({ title, bodyHTML, okLabel }) {
+    $('ch').textContent = title;
+    $('cbody').innerHTML = bodyHTML;
+    $('cok').textContent = okLabel;
+    $('cok').disabled = false; $('ccancel').hidden = false;
+    $('csheet').hidden = false;
+    return new Promise((resolve) => { confirmResolve = resolve; });
+  }
+  const confirmProgress = (html) => { $('cbody').innerHTML = html; $('cok').disabled = true; $('ccancel').hidden = true; };
+  const confirmResult = (html) => { $('cbody').innerHTML = html; $('cok').textContent = 'Done'; $('cok').disabled = false; $('ccancel').hidden = true; };
+  function closeConfirm(v) { $('csheet').hidden = true; const r = confirmResolve; confirmResolve = null; if (r) r(v); }
+  $('cok').onclick = () => closeConfirm(true);
+  $('ccancel').onclick = () => closeConfirm(false);
+
+  async function bulkAssign() {
+    if (Q.size()) return note('Wait a few seconds: changes are still saving');
+    const { tasks, native } = L.bulkTargets(filtered());
+    if (!tasks.length) return;
+    const name = await pickPerson({ title: 'Assign all shown to…', sub: `${tasks.length} unassigned task${tasks.length === 1 ? '' : 's'}` });
+    if (!name) return;
+    let plan;
+    try { plan = await apiJson('/api/owners/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(L.bulkPayload(tasks, name)) }); }
+    catch (e) { return note('Could not prepare: ' + e.message); }
+    const notes = plan.notes.map((n) => `<li>${esc(n.title)} <span class="num">× ${n.count}</span></li>`).join('');
+    const ex = plan.examples.map((x) => `<div class="exl"><del>${esc(x.old)}</del><ins>${esc(x.new)}</ins></div>`).join('');
+    const ok = await openConfirm({
+      title: 'Assign all shown',
+      okLabel: `Assign ${plan.lines} task${plan.lines === 1 ? '' : 's'}`,
+      bodyHTML: `<p><b class="num">${plan.lines}</b> task${plan.lines === 1 ? '' : 's'} in <b class="num">${plan.notes.length}</b> note${plan.notes.length === 1 ? '' : 's'} will get <b>Owner: ${esc(plan.owner)}</b>. Nothing is written until you confirm.</p>
+        <h3 class="sub">Notes that will change</h3><ul class="nlist">${notes}</ul>
+        ${ex ? `<h3 class="sub">Examples</h3>${ex}` : ''}
+        ${plan.skipped.length || native ? `<p class="sample">${plan.skipped.length + native} to-do note${plan.skipped.length + native === 1 ? '' : 's'} cannot take an owner and will not change.</p>` : ''}`,
+    });
+    if (!ok) return;
+    let changed = 0;
+    const skipped = [];
+    let failed = '';
+    for (let i = 0; i < plan.notes.length; i++) {
+      const n = plan.notes[i];
+      confirmProgress(`<p>Updating note ${i + 1} of ${plan.notes.length}: ${esc(n.title)}</p><progress max="${plan.notes.length}" value="${i}"></progress>`);
+      try {
+        const r = await apiJson('/api/owners/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan_id: plan.plan_id, note_id: n.note_id }) });
+        changed += r.changed;
+        r.skipped.forEach((x) => skipped.push({ note: n.title, ...x }));
+      } catch (e) { failed = `Stopped at "${n.title}": ${e.message}`; break; }
+    }
+    confirmResult(`<p><b class="num">${changed}</b> task${changed === 1 ? '' : 's'} assigned to <b>${esc(plan.owner)}</b>.</p>
+      ${failed ? `<div class="apwarn">${esc(failed)}</div>` : ''}
+      ${skipped.length ? `<h3 class="sub">Skipped (${skipped.length})</h3><ul class="nlist">${skipped.map((x) => `<li>${esc(x.note)}: ${esc(x.text)}<br><span class="sample">${esc(x.reason)}</span></li>`).join('')}</ul>` : ''}`);
+    await new Promise((resolve) => { confirmResolve = resolve; });
+    load(true);
+  }
+  $('bulkAssign').onclick = bulkAssign;
+
   const hiddenOwners = () => (S.data && S.data.hidden_owners) || [];
 
   function renderFilters() {
@@ -463,8 +561,11 @@
   function renderOwnerLine() {
     const el = $('ohdr');
     const person = S.owner && S.owner !== 'Unassigned';
-    el.hidden = !person;
-    el.textContent = person ? L.ownerLine(S.owner, L.ownerSummary(filtered(true), S.owner, S.today)) : '';
+    const cleanup = S.owner === 'Unassigned';
+    el.hidden = !(person || cleanup);
+    const sum = S.owner ? L.ownerSummary(filtered(true), S.owner, S.today) : { open: 0, overdue: 0 };
+    $('ohtxt').textContent = S.owner ? L.ownerLine(S.owner, sum) + (cleanup ? ' · need an owner' : '') : '';
+    $('bulkAssign').hidden = !(cleanup && canWrite() && L.bulkTargets(filtered()).tasks.length);
   }
 
   // Never scrolls the page: the scroll position is put back after every redraw.
@@ -565,6 +666,7 @@
     }
     if (act === 'mon') change([{ task: t, op: 'due', due: iso(L.nextMonday(S.today)) }], 'Monday');
     if (act === 'more') openMenu(t, a);
+    if (act === 'assign') assignOne(t);
   });
 
   $('owners').addEventListener('change', (e) => { if (e.target.id === 'moreOwner' && e.target.value) { S.owner = e.target.value; render(); } });
@@ -640,7 +742,7 @@
   $('nbedit').onclick = openNotebooks;
   $('nbcancel').onclick = closeNotebooks;
   $('nbsheet').addEventListener('click', (e) => { if (e.target === $('nbsheet')) closeNotebooks(); });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeAppearance(); menu.style.display = 'none'; } });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeAppearance(); if (!$('asheet').hidden) closePick(null); if (!$('csheet').hidden && !$('ccancel').hidden) closeConfirm(false); menu.style.display = 'none'; } });
 
   $('nbdone').onclick = async () => {
     if (!draft) return;

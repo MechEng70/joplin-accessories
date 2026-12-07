@@ -500,3 +500,33 @@ test('person summary: open and overdue for the header line', () => {
   assert.equal(L.ownerLine('Katie Pitz', { open: 8, overdue: 2 }), 'Katie Pitz · 8 open, 2 overdue');
   assert.equal(L.ownerLine('Katie', { open: 1, overdue: 0 }), 'Katie · 1 open, 0 overdue');
 });
+
+// ── Assign picker and bulk targets (T17) ────────────────────────────────────
+test('knownPeople: me first, then by count, never Unassigned, merged names once', () => {
+  const t = [mk('1', ['Katie Pitz'], null), mk('2', ['Katie Pitz', 'Jason'], null), mk('3', ['Laura'], null),
+    mk('4', ['Unassigned'], null), mk('5', ['Katie Pitz'], null, { done: true }), mk('6', ['Zed'], null)];
+  assert.deepEqual(L.knownPeople(t, 'Jason'), ['Jason', 'Katie Pitz', 'Laura', 'Zed']);
+  assert.deepEqual(L.knownPeople([], 'Jason'), ['Jason']);
+});
+
+test('bulkTargets: open unassigned tasks only, native to-dos counted apart', () => {
+  const t = [mk('a', ['Unassigned'], null), mk('b', ['Unassigned'], '2026-12-08'), mk('c', ['Unassigned'], null, { done: true }),
+    mk('d', ['Katie'], null), mk('todo-n1', ['Unassigned'], null)];
+  const r = L.bulkTargets(t);
+  assert.deepEqual(r.tasks.map((x) => x.id), ['a', 'b']);
+  assert.equal(r.native, 1);
+});
+
+test('bulkPayload sends only what the server needs to verify each line', () => {
+  const p = L.bulkPayload([{ id: 'a', note_id: 'n1', text: 'T', title: 'x', owners: ['Unassigned'] }], 'Laura');
+  assert.deepEqual(p, { assign_to: 'Laura', tasks: [{ id: 'a', note_id: 'n1', text: 'T' }] });
+});
+
+test('checkOwnerName mirrors the server rules that can be checked locally', () => {
+  assert.deepEqual(L.checkOwnerName('  Laura Williams '), { ok: true, name: 'Laura Williams' });
+  for (const bad of ['', '   ', 'A, B', 'A;B', 'A (B)', 'A<B', 'x'.repeat(61), 'unassigned', 'Unassigned']) {
+    assert.equal(L.checkOwnerName(bad).ok, false, bad);
+    assert.ok(L.checkOwnerName(bad).error);
+  }
+  assert.equal(L.checkOwnerName("O'Brien-Smith").ok, true);
+});
