@@ -1,0 +1,200 @@
+"""Tests for task_edit: line rewrites, tid matching, owner rule, buckets."""
+
+import unittest
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+import task_edit as te
+
+
+class SetDueTests(unittest.TestCase):
+    def test_change_lowercase_iso(self):
+        line = "- [ ] Do it (Owner: Jason, due: 2026-05-14) <!-- tid:abc123 -->\n"
+        self.assertEqual(te.set_due_line(line, "2026-06-01"),
+                         "- [ ] Do it (Owner: Jason, due: 2026-06-01) <!-- tid:abc123 -->\n")
+
+    def test_capital_due_and_us_format_normalized(self):
+        self.assertEqual(te.set_due_line("- [ ] A (Owner: Jason, Due: 5/14/2026)", "2026-06-01"),
+                         "- [ ] A (Owner: Jason, due: 2026-06-01)")
+
+    def test_long_date_with_comma_replaced_whole(self):
+        self.assertEqual(te.set_due_line("- [ ] A (Owner: Jason, Due: May 14, 2026) <!-- tid:abc123 -->", "2026-06-01"),
+                         "- [ ] A (Owner: Jason, due: 2026-06-01) <!-- tid:abc123 -->")
+
+    def test_due_first_then_owner(self):
+        self.assertEqual(te.set_due_line("- [ ] A (Due: May 14, 2026, Owner: Jason)", "2026-06-01"),
+                         "- [ ] A (due: 2026-06-01, Owner: Jason)")
+
+    def test_free_text_due_replaced(self):
+        self.assertEqual(te.set_due_line("- [ ] A (Owner: Jason, Due: before next meeting)", "2026-06-01"),
+                         "- [ ] A (Owner: Jason, due: 2026-06-01)")
+
+    def test_missing_due_added_to_owner_paren(self):
+        self.assertEqual(te.set_due_line("- [ ] A (Owner: Jason) <!-- tid:abc123 -->", "2026-06-01"),
+                         "- [ ] A (Owner: Jason, due: 2026-06-01) <!-- tid:abc123 -->")
+
+    def test_missing_meta_adds_paren_before_tid(self):
+        self.assertEqual(te.set_due_line("- [ ] Plain task <!-- tid:abc123 -->", "2026-06-01"),
+                         "- [ ] Plain task (due: 2026-06-01) <!-- tid:abc123 -->")
+        self.assertEqual(te.set_due_line("- [ ] Plain task", "2026-06-01"),
+                         "- [ ] Plain task (due: 2026-06-01)")
+
+    def test_unrelated_paren_kept(self):
+        self.assertEqual(te.set_due_line("- [ ] See (the doc) now", "2026-06-01"),
+                         "- [ ] See (the doc) now (due: 2026-06-01)")
+
+    def test_indent_and_crlf_preserved(self):
+        self.assertEqual(te.set_due_line("   - [ ] A (Owner: J)\r\n", "2026-06-01"),
+                         "   - [ ] A (Owner: J, due: 2026-06-01)\r\n")
+
+    def test_word_overdue_is_not_a_due_key(self):
+        self.assertEqual(te.set_due_line("- [ ] Fix overdue: invoices", "2026-06-01"),
+                         "- [ ] Fix overdue: invoices (due: 2026-06-01)")
+
+
+class ClearDueTests(unittest.TestCase):
+    def test_keeps_owner(self):
+        self.assertEqual(te.clear_due_line("- [ ] A (Owner: Jason, due: 2026-05-14) <!-- tid:abc123 -->"),
+                         "- [ ] A (Owner: Jason) <!-- tid:abc123 -->")
+
+    def test_long_date_removed_whole(self):
+        self.assertEqual(te.clear_due_line("- [ ] A (Owner: Jason, Due: May 14, 2026)"),
+                         "- [ ] A (Owner: Jason)")
+
+    def test_due_first(self):
+        self.assertEqual(te.clear_due_line("- [ ] A (Due: 5/14/2026, Owner: Jason)"),
+                         "- [ ] A (Owner: Jason)")
+
+    def test_only_due_drops_the_paren(self):
+        self.assertEqual(te.clear_due_line("- [ ] A (due: 2026-05-14) <!-- tid:abc123 -->"),
+                         "- [ ] A <!-- tid:abc123 -->")
+
+    def test_no_due_unchanged(self):
+        line = "- [ ] A (Owner: Jason)\n"
+        self.assertEqual(te.clear_due_line(line), line)
+
+
+class DoneAndReadTests(unittest.TestCase):
+    def test_done_flips_box_only(self):
+        self.assertEqual(te.set_done_line("  - [ ] A (Owner: J, due: x) <!-- tid:abc123 -->\n"),
+                         "  - [x] A (Owner: J, due: x) <!-- tid:abc123 -->\n")
+
+    def test_parse_all_date_forms(self):
+        for txt in ("2026-05-14", "5/14/2026", "05/14/2026", "May 14, 2026", "May 14 2026",
+                    "14 May 2026", "Sept 14, 2026"):
+            d, free = te.parse_due(f"A (Owner: J, Due: {txt})")
+            self.assertIsNotNone(d, txt)
+            self.assertIsNone(free)
+        self.assertEqual(te.parse_due("A (Owner: J, Due: May 14, 2026)")[0], date(2026, 5, 14))
+        self.assertEqual(te.parse_due("A (Owner: J, due: 2026-05-14)")[0], date(2026, 5, 14))
+
+    def test_free_text_is_no_date_with_original_text(self):
+        self.assertEqual(te.parse_due("A (Owner: J, Due: before next meeting)"),
+                         (None, "before next meeting"))
+        self.assertEqual(te.parse_due("A (Owner: J, Due: not specified)"), (None, "not specified"))
+
+    def test_no_due(self):
+        self.assertEqual(te.parse_due("A (Owner: J)"), (None, None))
+
+    def test_reading_does_not_rewrite(self):
+        text = "A (Owner: J, Due: May 14, 2026)"
+        te.parse_due(text)
+        self.assertEqual(text, "A (Owner: J, Due: May 14, 2026)")
+
+
+class OwnerRuleTests(unittest.TestCase):
+    def test_jason_substring_counts_as_jason(self):
+        self.assertEqual(te.normalize_owners(["Jason & Eduardo"]), ["Jason"])
+        self.assertEqual(te.normalize_owners(["Jason Glithero", "Jason"]), ["Jason"])
+        self.assertEqual(te.normalize_owners(["jason"]), ["Jason"])
+
+    def test_others_unchanged(self):
+        self.assertEqual(te.normalize_owners(["Laura Williams", "Unassigned"]),
+                         ["Laura Williams", "Unassigned"])
+
+
+BODY = (
+    "# Notes\r\n"
+    "- [ ] First (Owner: Jason, due: 2026-12-07) <!-- tid:aaa111 -->\r\n"
+    "- [ ] Second (Owner: Jason, Due: May 14, 2026) <!-- tid:bbb222 -->\r\n"
+    "- [ ] Plain one\r\n"
+    "text between\r\n"
+    "- [ ] Plain one\r\n"
+)
+
+
+class LocateAndEditTests(unittest.TestCase):
+    def test_tid_matches_line(self):
+        self.assertEqual(te.locate_line(BODY, "bbb222"), 2)
+
+    def test_tid_with_matching_text(self):
+        self.assertEqual(te.locate_line(BODY, "aaa111", "First (Owner: Jason, due: 2026-12-07)"), 1)
+
+    def test_tid_with_changed_text_is_a_conflict(self):
+        with self.assertRaises(te.TaskLineError):
+            te.locate_line(BODY, "aaa111", "First (Owner: Jason, due: 2026-12-09)")
+
+    def test_missing_tid_is_a_conflict(self):
+        with self.assertRaises(te.TaskLineError):
+            te.locate_line(BODY, "zzz999")
+
+    def test_untagged_prefers_index_then_unique(self):
+        self.assertEqual(te.locate_line(BODY, "line-n-5", "Plain one"), 5)
+        self.assertEqual(te.locate_line(BODY, "line-n-3", "Plain one"), 3)
+        solo = "- [ ] Only\n"
+        self.assertEqual(te.locate_line(solo, "line-n-9", "Only"), 0)
+
+    def test_untagged_ambiguous_is_a_conflict(self):
+        with self.assertRaises(te.TaskLineError):
+            te.locate_line(BODY, "line-n-9", "Plain one")
+
+    def test_untagged_needs_text(self):
+        with self.assertRaises(te.TaskLineError):
+            te.locate_line(BODY, "line-n-3")
+
+    def test_edit_changes_one_line_only(self):
+        new, text = te.edit_body(BODY, "bbb222", "Second (Owner: Jason, Due: May 14, 2026)", "due", "2026-12-20")
+        old_lines, new_lines = BODY.splitlines(keepends=True), new.splitlines(keepends=True)
+        diff = [i for i, (a, b) in enumerate(zip(old_lines, new_lines)) if a != b]
+        self.assertEqual(diff, [2])
+        self.assertEqual(len(old_lines), len(new_lines))
+        self.assertEqual(new_lines[2], "- [ ] Second (Owner: Jason, due: 2026-12-20) <!-- tid:bbb222 -->\r\n")
+        self.assertEqual(text, "Second (Owner: Jason, due: 2026-12-20)")
+
+    def test_edit_done_and_clear(self):
+        new, _ = te.edit_body(BODY, "aaa111", None, "done")
+        self.assertIn("- [x] First", new)
+        new, _ = te.edit_body(BODY, "aaa111", None, "clear")
+        self.assertIn("- [ ] First (Owner: Jason) <!-- tid:aaa111 -->\r\n", new)
+
+
+class BucketTests(unittest.TestCase):
+    NY = ZoneInfo("America/New_York")
+    TODAY = date(2026, 12, 7)
+
+    def b(self, iso):
+        return te.bucket_for(date.fromisoformat(iso) if iso else None, self.TODAY)
+
+    def test_boundaries(self):
+        self.assertEqual(self.b(None), "nodate")
+        self.assertEqual(self.b("2026-12-06"), "overdue")
+        self.assertEqual(self.b("2026-12-07"), "today")
+        self.assertEqual(self.b("2026-12-08"), "tomorrow")
+        self.assertEqual(self.b("2026-12-09"), "week")
+        self.assertEqual(self.b("2026-12-13"), "week")
+        self.assertEqual(self.b("2026-12-14"), "later")
+
+    def test_new_york_midnight_decides_today(self):
+        import joplin_dashboard as jd
+        # 23:30 on Dec 6 in New York is already Dec 7 in UTC: still Dec 6 here.
+        late = datetime(2026, 12, 6, 23, 30, tzinfo=self.NY)
+        self.assertEqual(jd.local_today(late), date(2026, 12, 6))
+        # 00:10 on Dec 7 in New York is still Dec 7 05:10 UTC.
+        early = datetime(2026, 12, 7, 0, 10, tzinfo=self.NY)
+        self.assertEqual(jd.local_today(early), date(2026, 12, 7))
+        self.assertEqual(te.bucket_for(date(2026, 12, 6), jd.local_today(early)), "overdue")
+        self.assertEqual(te.bucket_for(date(2026, 12, 7), jd.local_today(late)), "tomorrow")
+
+
+if __name__ == "__main__":
+    unittest.main()
