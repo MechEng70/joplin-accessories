@@ -56,11 +56,9 @@
   // ── Filters ────────────────────────────────────────────────────────────────
   const byDue = (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.title.localeCompare(b.title);
 
+  // The one filter behind every view and every chip count (see Logic.filterTasks).
   function filtered(ignoreOwner) {
-    return S.tasks.filter((t) =>
-      (ignoreOwner || !S.owner || t.owners.includes(S.owner)) &&
-      (!S.nb || t.notebook_id === S.nb) &&
-      !(P.hide && t.done)).sort(byDue);
+    return L.filterTasks(S.tasks, { owner: ignoreOwner ? null : S.owner, nb: S.nb, hideDone: P.hide });
   }
   const open = (list) => list.filter((t) => !t.done);
   const bucketOf = (t) => L.bucket(t.due, S.today);
@@ -331,6 +329,9 @@
 
     const list = od.sort((a, b) => a.due.localeCompare(b.due)).concat(v.filter((t) => bucketOf(t) === 'today'));
     $('todayList').innerHTML = list.map(cardHTML).join('') || '<div class="empty">Clear. Nice.</div>';
+    // Open tasks that are not overdue, today, tomorrow or this week: say where they are.
+    const elsewhere = open(v).filter((t) => ['later', 'nodate'].includes(bucketOf(t))).length;
+    $('todayMore').innerHTML = elsewhere ? `<button class="chip" data-goto="board">${elsewhere} later or undated task${elsewhere === 1 ? '' : 's'}: see Board</button>` : '';
 
     const cal = (S.data && S.data.calendar) || {};
     const evs = (cal.today || []).slice().sort((a, b) => (b.all_day - a.all_day) || a.start_h - b.start_h);
@@ -359,31 +360,39 @@
     const v = filtered();
     const end = add(S.wk, 6);
     $('plabel').textContent = `Week of ${fmt(S.wk, { month: 'short', day: 'numeric' })} – ${fmt(end, { month: S.wk.getMonth() === end.getMonth() ? undefined : 'short', day: 'numeric' })}`;
-    const backOver = v.filter((t) => t.due && diffDays(S.today, parse(t.due)) < 0);
-    const backNone = v.filter((t) => !t.due);
-    const back = backOver.concat(backNone);
+    const lane = (t) => L.planLane(t.due, S.wk, S.today);
+    const backOver = v.filter((t) => lane(t) === 'overdue');
+    const backNone = v.filter((t) => lane(t) === 'nodate');
+    const backBefore = v.filter((t) => lane(t) === 'before'); // a later week is shown: tasks between today and it
+    const later = v.filter((t) => lane(t) === 'later');
+    const back = backOver.concat(backNone, backBefore);
     const inWeek = (k) => k >= iso(S.wk) && k <= iso(end);
-    if (S.mday === null || (S.mday && !inWeek(S.mday))) S.mday = inWeek(todayIso()) ? todayIso() : iso(S.wk);
+    if (S.mday === null || (S.mday && S.mday !== 'later' && !inWeek(S.mday))) S.mday = inWeek(todayIso()) ? todayIso() : iso(S.wk);
     const days = planDays();
+    const dayItems = (k) => v.filter((t) => lane(t) === 'd:' + k || (t.done && t.due === k));
     setPills($('dpick'),
       `<button data-dk="" aria-pressed="${S.mday === ''}">Backlog<b class="num">${back.length}</b></button>` +
-      days.map((d) => { const k = iso(d); const n = v.filter((t) => t.due === k).length;
-        return `<button data-dk="${k}" aria-pressed="${k === S.mday}">${fmt(d, { weekday: 'short' })} ${d.getDate()}<b class="num">${n || '·'}</b></button>`; }).join(''),
+      days.map((d) => { const k = iso(d); const n = dayItems(k).length;
+        return `<button data-dk="${k}" aria-pressed="${k === S.mday}">${fmt(d, { weekday: 'short' })} ${d.getDate()}<b class="num">${n || '·'}</b></button>`; }).join('') +
+      `<button data-dk="later" aria-pressed="${S.mday === 'later'}">Later<b class="num">${later.length || '·'}</b></button>`,
       'p:' + S.mday);
     const col = (k, title, sub, items, cls) =>
       `<section class="col ${cls}${k === S.mday ? ' active' : ''}"><header><h2>${title}<small>${sub}</small></h2><span class="n num">${items.length}</span></header><div class="list" data-day="${k}">${items.map(cardHTML).join('')}</div></section>`;
     const grid = $('pgrid');
     const keep = grid.scrollLeft;
-    const sect = (label, items, empty) =>
-      `<h3 class="sub">${label} <span class="num">(${items.length})</span></h3><div class="list" data-day="" data-empty="${empty}">${items.map(cardHTML).join('')}</div>`;
-    const backlog = `<section class="col overdue backlog${'' === S.mday ? ' active' : ''}"><header><h2>Backlog<small>Overdue, then no date</small></h2><span class="n num">${back.length}</span></header>${sect('Overdue', backOver, 'None overdue')}${sect('No date', backNone, 'Drop here to clear the date')}</section>`;
+    const sect = (label, items, empty, drop) =>
+      `<h3 class="sub">${label} <span class="num">(${items.length})</span></h3><div class="list"${drop ? ' data-day=""' : ''} data-empty="${empty}">${items.map(cardHTML).join('')}</div>`;
+    const backlog = `<section class="col overdue backlog${'' === S.mday ? ' active' : ''}"><header><h2>Backlog<small>Overdue, then no date</small></h2><span class="n num">${back.length}</span></header>${sect('Overdue', backOver, 'None overdue', true)}${sect('No date', backNone, 'Drop here to clear the date', true)}${backBefore.length ? sect('Before this week', backBefore, '', false) : ''}</section>`;
+    const laterCol = col('later', 'Later', 'After ' + fmt(end, SHORT_DATE), later, '');
     grid.innerHTML = backlog + days.map((d) => {
       const k = iso(d), n = diffDays(S.today, d);
-      return col(k, fmt(d, { weekday: 'short' }), fmt(d, { month: 'short', day: 'numeric' }), v.filter((t) => t.due === k), n < 0 ? 'past' : n === 0 ? 'isToday' : '');
-    }).join('');
+      return col(k, fmt(d, { weekday: 'short' }), fmt(d, { month: 'short', day: 'numeric' }), dayItems(k), n < 0 ? 'past' : n === 0 ? 'isToday' : '');
+    }).join('') + laterCol;
     grid.scrollLeft = keep;
     grid.querySelectorAll('.list').forEach((el) => makeSortable(el, 'p', (t, to) => {
-      const d = to.dataset.day;
+      let d = to.dataset.day;
+      if (d === undefined) return false;
+      if (d === 'later') { if (L.planLane(t.due, S.wk, S.today) === 'later') return false; d = iso(add(end, 7)); }
       if ((d || null) === t.due) return false;
       if (!d && !t.due) return false;
       change([{ task: t, op: 'due', due: d || null }], d ? 'Moved to ' + fmt(parse(d), SHORT_DATE) : 'Moved to Backlog');
@@ -425,7 +434,7 @@
   }
 
   function renderFilters() {
-    const own = L.ownerCounts(open(S.tasks), ME);
+    const own = L.ownerCounts(open(filtered(true)), ME);
     const cnt = (n) => ` <span class="num" style="opacity:.7">${n}</span>`;
     // Many names come from meeting notes: show the top few as chips, the rest in a menu.
     const SHOWN = 8;
@@ -517,6 +526,8 @@
     if (!e.target.closest('#set,#gear')) { $('set').style.display = 'none'; $('gear').setAttribute('aria-expanded', 'false'); }
     const bk = e.target.closest('[data-bk]');
     if (bk) { S.mbucket = bk.dataset.bk; return render(); }
+    const gt = e.target.closest('[data-goto]');
+    if (gt) return openTab(gt.dataset.goto);
     const bp = e.target.closest('[data-bpref]');
     if (bp) {
       if (bp.dataset.bpref === 'weekend') P.weekend = !P.weekend; else P.bdLater = P.bdLater === false;
@@ -552,7 +563,7 @@
   $('mNb').onchange = (e) => { S.nb = e.target.value || null; render(); };
 
   // Plan controls
-  const shiftDay = (n) => { if (S.mday) S.mday = iso(add(parse(S.mday), n)); };
+  const shiftDay = (n) => { if (S.mday && S.mday !== 'later') S.mday = iso(add(parse(S.mday), n)); };
   $('pprev').onclick = () => { S.wk = add(S.wk, -7); shiftDay(-7); render(); };
   $('pnext').onclick = () => { S.wk = add(S.wk, 7); shiftDay(7); render(); };
   $('pnow').onclick = () => { S.wk = monday(S.today); S.mday = todayIso(); render(); };
@@ -801,6 +812,7 @@
       return;
     }
     const order = ['', ...planDays().map(iso)];
+    if (S.mday === 'later') { if (dir < 0) { S.mday = order[order.length - 1]; render(); } return; }
     const i = order.indexOf(S.mday) + dir;
     if (i < 0) return;
     if (i >= order.length) { S.wk = add(S.wk, 7); S.mday = iso(S.wk); return render(); }

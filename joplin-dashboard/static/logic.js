@@ -88,6 +88,40 @@
     return h;
   }
 
+  const byDue = (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.title.localeCompare(b.title);
+
+  // The one filter every view and every chip count uses. f: {owner, nb, hideDone}.
+  // owner null or '' means Everyone. A task with several owners matches each of them.
+  function filterTasks(tasks, f) {
+    f = f || {};
+    return tasks.filter((t) =>
+      (!f.owner || (t.owners || ['Unassigned']).includes(f.owner)) &&
+      (!f.nb || t.notebook_id === f.nb) &&
+      !(f.hideDone && t.done)).sort(byDue);
+  }
+
+  // Open tasks by Board column key. Every open task is in exactly one.
+  function partition(tasks, today) {
+    const out = {};
+    for (const t of tasks) {
+      if (t.done) continue;
+      const k = boardKey(t.due, today);
+      (out[k] = out[k] || []).push(t);
+    }
+    return out;
+  }
+
+  // Plan lane for a due date when the week starting wkStart is shown:
+  // 'nodate' | 'overdue' | 'before' (after today, before the shown week) | 'd:<iso>' | 'later'.
+  // Open past days are Backlog (overdue), so a task is never drawn twice.
+  function planLane(dueIso, wkStart, today) {
+    if (!dueIso) return 'nodate';
+    if (diffDays(today, parse(dueIso)) < 0) return 'overdue';
+    if (diffDays(wkStart, parse(dueIso)) < 0) return 'before';
+    if (diffDays(wkStart, parse(dueIso)) > 6) return 'later';
+    return 'd:' + dueIso;
+  }
+
   // Owner chips: ME first, then others by count, then Everyone.
   function ownerCounts(tasks, me) {
     const counts = {};
@@ -282,7 +316,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

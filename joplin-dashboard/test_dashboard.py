@@ -363,7 +363,7 @@ class TaskListTests(unittest.TestCase):
             "- [ ] B (Owner: Laura, Due: before next meeting)\n"
             "- [ ] C (Owner: Laura)\n")}
         self.assertEqual(out["A"]["due"], "2026-05-14")
-        self.assertEqual(out["A"]["owners"], ["Jason"])
+        self.assertEqual(out["A"]["owners"], ["Jason", "Eduardo"])
         self.assertIsNone(out["B"]["due"])
         self.assertEqual(out["B"]["due_text"], "before next meeting")
         self.assertIsNone(out["C"]["due"])

@@ -377,3 +377,75 @@ test('dropping on a column sets its date', () => {
   assert.equal(L.dueForColumn(col('overdue'), today), undefined);
   assert.ok(L.dueForColumn(col('later'), today) >= '2026-12-14');
 });
+
+// ── Owner counts equal what the views show (T15 regression) ─────────────────
+const T0 = L.parse('2026-12-07'); // Monday
+const mk = (id, owners, due, extra) => ({ id, title: id, owners, due, done: false, notebook_id: 'n1', ...extra });
+const SAMPLE = [
+  mk('a', ['Katie'], '2026-12-01'),            // overdue
+  mk('b', ['Katie'], '2026-12-07'),            // today
+  mk('c', ['Katie'], '2026-12-09'),            // this week
+  mk('d', ['Katie'], '2026-12-12'),            // Saturday (weekend column)
+  mk('e', ['Katie'], '2027-02-01'),            // later
+  mk('f', ['Katie'], null),                    // no date
+  mk('g', ['Katie'], null, { done: true }),    // done: not counted
+  mk('h', ['Jason', 'Katie'], '2026-12-08'),   // shared
+  mk('i', ['Claude'], '2026-12-30'),
+  mk('j', ['Unassigned'], null),
+  mk('k', ['Katie'], '2026-12-10', { notebook_id: 'n2' }),
+];
+
+test('filterTasks: owner, notebook and hide-done', () => {
+  const f = (o) => L.filterTasks(SAMPLE, o).map((t) => t.id).join('');
+  assert.equal(f({ owner: 'Katie' }).split('').sort().join(''), 'abcdefghk');
+  assert.equal(f({ owner: 'Katie' }), 'abhckdefg'); // by due date, no date last
+  assert.equal(L.filterTasks(SAMPLE, { owner: 'Katie', hideDone: true }).some((t) => t.done), false);
+  assert.deepEqual(L.filterTasks(SAMPLE, { owner: 'Katie', nb: 'n2' }).map((t) => t.id), ['k']);
+  assert.equal(L.filterTasks(SAMPLE, {}).length, SAMPLE.length);
+});
+
+test('a shared owner counts for and appears under each named person', () => {
+  const c = L.ownerCounts(SAMPLE.filter((t) => !t.done), 'Jason');
+  assert.equal(c.counts.Jason, 1);
+  assert.equal(c.counts.Katie, 8);              // includes the shared task
+  assert.equal(c.total, 10);                    // Everyone counts a task once
+  assert.ok(L.filterTasks(SAMPLE, { owner: 'Jason' }).some((t) => t.id === 'h'));
+  assert.ok(L.filterTasks(SAMPLE, { owner: 'Katie' }).some((t) => t.id === 'h'));
+});
+
+test('every open task lands in exactly one board bucket, so chip counts match the Board', () => {
+  for (const owner of ['Katie', 'Jason', 'Claude', 'Unassigned', null]) {
+    const open = L.filterTasks(SAMPLE, { owner }).filter((t) => !t.done);
+    const chip = owner ? L.ownerCounts(SAMPLE.filter((t) => !t.done), 'Jason').counts[owner] : SAMPLE.filter((t) => !t.done).length;
+    const parts = L.partition(open, T0);
+    const shown = Object.values(parts).reduce((n, l) => n + l.length, 0);
+    assert.equal(shown, open.length, String(owner));
+    assert.equal(open.length, chip, String(owner));
+    const ids = Object.values(parts).flat().map((t) => t.id);
+    assert.equal(new Set(ids).size, ids.length);          // never twice
+    // every bucket key is a column that exists once weekend and Later are on
+    const keysOn = new Set(L.boardColumns(T0, { weekend: true }).map((c) => c.key));
+    for (const k of Object.keys(parts)) assert.ok(keysOn.has(k), k);
+  }
+});
+
+test('weekend tasks still show without the toggle (their column appears)', () => {
+  const open = L.filterTasks(SAMPLE, { owner: 'Katie' }).filter((t) => !t.done);
+  const dues = new Set(open.map((t) => t.due));
+  const keys = new Set(L.boardColumns(T0, { dues }).map((c) => c.key));
+  for (const k of Object.keys(L.partition(open, T0))) assert.ok(keys.has(k), k);
+});
+
+test('Plan lanes: every open task is in exactly one lane for any week shown', () => {
+  for (let w = -3; w <= 6; w++) {
+    const wk = L.add(L.monday(T0), 7 * w);
+    for (let d = -40; d <= 120; d += 3) {
+      const due = L.iso(L.add(T0, d));
+      const lane = L.planLane(due, wk, T0);
+      const week = [...Array(7)].map((_, i) => 'd:' + L.iso(L.add(wk, i)));
+      assert.ok(['overdue', 'before', 'later', ...week].includes(lane), `${w} ${due} ${lane}`);
+      if (lane.startsWith('d:')) assert.ok(due >= L.iso(T0));  // open past days live in Backlog, not twice
+    }
+    assert.equal(L.planLane(null, wk, T0), 'nodate');
+  }
+});

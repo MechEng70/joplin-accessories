@@ -147,13 +147,24 @@ def owner_key(name):
     return "Jason" if "jason" in (name or "").lower() else name
 
 
+_OWNER_SPLIT_RE = re.compile(r"\s*(?:&|\+|/|,|\band\b)\s*", re.I)
+
+
+def owner_tokens(owner):
+    """Names inside one owner value: 'Jason & Katie' -> ['Jason', 'Katie']."""
+    return [t.strip() for t in _OWNER_SPLIT_RE.split(owner or "") if t.strip()]
+
+
 def normalize_owners(owners):
+    """One entry per named person, so a shared task counts for and shows under each of them.
+    Any name containing 'Jason' is Jason. Order kept, duplicates dropped."""
     seen, out = set(), []
     for o in owners or ["Unassigned"]:
-        k = owner_key(o)
-        if k not in seen:
-            seen.add(k)
-            out.append(k)
+        for tok in owner_tokens(o) or ["Unassigned"]:
+            k = owner_key(tok)
+            if k not in seen:
+                seen.add(k)
+                out.append(k)
     return out
 
 

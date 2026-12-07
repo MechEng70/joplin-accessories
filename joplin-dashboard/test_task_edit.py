@@ -127,9 +127,23 @@ class DoneAndReadTests(unittest.TestCase):
 
 class OwnerRuleTests(unittest.TestCase):
     def test_jason_substring_counts_as_jason(self):
-        self.assertEqual(te.normalize_owners(["Jason & Eduardo"]), ["Jason"])
+        self.assertEqual(te.normalize_owners(["Jason Glithero & Eduardo"]), ["Jason", "Eduardo"])
         self.assertEqual(te.normalize_owners(["Jason Glithero", "Jason"]), ["Jason"])
         self.assertEqual(te.normalize_owners(["jason"]), ["Jason"])
+
+    def test_shared_owner_counts_for_each_named_person(self):
+        self.assertEqual(te.normalize_owners(["Jason & Katie"]), ["Jason", "Katie"])
+        self.assertEqual(te.normalize_owners(["Katie & Jason"]), ["Katie", "Jason"])
+        self.assertEqual(te.normalize_owners(["Katie Pitz & Laura Williams & Jason"]),
+                         ["Katie Pitz", "Laura Williams", "Jason"])
+        self.assertEqual(te.normalize_owners(["Katie + Laura"]), ["Katie", "Laura"])
+        self.assertEqual(te.normalize_owners(["Katie & Katie"]), ["Katie"])
+        self.assertEqual(te.normalize_owners(["Katie &"]), ["Katie"])
+
+    def test_shared_owner_from_a_real_line(self):
+        import task_parser as tp
+        owners = te.normalize_owners(tp.extract_owners("Draft plan (Owner: Jason & Katie, due: 2026-12-08)"))
+        self.assertEqual(owners, ["Jason", "Katie"])
 
     def test_others_unchanged(self):
         self.assertEqual(te.normalize_owners(["Laura Williams", "Unassigned"]),

@@ -230,7 +230,7 @@ h3.sub small{font-weight:500}
 .ptool{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
 .ptool h2{font-size:22px;margin-right:6px}
 .ptool button,.ptool input{border:var(--border-w) solid var(--rule);background:var(--card);border-radius:var(--radius-ctl);min-height:40px;padding:6px 12px;font:15px var(--font-text);color:var(--ink)}
-.pgrid{display:grid;grid-template-columns:minmax(200px,1.1fr) repeat(7,minmax(150px,1fr));gap:10px;overflow-x:auto;scroll-snap-type:x mandatory}
+.pgrid{display:grid;grid-template-columns:minmax(200px,1.1fr) repeat(8,minmax(150px,1fr));gap:10px;overflow-x:auto;scroll-snap-type:x mandatory}
 .pgrid .col{min-height:50vh}
 .pgrid .col.past{opacity:.6}
 .pgrid .card .acts{display:none}
@@ -377,3 +377,5 @@ h3.sub small{font-weight:500}
   :root[data-nav=sidebar] .side{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
 }
 :root{--side-w:210px}
+.more{margin:10px 0 0}
+.more:empty{display:none}
