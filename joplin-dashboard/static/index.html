@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Joplin tasks</title>
+<!--BRAND-->
 <link rel="preload" href="/static/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/logic.js"></script>
@@ -13,7 +14,10 @@
 
 <header class="top">
   <div class="tbox">
-    <h1>Joplin tasks</h1>
+    <div class="brand">
+      <img id="logo" class="logo" alt="" hidden>
+      <div class="bt"><h1 id="ttl">Joplin tasks</h1><p id="bsub" class="bsub" hidden></p></div>
+    </div>
     <p id="sub"></p>
     <p class="conn"><span class="ok" id="dot"></span><span id="conntxt">Connecting…</span><span id="ro"></span></p>
   </div>
@@ -44,8 +48,9 @@
 
 <main id="v-today">
   <div class="tgrid">
-    <section><h2>Your day</h2><ol class="agenda" id="agenda"></ol><p class="sample" id="agendaNote"></p></section>
-    <section><div class="stats" id="stats"></div><h2>Do today</h2><div class="list" id="todayList"></div></section>
+    <section class="g-agenda"><h2>Your day</h2><ol class="agenda" id="agenda"></ol><p class="sample" id="agendaNote"></p></section>
+    <section class="g-do"><div class="stats" id="stats"></div><h2>Do today</h2><div class="list" id="todayList"></div></section>
+    <section class="g-coming coming"><h2>Coming up</h2><div id="comingList"></div></section>
   </div>
 </main>
 
@@ -57,7 +62,7 @@
   </div>
   <div class="pick" id="dpick"></div>
   <div class="pgrid" id="pgrid"></div>
-  <p class="sample">Drag a card onto a day to schedule it. Drop it on Backlog to clear the date.</p>
+  <p class="sample">Drag a card onto a day to schedule it. Drop it in the Backlog to clear the date.</p>
 </main>
 
 <div class="menu" id="menu" role="menu"></div>
@@ -70,6 +75,7 @@
   <div class="row"><span>Joplin<small id="sJoplin"></small></span><span class="sample" id="sJoplinV"></span></div>
   <div class="row"><span>Edit access<small id="sAccess"></small></span><span class="sample" id="sAccessV"></span></div>
   <div class="row"><span>Calendar feed<small id="sCal"></small></span><span class="sample" id="sCalV"></span></div>
+  <div class="row"><span>Branding<small>Title, subtitle and logo</small></span><button class="chip" id="brEdit">Edit</button></div>
   <div class="row"><span>Notebook colors<small>Which notebooks show, and their colors</small></span><button class="chip" id="nbedit">Edit</button></div>
 </section>
 
@@ -81,6 +87,22 @@
     </header>
     <p class="sample" id="nbmsg"></p>
     <div id="nblist"></div>
+  </section>
+</div>
+
+<div class="sheetwrap" id="brsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="brh">
+    <header>
+      <h2 id="brh">Branding</h2>
+      <span class="sheetbtns"><button class="chip" id="brcancel">Cancel</button><button class="chip primary" id="brdone">Done</button></span>
+    </header>
+    <p class="sample" id="brmsg"></p>
+    <label class="fld">Dashboard title<input type="text" id="brTitle" maxlength="40" autocomplete="off" placeholder="Joplin tasks"></label>
+    <label class="fld">Subtitle (optional)<input type="text" id="brSub" maxlength="60" autocomplete="off"></label>
+    <div class="fld">Logo
+      <div class="logorow"><img id="brPrev" alt="" hidden><input type="file" id="brFile" accept="image/svg+xml,image/png,image/webp" aria-label="Choose logo file"><button class="chip" id="brRemove" hidden>Remove logo</button></div>
+      <small class="sample">SVG, PNG or WebP, up to 200 KB. A chosen logo is saved at once. Title and subtitle save on Done.</small>
+    </div>
   </section>
 </div>
 

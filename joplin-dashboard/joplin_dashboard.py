@@ -4,6 +4,7 @@
 import functools
 import hashlib
 import hmac
+import html
 import json
 import logging
 import os
@@ -17,9 +18,10 @@ from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, jsonify, redirect, request, send_from_directory
+from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 
 import done_snapshot
+import branding
 import task_edit as te
 import themes
 import task_parser as tp
@@ -58,6 +60,7 @@ AUTH_COOKIE_MAX_AGE = 400 * 24 * 3600  # browsers cap cookie lifetime at 400 day
 
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE") or Path(__file__).parent / "settings.json")
 # Custom themes and uploaded backgrounds live next to settings.json (/data/themes in Docker).
+BRANDING_DIR = Path(os.getenv("BRANDING_DIR") or SETTINGS_FILE.parent / "branding")
 THEMES_DIR = Path(os.getenv("THEMES_DIR") or SETTINGS_FILE.parent / "themes")
 
 DEFAULT_COLORS = [
@@ -654,13 +657,106 @@ def _no_cache(resp):
 
 @app.route("/")
 def index():
-    return _no_cache(send_from_directory(str(STATIC_DIR), "index.html"))
+    b = brand_info()
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    # Title is escaped HTML; the JSON blob escapes "<" so it can never close its script tag.
+    blob = json.dumps(b).replace("<", "\\u003c")
+    page = page.replace("<title>Joplin tasks</title>", f"<title>{html.escape(b['title'])}</title>", 1)
+    page = page.replace("<!--BRAND-->", f'<script type="application/json" id="brand">{blob}</script>', 1)
+    return _no_cache(Response(page, mimetype="text/html"))
 
 
 @app.route("/static/<path:filename>")
 def static_files(filename):
     # send_from_directory refuses paths that climb out of STATIC_DIR.
     return _no_cache(send_from_directory(str(STATIC_DIR), filename))
+
+
+# ── Branding ──────────────────────────────────────────────────────────────────
+
+def brand_info():
+    b = load_settings().get("branding") or {}
+    logo = b.get("logo")
+    url = None
+    if isinstance(logo, dict) and logo.get("file") and (BRANDING_DIR / logo["file"]).is_file():
+        url = f"/api/branding/logo?v={logo.get('v', '')}"
+    return {"title": b.get("title") or branding.DEFAULT_TITLE, "subtitle": b.get("subtitle") or "", "logo": url}
+
+
+def _save_branding(**changes):
+    s = load_settings()
+    b = dict(s.get("branding") or {})
+    b.update(changes)
+    s["branding"] = b
+    save_settings(s)
+
+
+@app.route("/api/branding", methods=["GET"])
+def get_branding():
+    return _no_cache(jsonify(brand_info()))
+
+
+@app.route("/api/branding", methods=["POST"])
+@require_write_auth
+def post_branding():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "Invalid JSON"}), 400
+    try:
+        title, subtitle = branding.validate_texts(data.get("title"), data.get("subtitle"))
+    except branding.BrandingError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    _save_branding(title=title, subtitle=subtitle)
+    return jsonify({"ok": True, **brand_info()})
+
+
+@app.route("/api/branding/logo", methods=["GET"])
+def get_logo():
+    logo = (load_settings().get("branding") or {}).get("logo")
+    name = logo.get("file") if isinstance(logo, dict) else None
+    if name not in {f"logo.{e}" for e in branding.LOGO_TYPES}:
+        return jsonify({"ok": False, "error": "No logo"}), 404
+    path = BRANDING_DIR / name
+    if not path.is_file():
+        return jsonify({"ok": False, "error": "No logo"}), 404
+    resp = Response(path.read_bytes(), mimetype=branding.LOGO_TYPES[name.rsplit(".", 1)[1]])
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
+
+
+def _remove_logo_files():
+    for e in branding.LOGO_TYPES:
+        (BRANDING_DIR / f"logo.{e}").unlink(missing_ok=True)
+
+
+@app.route("/api/branding/logo", methods=["POST"])
+@require_write_auth
+def post_logo():
+    if (request.content_length or 0) > branding.MAX_LOGO_BYTES + 4096:
+        return jsonify({"ok": False, "error": "Logo is too large (max 200 KB)"}), 413
+    f = request.files.get("file")
+    data = f.read(branding.MAX_LOGO_BYTES + 1) if f else b""
+    if len(data) > branding.MAX_LOGO_BYTES:
+        return jsonify({"ok": False, "error": "Logo is too large (max 200 KB)"}), 413
+    try:
+        kind, data = branding.validate_logo(data)
+    except branding.BrandingError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    BRANDING_DIR.mkdir(parents=True, exist_ok=True)
+    _remove_logo_files()
+    (BRANDING_DIR / f"logo.{kind}").write_bytes(data)
+    _save_branding(logo={"file": f"logo.{kind}", "v": hashlib.sha256(data).hexdigest()[:12]})
+    return jsonify({"ok": True, **brand_info()})
+
+
+@app.route("/api/branding/logo", methods=["DELETE"])
+@require_write_auth
+def delete_logo():
+    _remove_logo_files()
+    _save_branding(logo=None)
+    return jsonify({"ok": True, **brand_info()})
 
 
 @app.route("/api/themes")
@@ -698,6 +794,12 @@ def post_settings():
     data = request.get_json(force=True)
     if not isinstance(data, dict):
         return jsonify({"ok": False, "error": "Invalid JSON"}), 400
+    # Branding has its own endpoints; a stale copy of settings must not wipe it.
+    keep = load_settings().get("branding")
+    if keep is None:
+        data.pop("branding", None)
+    else:
+        data["branding"] = keep
     save_settings(data)
     return jsonify({"ok": True})
 

@@ -208,3 +208,11 @@ test('themeIdFor', () => {
   assert.equal(L.themeIdFor('dark', false), 'brand-dark');
   assert.equal(L.themeIdFor('orbit', false), 'orbit');
 });
+
+test('undo icon needs 3:1 and read-only tag text 4.5:1, in every theme', () => {
+  const pairs = L.THEME_PAIRS;
+  assert.ok(pairs.some((p) => p[0] === 'undo-ink' && p[1] === 'undo-bg' && p[2] === 3));
+  assert.ok(pairs.some((p) => p[0] === 'tag-ink' && p[1] === 'tag-bg' && !p[2]));
+  assert.equal(L.contrast('#0f2a43', '#d9822b') >= 4.5, true);
+  assert.deepEqual(L.failingPairs({ 'undo-ink': '#ffffff', 'undo-bg': '#d9822b', 'tag-ink': '#ffffff', 'tag-bg': '#d9822b' }).map((x) => x.fg), ['tag-ink', 'undo-ink']);
+});

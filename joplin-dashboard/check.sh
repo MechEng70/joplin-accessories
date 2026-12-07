@@ -14,7 +14,7 @@ echo "== unittest"; "$PY" -m unittest
 echo "== node --test"; node --test jstests/*.test.js
 if command -v semgrep >/dev/null; then
   echo "== semgrep"; semgrep scan --config p/python --config p/javascript --error --quiet --metrics off \
-    joplin_dashboard.py task_edit.py task_parser.py done_snapshot.py themes.py static/app.js static/logic.js static/theme.js
+    joplin_dashboard.py task_edit.py task_parser.py done_snapshot.py themes.py branding.py static/app.js static/logic.js static/theme.js
 else
   echo "== semgrep not installed, skipped"
 fi

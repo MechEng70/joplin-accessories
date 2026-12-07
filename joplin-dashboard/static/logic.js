@@ -154,14 +154,15 @@
     ['ink', 'card'], ['body', 'card'], ['mute', 'card'], ['accent', 'bg'], ['accent', 'card'],
     ['accent-ink', 'accent'], ['red', 'bg'], ['red', 'panel'], ['red', 'card'],
     ['header-ink', 'header-bg'], ['header-mute', 'header-bg'], ['header-active-ink', 'header-active-bg'],
-    ['note-ink', 'note-bg'],
+    ['note-ink', 'note-bg'], ['tag-ink', 'tag-bg'],
+    ['undo-ink', 'undo-bg', 3], // icon, not text: 3:1
   ];
   // Pairs below AA for a token map. Skips pairs that are not plain hex.
   function failingPairs(tokens) {
     const bad = [];
-    for (const [fg, bg] of THEME_PAIRS) {
+    for (const [fg, bg, min] of THEME_PAIRS) {
       const r = contrast(tokens[fg], tokens[bg]);
-      if (r != null && r < AA) bad.push({ fg, bg, ratio: Math.round(r * 100) / 100 });
+      if (r != null && r < (min || AA)) bad.push({ fg, bg, ratio: Math.round(r * 100) / 100 });
     }
     return bad;
   }

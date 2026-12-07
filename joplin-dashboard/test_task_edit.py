@@ -91,7 +91,30 @@ class DoneAndReadTests(unittest.TestCase):
     def test_free_text_is_no_date_with_original_text(self):
         self.assertEqual(te.parse_due("A (Owner: J, Due: before next meeting)"),
                          (None, "before next meeting"))
-        self.assertEqual(te.parse_due("A (Owner: J, Due: not specified)"), (None, "not specified"))
+
+    def test_date_anywhere_in_due_text_wins(self):
+        def d(txt):
+            return te.parse_due(f"A (Owner: J, Due: {txt})")
+        self.assertEqual(d("Monday 2026-12-08"), (date(2026, 12, 8), None))   # wrong weekday ignored
+        self.assertEqual(d("Week of 2026-09-30"), (date(2026, 9, 30), None))
+        self.assertEqual(d("by 12/8/2026 at the latest"), (date(2026, 12, 8), None))
+        self.assertEqual(d("Tue Dec 8, 2026"), (date(2026, 12, 8), None))
+        self.assertEqual(d("end of day 8 December 2026"), (date(2026, 12, 8), None))
+        self.assertEqual(d("2026-12-08 (maybe 2026-12-15)"), (date(2026, 12, 8), None))
+        self.assertEqual(te.parse_due("A (Owner: J, due: Monday 2026-12-08, priority: high)"),
+                         (date(2026, 12, 8), None))
+
+    def test_impossible_date_in_text_is_free_text(self):
+        self.assertEqual(te.parse_due("A (Owner: J, Due: 2026-13-45)"), (None, "2026-13-45"))
+
+    def test_placeholder_dues_are_no_date_and_no_text(self):
+        for txt in ("Not specified", "not mentioned", "NOT IDENTIFIED", "TBD", "tbd.", "N/A",
+                    "n/a", "None", "Unknown", "  unknown  "):
+            self.assertEqual(te.parse_due(f"A (Owner: J, Due: {txt})"), (None, None), txt)
+
+    def test_placeholder_words_inside_real_text_are_kept(self):
+        self.assertEqual(te.parse_due("A (Owner: J, Due: none before the board meeting)"),
+                         (None, "none before the board meeting"))
 
     def test_no_due(self):
         self.assertEqual(te.parse_due("A (Owner: J)"), (None, None))

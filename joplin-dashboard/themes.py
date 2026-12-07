@@ -49,7 +49,7 @@ KINDS = {
 
 _COLORS = (
     "bg panel card ink body mute rule accent accent-ink red amber knob overlay "
-    "warn-bg warn-ink warn-hover note-bg note-ink "
+    "undo-bg undo-ink undo-hover tag-bg tag-ink note-bg note-ink "
     "header-bg header-ink header-mute header-rule header-btn header-active-bg "
     "header-active-ink header-ok header-bad header-warn "
     "glass-bg glass-border bg-solid bg-grad-a bg-grad-b"

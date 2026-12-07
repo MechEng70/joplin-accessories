@@ -5,6 +5,21 @@
   const { iso, parse, add, diffDays, monday, esc, mdInline } = L;
   const $ = (id) => document.getElementById(id);
 
+  // Branding (server-side, same on every device). Always set as text, never as HTML.
+  let BR = { title: 'Joplin tasks', subtitle: '', logo: null };
+  try { BR = JSON.parse($('brand').textContent); } catch (_) { /* use the defaults */ }
+  const VIEW_NAME = { today: 'Today', board: 'Board', plan: 'Plan' };
+  function applyBrand(b) {
+    BR = b;
+    $('ttl').textContent = b.title;
+    $('bsub').textContent = b.subtitle || '';
+    $('bsub').hidden = !b.subtitle;
+    const img = $('logo');
+    if (b.logo) img.src = b.logo; else img.removeAttribute('src');
+    img.hidden = !b.logo;
+    document.title = `${b.title} · ${VIEW_NAME[S.view] || ''}`;
+  }
+
   const ME = 'Jason';
   const VIEWS = ['today', 'board', 'plan'];
   const COLS = [['overdue', 'Overdue'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'This week'], ['later', 'Later'], ['nodate', 'No date']];
@@ -190,19 +205,19 @@
 
   // ── Cards ──────────────────────────────────────────────────────────────────
   function whenHTML(t) {
-    if (!t.due) return t.due_text ? ` · <span class="ft" title="Due text in the note">"${esc(t.due_text)}"</span>` : '';
+    if (!t.due) return t.due_text ? `<span class="mi ft" title="Due text in the note">"${esc(t.due_text)}"</span>` : '';
     const n = diffDays(S.today, parse(t.due));
     if (n === 0 || n === 1) return '';
-    if (n < 0) return ` · <span class="age">${-n}d overdue</span>`;
-    return ' · ' + fmt(parse(t.due), n <= 6 ? { weekday: 'short' } : SHORT_DATE);
+    if (n < 0) return `<span class="mi age">${-n}d overdue</span>`;
+    return `<span class="mi">${fmt(parse(t.due), n <= 6 ? { weekday: 'short' } : SHORT_DATE)}</span>`;
   }
 
   function cardHTML(t) {
-    const others = t.owners.includes(ME) ? '' : ' · ' + esc(t.owners.join(', '));
+    const others = t.owners.includes(ME) ? '' : `<span class="mi">${esc(t.owners.join(', '))}</span>`;
     return `<article class="card${t.done ? ' done' : ''}" data-id="${esc(t.id)}">
       <button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : ''}></button>
       <div class="tx">${mdInline(t.title)}</div>
-      <div class="meta"><span class="tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${whenHTML(t)}</div>
+      <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${whenHTML(t)}</div>
       <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button></div>
     </article>`;
   }
@@ -223,7 +238,7 @@
 
   // ── Sortable ───────────────────────────────────────────────────────────────
   function makeSortable(el, group, onDrop) {
-    if (!el.children.length) el.innerHTML = `<div class="empty">${group === 'p' ? 'Open' : 'Nothing here'}</div>`;
+    if (!el.children.length) el.innerHTML = `<div class="empty">${el.dataset.empty || 'Nothing here'}</div>`;
     new Sortable(el, {
       group, animation: 150, delay: 180, delayOnTouchOnly: true,
       disabled: isPhone() || !canWrite(),
@@ -310,6 +325,9 @@
         <div class="m" style="border-color:${esc(e.color || '')}"><b>${esc(e.title)}</b>${e.all_day ? '' : `<span>until ${en.t} ${en.ap}</span>`}</div></li>`;
     });
     td.slice(0, 2).forEach((t) => rows.push(`<li class="t"><time>Any</time><div class="m"><b>${mdInline(t.title)}</b><span>Task · ${esc(t.notebook_name)}</span></div></li>`));
+    const soon = (k) => open(v.filter((t) => bucketOf(t) === k));
+    const grp = (k, name, hint) => { const items = soon(k); return items.length ? `<h3 class="sub">${name} <small>${hint}</small></h3><div class="list">${items.map(cardHTML).join('')}</div>` : ''; };
+    $('comingList').innerHTML = grp('tomorrow', 'Tomorrow', fmt(add(S.today, 1), SHORT_DATE)) + grp('week', 'This week', colHeaderHint('week')) || '<div class="empty">Nothing coming up.</div>';
     $('agenda').innerHTML = rows.join('');
     let msg = '';
     if (!S.data || !S.data.calendar_configured) msg = 'No calendar feed set. Meetings show here once GCAL_ICAL_URL is set.';
@@ -324,7 +342,9 @@
     const v = filtered();
     const end = add(S.wk, 6);
     $('plabel').textContent = `Week of ${fmt(S.wk, { month: 'short', day: 'numeric' })} – ${fmt(end, { month: S.wk.getMonth() === end.getMonth() ? undefined : 'short', day: 'numeric' })}`;
-    const back = v.filter((t) => !t.due || diffDays(S.today, parse(t.due)) < 0);
+    const backOver = v.filter((t) => t.due && diffDays(S.today, parse(t.due)) < 0);
+    const backNone = v.filter((t) => !t.due);
+    const back = backOver.concat(backNone);
     const inWeek = (k) => k >= iso(S.wk) && k <= iso(end);
     if (S.mday === null || (S.mday && !inWeek(S.mday))) S.mday = inWeek(todayIso()) ? todayIso() : iso(S.wk);
     const days = planDays();
@@ -337,7 +357,10 @@
       `<section class="col ${cls}${k === S.mday ? ' active' : ''}"><header><h2>${title}<small>${sub}</small></h2><span class="n num">${items.length}</span></header><div class="list" data-day="${k}">${items.map(cardHTML).join('')}</div></section>`;
     const grid = $('pgrid');
     const keep = grid.scrollLeft;
-    grid.innerHTML = col('', 'Backlog', 'Overdue + no date', back, 'overdue') + days.map((d) => {
+    const sect = (label, items, empty) =>
+      `<h3 class="sub">${label} <span class="num">(${items.length})</span></h3><div class="list" data-day="" data-empty="${empty}">${items.map(cardHTML).join('')}</div>`;
+    const backlog = `<section class="col overdue backlog${'' === S.mday ? ' active' : ''}"><header><h2>Backlog<small>Overdue, then no date</small></h2><span class="n num">${back.length}</span></header>${sect('Overdue', backOver, 'None overdue')}${sect('No date', backNone, 'Drop here to clear the date')}</section>`;
+    grid.innerHTML = backlog + days.map((d) => {
       const k = iso(d), n = diffDays(S.today, d);
       return col(k, fmt(d, { weekday: 'short' }), fmt(d, { month: 'short', day: 'numeric' }), v.filter((t) => t.due === k), n < 0 ? 'past' : n === 0 ? 'isToday' : '');
     }).join('');
@@ -425,6 +448,7 @@
   // ── Tabs ───────────────────────────────────────────────────────────────────
   function showView(v) {
     S.view = v;
+    document.title = `${BR.title} · ${VIEW_NAME[v]}`;
     VIEWS.forEach((x) => {
       $('v-' + x).style.display = x === v ? 'block' : 'none';
       $('t-' + x).setAttribute('aria-selected', x === v);
@@ -574,7 +598,7 @@
   $('nbedit').onclick = openNotebooks;
   $('nbcancel').onclick = closeNotebooks;
   $('nbsheet').addEventListener('click', (e) => { if (e.target === $('nbsheet')) closeNotebooks(); });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); menu.style.display = 'none'; } });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeBranding(); menu.style.display = 'none'; } });
 
   $('nbdone').onclick = async () => {
     if (!draft) return;
@@ -597,6 +621,55 @@
     closeNotebooks();
     flushPending();
     load();
+  };
+
+  // ── Branding sheet ─────────────────────────────────────────────────────────
+  function showBrandPreview() {
+    $('brPrev').hidden = !BR.logo;
+    if (BR.logo) $('brPrev').src = BR.logo;
+    $('brRemove').hidden = !BR.logo;
+  }
+  function openBranding() {
+    $('set').style.display = 'none';
+    $('gear').setAttribute('aria-expanded', 'false');
+    $('brTitle').value = BR.title === 'Joplin tasks' ? '' : BR.title;
+    $('brSub').value = BR.subtitle || '';
+    $('brmsg').textContent = canWrite() ? '' : 'Read-only: you can look, but changes will not save.';
+    $('brFile').value = '';
+    showBrandPreview();
+    $('brsheet').hidden = false;
+    $('brTitle').focus();
+  }
+  const closeBranding = () => { $('brsheet').hidden = true; };
+  async function brandCall(url, opts) {
+    const r = await fetch(url, opts);
+    let j = {};
+    try { j = await r.json(); } catch (_) { /* no body */ }
+    if (!r.ok) throw new Error(r.status === 403 ? 'Read-only: not saved' : (j.error || 'HTTP ' + r.status));
+    return j;
+  }
+  $('brEdit').onclick = openBranding;
+  $('brcancel').onclick = closeBranding;
+  $('brsheet').addEventListener('click', (e) => { if (e.target === $('brsheet')) closeBranding(); });
+  $('brFile').onchange = async () => {
+    const f = $('brFile').files[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append('file', f);
+    try { applyBrand({ ...BR, ...(await brandCall('/api/branding/logo', { method: 'POST', body: fd })) }); $('brmsg').textContent = 'Logo saved.'; showBrandPreview(); }
+    catch (e) { $('brmsg').textContent = 'Could not save the logo. ' + e.message; }
+    $('brFile').value = '';
+  };
+  $('brRemove').onclick = async () => {
+    try { applyBrand({ ...BR, ...(await brandCall('/api/branding/logo', { method: 'DELETE' })) }); $('brmsg').textContent = 'Logo removed.'; showBrandPreview(); }
+    catch (e) { $('brmsg').textContent = 'Could not remove the logo. ' + e.message; }
+  };
+  $('brdone').onclick = async () => {
+    try {
+      const j = await brandCall('/api/branding', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: $('brTitle').value, subtitle: $('brSub').value }) });
+      applyBrand({ ...BR, ...j });
+      closeBranding();
+    } catch (e) { $('brmsg').textContent = 'Could not save. ' + e.message; }
   };
 
   // ── Swipe (phone) ──────────────────────────────────────────────────────────
@@ -634,6 +707,7 @@
   addEventListener('resize', () => { if (wasPhone !== isPhone()) { wasPhone = isPhone(); render(); } });
   applyPrefs();
   window.Theme.load();
+  applyBrand(BR);
   showView(fromHash());
   load();
 })();

@@ -97,6 +97,31 @@ def _find_due(body):
     return None
 
 
+# Due values that say nothing. They read as no date and are not shown on the card.
+NO_DUE_WORDS = {"not specified", "not mentioned", "not identified", "tbd", "n/a", "none", "unknown"}
+
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_DATE_IN_TEXT_RES = (
+    re.compile(r"\b\d{4}-\d{1,2}-\d{1,2}\b"),
+    re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b"),
+    re.compile(rf"\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b", re.I),
+    re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH},?\s+\d{{4}}\b", re.I),
+)
+
+
+def _date_in_text(value):
+    """First real date found anywhere in free text, in order of appearance, or None.
+    The date wins over any weekday words around it."""
+    found = []
+    for rx in _DATE_IN_TEXT_RES:
+        for m in rx.finditer(value):
+            piece = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", m.group(0))
+            d = parse_date(piece)
+            if d:
+                found.append((m.start(), d))
+    return min(found)[1] if found else None
+
+
 def parse_due(text):
     """(date or None, free_text or None) for a task's text.
     A date form gives (date, None). Anything else after 'due:' (for example
@@ -107,8 +132,12 @@ def parse_due(text):
     value = span[2]
     if not value:
         return None, None
-    d = parse_date(value)
-    return (d, None) if d else (None, value)
+    d = parse_date(value) or _date_in_text(value)
+    if d:
+        return d, None
+    if value.strip().rstrip(".!").strip().lower() in NO_DUE_WORDS:
+        return None, None
+    return None, value
 
 
 # ── Owners ────────────────────────────────────────────────────────────────────
