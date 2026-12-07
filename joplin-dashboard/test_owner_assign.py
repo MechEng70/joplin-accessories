@@ -300,3 +300,27 @@ class LogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoteViewTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.client = jd.app.test_client()
+
+    def test_returns_title_body_line_and_link(self):
+        j = self.client.get("/api/note/n1?tid=bbb222").get_json()
+        self.assertEqual((j["title"], j["line"]), ("ZZ Dashboard test", 3))
+        self.assertEqual(j["link"], "joplin://x-callback-url/openNote?id=n1")
+        self.assertIn("Test C", j["body"])
+
+    def test_line_by_text_when_no_tid_and_null_when_missing(self):
+        self.assertEqual(self.client.get("/api/note/n1?tid=line-n1-4&text=Untagged one").get_json()["line"], 5)
+        self.assertEqual(self.client.get("/api/note/n1?tid=bbb222&text=old wording").get_json()["line"], 3)
+        self.assertIsNone(self.client.get("/api/note/n1?tid=nope").get_json()["line"])
+        self.assertIsNone(self.client.get("/api/note/n1?tid=todo-n1").get_json()["line"])
+
+    def test_bad_id_is_400_and_key_required_when_set(self):
+        self.assertEqual(self.client.get("/api/note/..%2Fx").status_code, 404)
+        self.assertEqual(self.client.get("/api/note/a-b").status_code, 400)
+        with mock.patch.object(jd, "DASHBOARD_KEY", "secret"):
+            self.assertEqual(self.client.get("/api/note/n1").status_code, 403)

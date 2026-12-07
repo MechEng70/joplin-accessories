@@ -222,7 +222,7 @@
       : `<button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : ''}></button>`;
     return `<article class="card${t.done ? ' done' : ''}${picked ? ' picked' : ''}" data-id="${esc(t.id)}">
       ${ck}
-      <div class="tx">${mdInline(t.title)}</div>
+      <div class="tx" data-act="open" title="Open in Joplin">${mdInline(t.title)}<button class="opn" data-act="open" aria-label="Open in Joplin" title="Open in Joplin">↗</button></div>
       <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${hideDue && t.due ? '' : whenHTML(t)}</div>
       <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button>${oa ? `<button data-act="owner">${oa === 'assign' ? 'Assign…' : 'Reassign…'}</button>` : ''}</div>
     </article>`;
@@ -684,6 +684,57 @@
     exitSelect();
   });
 
+  // ── Open in Joplin ─────────────────────────────────────────────────────────
+  // Desktop: hand the joplin:// link to the OS. Phone: a read-only look at the note, task line marked.
+  const joplinLink = (id) => `joplin://x-callback-url/openNote?id=${encodeURIComponent(id)}`;
+  let nsLink = '';
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (_) { /* needs https: fall back */ }
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) { /* blocked */ }
+    ta.remove();
+    return ok;
+  }
+  async function openInJoplin(t) {
+    if (!t.note_id) return;
+    nsLink = joplinLink(t.note_id);
+    if (!isPhone()) {
+      const a = document.createElement('a');
+      a.href = nsLink; a.rel = 'noopener';
+      document.body.appendChild(a); a.click(); a.remove();
+      return;
+    }
+    $('nsTitle').textContent = t.notebook_name ? `${t.notebook_name}` : 'Note';
+    $('nsBody').textContent = 'Loading…';
+    $('nsheet').hidden = false;
+    try {
+      const r = await fetch(`/api/note/${encodeURIComponent(t.note_id)}?tid=${encodeURIComponent(t.id)}&text=${encodeURIComponent(t.text || '')}`, { cache: 'no-store' });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error(j.error || 'HTTP ' + r.status);
+      nsLink = j.link;
+      $('nsTitle').textContent = j.title || 'Untitled';
+      const body = $('nsBody');
+      body.textContent = '';
+      j.body.split('\n').forEach((ln, i) => {
+        const row = document.createElement('div');
+        row.className = 'nl' + (j.line === i + 1 ? ' hl' : '');
+        row.textContent = ln || ' ';
+        body.appendChild(row);
+      });
+      if (j.truncated) { const m = document.createElement('p'); m.className = 'sample'; m.textContent = 'Note is long: showing the first part.'; body.appendChild(m); }
+      const hl = body.querySelector('.hl');
+      if (hl) hl.scrollIntoView({ block: 'center' });
+    } catch (e) {
+      $('nsBody').textContent = 'Could not load the note: ' + e.message;
+    }
+  }
+  $('nsClose').onclick = () => { $('nsheet').hidden = true; };
+  $('nsheet').addEventListener('click', (e) => { if (e.target === $('nsheet')) $('nsheet').hidden = true; });
+  $('nsCopy').onclick = async () => note((await copyText(nsLink)) ? 'Joplin link copied' : 'Could not copy the link');
+
   // ── Defer menu ─────────────────────────────────────────────────────────────
   const menu = $('menu');
   const hideMenu = () => { menu.style.display = 'none'; };
@@ -746,7 +797,7 @@
       return change(list.map((task) => ({ task, op: 'due', due: iso(add(S.today, 1)) })), 'Overdue moved to tomorrow');
     }
     const a = e.target.closest('[data-act]');
-    if (!a) return;
+    if (!a || (a.dataset.act === 'open' && e.target.closest('a'))) return;
     const t = S.tasks.find((x) => x.id === a.closest('.card').dataset.id);
     if (!t) return;
     const act = a.dataset.act;
@@ -758,6 +809,7 @@
     if (act === 'mon') change([{ task: t, op: 'due', due: iso(L.nextMonday(S.today)) }], 'Monday');
     if (act === 'more') openMenu([t], a);
     if (act === 'owner') ownerOne(t);
+    if (act === 'open') openInJoplin(t);
   });
 
   $('owners').addEventListener('change', (e) => { if (e.target.id === 'moreOwner' && e.target.value) { S.owner = e.target.value; render(); } });

@@ -945,6 +945,40 @@ def build_dashboard(force_refresh=False):
     }
 
 
+_NOTE_ID_RE = re.compile(r"^[A-Za-z0-9]{1,64}$")
+NOTE_BODY_MAX = 200_000
+
+
+@app.route("/api/note/<note_id>")
+def api_note(note_id):
+    """Read-only view of one note for phones, which cannot open joplin:// links.
+
+    Needs the same key as writing: it exposes whole note bodies, not just task lines.
+    The page shows the body as text, never as HTML. `line` is the 1-based task line
+    (found by tid, or by exact text), or null when it cannot be found."""
+    if DASHBOARD_KEY and not can_write():
+        return jsonify({"ok": False, "error": "Open your key link on this device first"}), 403
+    if not _NOTE_ID_RE.match(note_id):
+        return jsonify({"ok": False, "error": "Bad note id"}), 400
+    try:
+        note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,title,body"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": joplin_error_message(e)}), 502
+    body = note.get("body") or ""
+    line = None
+    tid = (request.args.get("tid") or "").strip()
+    if tid and not tid.startswith("todo-"):
+        try:
+            # Tagged tasks are found by tid alone: a line edited in Joplin is still worth showing.
+            text = (request.args.get("text") or "").strip() or None if tid.startswith("line-") else None
+            line = te.locate_line(body, tid, text) + 1
+        except te.TaskLineError:
+            pass
+    return jsonify({"ok": True, "id": note_id, "title": note.get("title", ""), "body": body[:NOTE_BODY_MAX],
+                    "truncated": len(body) > NOTE_BODY_MAX, "line": line,
+                    "link": f"joplin://x-callback-url/openNote?id={note_id}"})
+
+
 @app.route("/api/data")
 def api_data():
     try:

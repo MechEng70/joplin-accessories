@@ -415,3 +415,14 @@ h3.sub small{font-weight:500}
 @media(max-width:700px){.selbar{left:8px;right:8px;transform:none;max-width:none;bottom:env(safe-area-inset-bottom,0px);border-radius:var(--radius-card) var(--radius-card) 0 0}.selbar .seln{flex-basis:100%;text-align:center}.selbar button{flex:1}}
 .fld[hidden]{display:none}
 @media(max-width:700px){.selecting .toast,.selecting .note{bottom:calc(124px + env(safe-area-inset-bottom,0px))}}
+
+/* Open in Joplin */
+.card .tx[data-act=open]{cursor:pointer}
+.card .opn{border:0;background:none;color:var(--mute);padding:0 4px;margin-left:4px;font-size:13px;min-height:0;opacity:0}
+.card:hover .opn,.card:focus-within .opn{opacity:1}
+.selecting .opn{display:none}
+.nbody{overflow:auto;max-height:65vh;font-size:14px;line-height:1.45;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);padding:8px 0;margin-top:8px}
+.nl{font-variant-ligatures:none;white-space:pre-wrap;overflow-wrap:anywhere;padding:1px 12px}
+.nl.hl{background:var(--accent);color:var(--accent-ink);font-weight:600}
+@media(max-width:700px){.card .opn{opacity:1;padding:12px 14px;margin:-12px -6px -12px 0}.nbody{max-height:none;flex:1}}
+.nsheet{display:flex;flex-direction:column}
