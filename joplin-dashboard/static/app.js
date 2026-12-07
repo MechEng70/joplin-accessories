@@ -433,29 +433,38 @@
     $('sCalV').textContent = !d || !d.calendar_configured ? 'Not set' : cal.error ? 'Error' : 'OK';
   }
 
+  const hiddenOwners = () => (S.data && S.data.hidden_owners) || [];
+
   function renderFilters() {
-    const own = L.ownerCounts(open(filtered(true)), ME);
+    const chips = L.ownerChips(open(filtered(true)), { me: ME, hidden: hiddenOwners(), selected: S.owner });
     const cnt = (n) => ` <span class="num" style="opacity:.7">${n}</span>`;
-    // Many names come from meeting notes: show the top few as chips, the rest in a menu.
-    const SHOWN = 8;
-    const shown = own.others.slice(0, SHOWN);
-    if (S.owner && S.owner !== ME && !shown.includes(S.owner)) shown.push(S.owner);
-    const rest = own.others.filter((n) => !shown.includes(n));
+    const chip = (name, n, cls) => `<button class="chip${cls || ''}" data-owner="${esc(name)}" aria-pressed="${S.owner === name}">${esc(name)}${cnt(n)}</button>`;
+    // Order: Everyone, Jason, Unassigned, top 8 others, More…
     $('owners').innerHTML =
-      `<button class="chip me" data-owner="${ME}" aria-pressed="${S.owner === ME}">${ME}${cnt(own.counts[ME] || 0)}</button>` +
-      shown.map((n) => `<button class="chip" data-owner="${esc(n)}" aria-pressed="${S.owner === n}">${esc(n)}${cnt(own.counts[n])}</button>`).join('') +
-      (rest.length ? `<select class="osel" id="moreOwner" aria-label="More people"><option value="">More…</option>${rest.map((n) => `<option value="${esc(n)}">${esc(n)} (${own.counts[n]})</option>`).join('')}</select>` : '') +
-      `<button class="chip" data-owner="*" aria-pressed="${!S.owner}">Everyone${cnt(own.total)}</button>`;
+      `<button class="chip" data-owner="*" aria-pressed="${!S.owner}">Everyone${cnt(chips.everyone)}</button>` +
+      chip(ME, chips.me, ' me') +
+      chip('Unassigned', chips.unassigned) +
+      chips.shown.map((x) => chip(x.name, x.count)).join('') +
+      (chips.more.length ? `<select class="osel" id="moreOwner" aria-label="More people"><option value="">More…</option>${chips.more.map((x) => `<option value="${esc(x.name)}">${esc(x.name)} (${x.count})</option>`).join('')}</select>` : '');
     const nbs = Object.entries((S.data && S.data.notebooks) || {}).filter(([, n]) => n.enabled).sort((a, b) => a[1].name.localeCompare(b[1].name));
     $('clients').innerHTML = `<button class="chip" data-nb="" aria-pressed="${!S.nb}">All</button>` +
       nbs.map(([id, n]) => `<button class="chip" data-nb="${esc(id)}" aria-pressed="${S.nb === id}"><span class="dot" style="background:${esc(n.color)}"></span>${esc(n.name)}</button>`).join('');
-    $('mOwner').innerHTML =
-      `<option value="${ME}" ${S.owner === ME ? 'selected' : ''}>${ME} (${own.counts[ME] || 0})</option><option value="*" ${!S.owner ? 'selected' : ''}>Everyone (${own.total})</option>` +
-      own.others.map((n) => `<option value="${esc(n)}" ${S.owner === n ? 'selected' : ''}>${esc(n)} (${own.counts[n]})</option>`).join('');
+    const opt = (v, label, n) => `<option value="${esc(v)}" ${(v === '*' ? !S.owner : S.owner === v) ? 'selected' : ''}>${esc(label)} (${n})</option>`;
+    $('mOwner').innerHTML = opt('*', 'Everyone', chips.everyone) + opt(ME, ME, chips.me) + opt('Unassigned', 'Unassigned', chips.unassigned) +
+      chips.shown.concat(chips.more).map((x) => opt(x.name, x.name, x.count)).join('');
+    renderOwnerLine();
     $('mNb').innerHTML = `<option value="">All notebooks</option>` +
       nbs.map(([id, n]) => `<option value="${esc(id)}" ${S.nb === id ? 'selected' : ''}>${esc(n.name)}</option>`).join('');
     const cur = S.nb && S.data.notebooks[S.nb];
     $('mNb').style.boxShadow = cur ? `inset 4px 0 0 ${cur.color}` : '';
+  }
+
+  // "Katie Pitz · 8 open, 2 overdue" above Today, Board and Plan when a person is selected.
+  function renderOwnerLine() {
+    const el = $('ohdr');
+    const person = S.owner && S.owner !== 'Unassigned';
+    el.hidden = !person;
+    el.textContent = person ? L.ownerLine(S.owner, L.ownerSummary(filtered(true), S.owner, S.today)) : '';
   }
 
   // Never scrolls the page: the scroll position is put back after every redraw.

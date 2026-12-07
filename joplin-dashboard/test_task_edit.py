@@ -140,6 +140,17 @@ class OwnerRuleTests(unittest.TestCase):
         self.assertEqual(te.normalize_owners(["Katie & Katie"]), ["Katie"])
         self.assertEqual(te.normalize_owners(["Katie &"]), ["Katie"])
 
+    def test_and_splits_only_as_a_separate_word(self):
+        for name in ("Andrea", "Sandy Anderson", "Rand", "Brandon", "Anderson & Sandy Rand"):
+            self.assertEqual(te.owner_tokens(name), name.split(" & ") if "&" in name else [name], name)
+        self.assertEqual(te.normalize_owners(["Andrea"]), ["Andrea"])
+        self.assertEqual(te.normalize_owners(["Sandy Anderson"]), ["Sandy Anderson"])
+        self.assertEqual(te.normalize_owners(["Rand"]), ["Rand"])
+        self.assertEqual(te.normalize_owners(["Jason and Katie"]), ["Jason", "Katie"])
+        self.assertEqual(te.normalize_owners(["Jason AND Katie"]), ["Jason", "Katie"])
+        self.assertEqual(te.normalize_owners(["Sandy Anderson and Andrea & Rand"]),
+                         ["Sandy Anderson", "Andrea", "Rand"])
+
     def test_shared_owner_from_a_real_line(self):
         import task_parser as tp
         owners = te.normalize_owners(tp.extract_owners("Draft plan (Owner: Jason & Katie, due: 2026-12-08)"))
@@ -148,6 +159,26 @@ class OwnerRuleTests(unittest.TestCase):
     def test_others_unchanged(self):
         self.assertEqual(te.normalize_owners(["Laura Williams", "Unassigned"]),
                          ["Laura Williams", "Unassigned"])
+
+
+class OwnerAliasTests(unittest.TestCase):
+    A = {"katie": "Katie Pitz", "k pitz": "Katie Pitz"}
+
+    def test_alias_applies_case_insensitively_per_name(self):
+        self.assertEqual(te.apply_aliases(["Katie"], self.A), ["Katie Pitz"])
+        self.assertEqual(te.apply_aliases(["KATIE", "Laura"], self.A), ["Katie Pitz", "Laura"])
+        self.assertEqual(te.apply_aliases(["Jason", "katie"], self.A), ["Jason", "Katie Pitz"])
+
+    def test_aliases_that_meet_collapse_to_one(self):
+        self.assertEqual(te.apply_aliases(["Katie", "K Pitz", "Katie Pitz"], self.A), ["Katie Pitz"])
+
+    def test_empty_and_bad_alias_maps_change_nothing(self):
+        for a in (None, {}, [], "x", {"": "X"}, {"katie": ""}, {"katie": 5}):
+            self.assertEqual(te.apply_aliases(["Katie"], a), ["Katie"], a)
+
+    def test_alias_cannot_hide_a_task_as_unassigned_or_loop(self):
+        self.assertEqual(te.apply_aliases(["Katie"], {"katie": "Unassigned"}), ["Katie"])
+        self.assertEqual(te.apply_aliases(["a"], {"a": "b", "b": "c"}), ["b"])  # one pass, no chains
 
 
 BODY = (

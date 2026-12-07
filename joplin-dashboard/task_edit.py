@@ -147,7 +147,7 @@ def owner_key(name):
     return "Jason" if "jason" in (name or "").lower() else name
 
 
-_OWNER_SPLIT_RE = re.compile(r"\s*(?:&|\+|/|,|\band\b)\s*", re.I)
+_OWNER_SPLIT_RE = re.compile(r"\s*(?:&|\+|/|,)\s*|\s+and\s+", re.I)  # "and" only as a separate word
 
 
 def owner_tokens(owner):
@@ -165,6 +165,25 @@ def normalize_owners(owners):
             if k not in seen:
                 seen.add(k)
                 out.append(k)
+    return out
+
+
+def apply_aliases(owners, aliases):
+    """Map names through the alias table (case-insensitive, one pass, no chains).
+    Read-time only: the notes are not touched. Order kept, duplicates dropped."""
+    if not isinstance(aliases, dict) or not aliases:
+        return list(owners)
+    table = {}
+    for k, v in aliases.items():
+        if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip() \
+                and v.strip().lower() != "unassigned":
+            table[k.strip().lower()] = v.strip()
+    seen, out = set(), []
+    for o in owners:
+        name = table.get(o.strip().lower(), o)
+        if name.lower() not in seen:
+            seen.add(name.lower())
+            out.append(name)
     return out
 
 

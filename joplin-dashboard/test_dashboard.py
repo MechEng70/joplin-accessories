@@ -357,6 +357,24 @@ class TaskListTests(unittest.TestCase):
         nbs = {"f1": {"name": "Work", "color": "#111111", "enabled": True}}
         return jd.build_tasks(tasks, nbs, {"f1"}, self.TODAY, set(snapshot_checked))
 
+    def test_aliases_apply_at_read_time_only(self):
+        body = "- [ ] A (Owner: katie, due: 2026-05-14)\n- [ ] B (Owner: Jason & K Pitz)\n"
+        notes, folders = self.notes_and_folders(body)
+        tasks = jd.extract_tasks(notes, folders)
+        nbs = {"f1": {"name": "Work", "color": "#111111", "enabled": True}}
+        out = {t["title"]: t for t in jd.build_tasks(
+            tasks, nbs, {"f1"}, self.TODAY, set(), aliases={"katie": "Katie Pitz", "k pitz": "Katie Pitz"})}
+        self.assertEqual(out["A"]["owners"], ["Katie Pitz"])
+        self.assertEqual(out["B"]["owners"], ["Jason", "Katie Pitz"])
+        self.assertIn("katie", out["A"]["text"])  # the note text itself is untouched
+
+    def test_owner_settings_are_cleaned(self):
+        s = {"hidden_owners": ["Claude", " ", 5, "claude"], "owner_aliases": {"Katie": "Katie Pitz", "x": 3, "": "y"}}
+        self.assertEqual(jd.hidden_owners(s), ["Claude"])
+        self.assertEqual(jd.owner_aliases(s), {"katie": "Katie Pitz"})
+        self.assertEqual(jd.hidden_owners({}), [])
+        self.assertEqual(jd.owner_aliases({"owner_aliases": "no"}), {})
+
     def test_due_forms_free_text_and_owner_rule(self):
         out = {t["title"]: t for t in self.build(
             "- [ ] A (Owner: Jason & Eduardo, Due: May 14, 2026)\n"

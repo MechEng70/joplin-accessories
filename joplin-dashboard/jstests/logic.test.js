@@ -449,3 +449,54 @@ test('Plan lanes: every open task is in exactly one lane for any week shown', ()
     assert.equal(L.planLane(null, wk, T0), 'nodate');
   }
 });
+
+// ── Owner chips and the person header (T16) ─────────────────────────────────
+const people = (names) => names.flatMap(([n, c]) => [...Array(c)].map((_, i) => mk(n + i, n.split('+'), null)));
+
+test('chip order: Everyone, Jason, Unassigned, top 8 others by count, then More', () => {
+  const tasks = people([['Jason', 3], ['Unassigned', 2], ['A', 9], ['B', 8], ['C', 7], ['D', 6], ['E', 5], ['F', 4], ['G', 3], ['H', 2], ['I', 1], ['J', 1]]);
+  const c = L.ownerChips(tasks, { me: 'Jason' });
+  assert.equal(c.everyone, tasks.length);
+  assert.equal(c.me, 3);
+  assert.equal(c.unassigned, 2);
+  assert.deepEqual(c.shown.map((x) => x.name), ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']);
+  assert.deepEqual(c.more.map((x) => x.name), ['I', 'J']);
+  assert.deepEqual(c.shown.map((x) => x.count), [9, 8, 7, 6, 5, 4, 3, 2]);
+});
+
+test('Unassigned and Jason are never in the others list; ties sort by name', () => {
+  const c = L.ownerChips(people([['Jason', 1], ['Unassigned', 1], ['Zed', 2], ['Amy', 2]]), { me: 'Jason' });
+  assert.deepEqual(c.shown.map((x) => x.name), ['Amy', 'Zed']);
+  assert.deepEqual(c.more, []);
+});
+
+test('hidden owners leave the chips and More but still count under Everyone', () => {
+  const tasks = people([['Claude', 4], ['Katie', 2]]);
+  const c = L.ownerChips(tasks, { me: 'Jason', hidden: ['claude'] });
+  assert.deepEqual(c.shown.map((x) => x.name), ['Katie']);
+  assert.equal(c.everyone, 6);
+  assert.equal(L.filterTasks(tasks, { owner: null }).length, 6); // Everyone still lists them
+});
+
+test('the selected owner stays visible even when outside the top 8', () => {
+  const names = 'ABCDEFGHIJ'.split('').map((n, i) => [n, 20 - i]);
+  const c = L.ownerChips(people(names), { me: 'Jason', selected: 'J' });
+  assert.equal(c.shown.length, 9);
+  assert.equal(c.shown[8].name, 'J');
+  assert.deepEqual(c.more.map((x) => x.name), ['I']);
+});
+
+test('shared owners count for each person in the chips', () => {
+  const c = L.ownerChips(people([['Jason+Katie', 2], ['Katie', 1]]), { me: 'Jason' });
+  assert.equal(c.me, 2);
+  assert.equal(c.shown[0].name, 'Katie');
+  assert.equal(c.shown[0].count, 3);
+  assert.equal(c.everyone, 3);
+});
+
+test('person summary: open and overdue for the header line', () => {
+  const t = [mk('1', ['Katie'], '2026-12-01'), mk('2', ['Katie'], '2026-12-06'), mk('3', ['Katie'], '2026-12-07'), mk('4', ['Katie'], null, { done: true }), mk('5', ['Other'], '2026-12-01')];
+  assert.deepEqual(L.ownerSummary(t, 'Katie', T0), { open: 3, overdue: 2 });
+  assert.equal(L.ownerLine('Katie Pitz', { open: 8, overdue: 2 }), 'Katie Pitz · 8 open, 2 overdue');
+  assert.equal(L.ownerLine('Katie', { open: 1, overdue: 0 }), 'Katie · 1 open, 0 overdue');
+});

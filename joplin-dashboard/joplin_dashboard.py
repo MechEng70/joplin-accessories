@@ -155,6 +155,27 @@ def save_settings(data):
         json.dump(data, f, indent=2)
 
 
+def hidden_owners(settings):
+    """Owners kept off the chips (display only). Cleaned: strings, no blanks, no case duplicates."""
+    raw = settings.get("hidden_owners")
+    seen, out = set(), []
+    for n in raw if isinstance(raw, list) else []:
+        if isinstance(n, str) and n.strip() and n.strip().lower() not in seen:
+            seen.add(n.strip().lower())
+            out.append(n.strip())
+    return out
+
+
+def owner_aliases(settings):
+    """{lowercase name: canonical name} for names that keep coming back in new meeting notes."""
+    raw = settings.get("owner_aliases")
+    out = {}
+    for k, v in (raw.items() if isinstance(raw, dict) else []):
+        if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip():
+            out[k.strip().lower()] = v.strip()
+    return out
+
+
 # ── Task text helpers ─────────────────────────────────────────────────────────
 
 def clean_task_text(text):
@@ -503,7 +524,7 @@ def done_snapshot_path():
     return SETTINGS_FILE.parent / "done_snapshot.json"
 
 
-def build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked):
+def build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked, aliases=None):
     """Every open task, plus tasks finished today, as plain dicts for the UI.
     Due dates are ISO strings; free-text dues are no date with due_text kept."""
     out = []
@@ -529,7 +550,7 @@ def build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked):
             "notebook_name":  nb.get("name", "Other"),
             "notebook_path":  task["path"] or nb.get("name", "Other"),
             "notebook_color": nb.get("color", "#888780"),
-            "owners":         te.normalize_owners(tp.extract_owners(task["text"])),
+            "owners":         te.apply_aliases(te.normalize_owners(tp.extract_owners(task["text"])), aliases),
         })
     return out
 
@@ -881,7 +902,8 @@ def build_dashboard(force_refresh=False):
     checked_now = {t["tid"] for t in tasks if t["checked"] and not t["native"]}
     snapshot_checked = done_snapshot.snapshot_for_today(
         done_snapshot_path(), today.isoformat(), checked_now)
-    flat_tasks = build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked)
+    flat_tasks = build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked,
+                             aliases=owner_aliases(settings))
     today_list, overdue_list, week_map, next_week_map, future_map, completed_today, completed_by_nb = \
         classify_tasks(tasks, notebooks, enabled_nb_ids, today)
     cal = fetch_calendar(today, settings, notebooks)
@@ -906,6 +928,7 @@ def build_dashboard(force_refresh=False):
             "completed_today": sum(1 for t in flat_tasks if t["done"]),
         },
         "tasks":      flat_tasks,
+        "hidden_owners": hidden_owners(settings),
         "joplin_host":         urlsplit(JOPLIN_BASE).netloc,
         "calendar_configured": bool(GCAL_ICAL_URL),
         "notebooks":  nb_info,

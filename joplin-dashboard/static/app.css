@@ -379,3 +379,5 @@ h3.sub small{font-weight:500}
 :root{--side-w:210px}
 .more{margin:10px 0 0}
 .more:empty{display:none}
+.ohdr{margin:12px max(4vw,16px) 0;font-family:var(--font-display);font-weight:var(--display-weight);font-size:20px;color:var(--on-bg)}
+.ohdr[hidden]{display:none}

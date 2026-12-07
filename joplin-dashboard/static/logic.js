@@ -130,6 +130,32 @@
     return { counts, others, total: tasks.length };
   }
 
+  // Chips for the filter bar: Everyone, me, Unassigned, then the top `top` others by open
+  // count, the rest under More. tasks: open tasks (already filtered by notebook).
+  // hidden: names kept off the chips (display only; their tasks still count under Everyone).
+  function ownerChips(tasks, o) {
+    const me = o.me || 'Jason', top = o.top == null ? 8 : o.top;
+    const hidden = new Set((o.hidden || []).map((n) => String(n).toLowerCase()));
+    const { counts, total } = ownerCounts(tasks, me);
+    const others = Object.keys(counts)
+      .filter((n) => n !== me && n !== 'Unassigned' && !hidden.has(n.toLowerCase()))
+      .sort((a, b) => counts[b] - counts[a] || a.localeCompare(b));
+    const shown = others.slice(0, top);
+    if (o.selected && others.includes(o.selected) && !shown.includes(o.selected)) shown.push(o.selected);
+    const row = (n) => ({ name: n, count: counts[n] });
+    return {
+      everyone: total, me: counts[me] || 0, unassigned: counts.Unassigned || 0,
+      shown: shown.map(row), more: others.filter((n) => !shown.includes(n)).map(row),
+    };
+  }
+
+  // Open and overdue counts for one person (tasks already filtered by notebook).
+  function ownerSummary(tasks, owner, today) {
+    const mine = tasks.filter((t) => !t.done && (t.owners || []).includes(owner));
+    return { open: mine.length, overdue: mine.filter((t) => bucket(t.due, today) === 'overdue').length };
+  }
+  const ownerLine = (name, s) => `${name} · ${s.open} open, ${s.overdue} overdue`;
+
   // ── Pending-write queue ────────────────────────────────────────────────────
   // Changes show at once but are held for windowMs. Undo cancels a batch
   // (nothing is written). A later change to the same task replaces the earlier
@@ -316,7 +342,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
