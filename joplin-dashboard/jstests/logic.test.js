@@ -170,3 +170,41 @@ test('queue: a failed send reports the error and the next send still runs', asyn
   await q.idle();
   assert.deepEqual(results, [['a', false, 'boom'], ['b', true, null]]);
 });
+
+// ── Theme contrast ──────────────────────────────────────────────────────────
+const fs = require('node:fs');
+const path = require('node:path');
+const THEME_DIR = path.join(__dirname, '..', 'static', 'themes');
+
+test('contrast math: known values', () => {
+  assert.equal(Math.round(L.contrast('#000000', '#ffffff')), 21);
+  assert.equal(L.contrast('#777', '#777'), 1);
+  assert.equal(L.contrast('red', '#fff'), null);
+});
+
+test('readableText picks the side that reads better', () => {
+  assert.equal(L.readableText('#000000'), '#ffffff');
+  assert.equal(L.readableText('#ffffff'), '#0f2a43');
+  assert.equal(L.readableText('#0c7b7b'), '#ffffff');
+});
+
+for (const f of fs.readdirSync(THEME_DIR).filter((n) => n.endsWith('.json'))) {
+  test(`theme ${f}: every text pair meets WCAG AA`, () => {
+    const t = JSON.parse(fs.readFileSync(path.join(THEME_DIR, f), 'utf8'));
+    assert.deepEqual(L.failingPairs(t.tokens), []);
+  });
+}
+
+test('a failing pair is reported', () => {
+  const bad = L.failingPairs({ ink: '#cccccc', bg: '#ffffff' });
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].fg, 'ink');
+});
+
+test('themeIdFor', () => {
+  assert.equal(L.themeIdFor('', false), 'brand-light');
+  assert.equal(L.themeIdFor('', true), 'brand-dark');
+  assert.equal(L.themeIdFor('light', true), 'brand-light');
+  assert.equal(L.themeIdFor('dark', false), 'brand-dark');
+  assert.equal(L.themeIdFor('orbit', false), 'orbit');
+});

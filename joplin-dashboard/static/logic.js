@@ -123,7 +123,59 @@
     };
   }
 
-  const api = { iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  // ── Color contrast (WCAG 2.x) ─────────────────────────────────────────────
+  function rgbOf(c) {
+    let h = String(c).trim().replace('#', '');
+    if (h.length === 3 || h.length === 4) h = h.split('').map((x) => x + x).join('');
+    if (!/^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(h)) return null;
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  }
+  function luminance(c) {
+    const v = rgbOf(c);
+    if (!v) return null;
+    const [r, g, b] = v.map((x) => { const s = x / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  // Contrast ratio 1..21 of two hex colors, or null when either is not hex.
+  function contrast(a, b) {
+    const la = luminance(a), lb = luminance(b);
+    if (la == null || lb == null) return null;
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  }
+  const AA = 4.5;
+  // Light or dark text, whichever reads better on bg.
+  function readableText(bg, light, dark) {
+    const l = light || '#ffffff', d = dark || '#0f2a43';
+    return (contrast(l, bg) || 0) >= (contrast(d, bg) || 0) ? l : d;
+  }
+  // Token pairs every theme must keep at AA: [foreground, background].
+  const THEME_PAIRS = [
+    ['ink', 'bg'], ['body', 'bg'], ['mute', 'bg'], ['ink', 'panel'], ['body', 'panel'], ['mute', 'panel'],
+    ['ink', 'card'], ['body', 'card'], ['mute', 'card'], ['accent', 'bg'], ['accent', 'card'],
+    ['accent-ink', 'accent'], ['red', 'bg'], ['red', 'panel'], ['red', 'card'],
+    ['header-ink', 'header-bg'], ['header-mute', 'header-bg'], ['header-active-ink', 'header-active-bg'],
+    ['note-ink', 'note-bg'],
+  ];
+  // Pairs below AA for a token map. Skips pairs that are not plain hex.
+  function failingPairs(tokens) {
+    const bad = [];
+    for (const [fg, bg] of THEME_PAIRS) {
+      const r = contrast(tokens[fg], tokens[bg]);
+      if (r != null && r < AA) bad.push({ fg, bg, ratio: Math.round(r * 100) / 100 });
+    }
+    return bad;
+  }
+
+  // Theme id for a stored preference: '' (auto) follows the OS, 'light'/'dark' are
+  // the Brand themes, anything else is a theme id.
+  function themeIdFor(pref, prefersDark) {
+    if (pref === 'light') return 'brand-light';
+    if (pref === 'dark') return 'brand-dark';
+    if (pref) return String(pref);
+    return prefersDark ? 'brand-dark' : 'brand-light';
+  }
+
+  const api = { themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

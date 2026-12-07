@@ -21,6 +21,7 @@ from flask import Flask, jsonify, redirect, request, send_from_directory
 
 import done_snapshot
 import task_edit as te
+import themes
 import task_parser as tp
 
 try:
@@ -56,6 +57,8 @@ AUTH_COOKIE = "dashboard_auth"
 AUTH_COOKIE_MAX_AGE = 400 * 24 * 3600  # browsers cap cookie lifetime at 400 days
 
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE") or Path(__file__).parent / "settings.json")
+# Custom themes and uploaded backgrounds live next to settings.json (/data/themes in Docker).
+THEMES_DIR = Path(os.getenv("THEMES_DIR") or SETTINGS_FILE.parent / "themes")
 
 DEFAULT_COLORS = [
     "#1D9E75", "#D85A30", "#378ADD", "#7F77DD", "#BA7517",
@@ -658,6 +661,16 @@ def index():
 def static_files(filename):
     # send_from_directory refuses paths that climb out of STATIC_DIR.
     return _no_cache(send_from_directory(str(STATIC_DIR), filename))
+
+
+@app.route("/api/themes")
+def api_themes():
+    found, warns = themes.load_themes(STATIC_DIR / "themes", THEMES_DIR)
+    for w in warns:
+        if w["problem"].startswith("unknown token"):
+            continue
+        app.logger.warning("theme %s skipped: %s", w["file"], w["problem"])
+    return _no_cache(jsonify({"themes": found, "warnings": warns}))
 
 
 @app.route("/login")

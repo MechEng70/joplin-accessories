@@ -12,6 +12,7 @@
   const BK = COLS.map((c) => c[0]);
   const UNDO_MS = 4000;
   const STALE_MS = 5 * 60 * 1000;
+  const NB_DEFAULT_COLOR = '#888780'; // allow-color: default for a notebook with no color set (user data)
   const isPhone = () => matchMedia('(max-width:700px)').matches;
 
   // ── State ──────────────────────────────────────────────────────────────────
@@ -520,7 +521,7 @@
     document.documentElement.style.setProperty('--z', z);
     $('zl').textContent = Math.round(z * 100) + '%';
     $('hidedone').setAttribute('aria-pressed', !!P.hide);
-    if (P.th) document.documentElement.dataset.theme = P.th; else delete document.documentElement.dataset.theme;
+    window.Theme.use(P.th || '');
     document.querySelectorAll('#theme button').forEach((b) => b.setAttribute('aria-pressed', (P.th || '') === b.dataset.th));
   }
   const setZ = (z) => { P.z = Math.min(1.3, Math.max(0.8, Math.round(z * 100) / 100)); saveP(); applyPrefs(); };
@@ -555,7 +556,7 @@
       <div class="nbrow" data-id="${esc(id)}">
         <button class="tg" data-f="enabled" aria-pressed="${c.enabled !== false}" aria-label="Show ${esc(c.label || id)}"></button>
         <span class="nm">${esc(c.label || id)}</span>
-        <input type="color" data-f="color" value="${esc(c.color || '#888780')}" aria-label="Color for ${esc(c.label || id)}">
+        <input type="color" data-f="color" value="${esc(c.color || NB_DEFAULT_COLOR)}" aria-label="Color for ${esc(c.label || id)}">
         <div class="match">
           <input type="text" data-f="kw" placeholder="Calendar title keywords" value="${esc((kw[id] || []).join(', '))}">
           <input type="text" data-f="dom" placeholder="Calendar email domains" value="${esc((dom[id] || []).join(', '))}">
@@ -632,6 +633,7 @@
   let wasPhone = isPhone();
   addEventListener('resize', () => { if (wasPhone !== isPhone()) { wasPhone = isPhone(); render(); } });
   applyPrefs();
+  window.Theme.load();
   showView(fromHash());
   load();
 })();
