@@ -13,3 +13,4 @@ settings.json.bak*
 dashboard.log
 done_snapshot.json
 done_snapshot.json.tmp
+owner_changes.jsonl

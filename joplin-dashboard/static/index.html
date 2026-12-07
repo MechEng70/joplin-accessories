@@ -44,6 +44,7 @@
   <span id="owners" class="desk" style="display:contents"></span>
   <span class="desk" style="flex-basis:100%;height:0"></span>
   <span id="clients" class="desk" style="display:contents"></span>
+  <button class="chip selbtn" id="selBtn" aria-pressed="false" hidden>Select</button>
 </nav>
 
 <p class="ohdr" id="ohdr" hidden><span id="ohtxt"></span><button class="chip" id="bulkAssign" hidden>Assign all shown to…</button></p>
@@ -168,6 +169,10 @@
   </section>
 </div>
 
+<div class="selbar" id="selbar" role="toolbar" aria-label="Selected tasks" hidden>
+  <span class="seln num" id="selN"></span>
+  <button id="selOwner">Assign to…</button><button id="selDefer">Defer…</button><button id="selDone">Done</button><button id="selClear">Clear</button>
+</div>
 <div class="toast" id="toast" role="status"><span id="tmsg" class="sr"></span><button id="undo" aria-label="Undo" title="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button></div>
 <div class="note" id="note" role="status"></div>
 

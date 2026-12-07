@@ -530,3 +530,82 @@ test('checkOwnerName mirrors the server rules that can be checked locally', () =
   }
   assert.equal(L.checkOwnerName("O'Brien-Smith").ok, true);
 });
+
+// ── Reassign on the card (T17 change) ───────────────────────────────────────
+test('applyOwnerChange mirrors the server: set, replace one, add one', () => {
+  assert.deepEqual(L.applyOwnerChange(['Unassigned'], 'set', null, 'Laura'), ['Laura']);
+  assert.deepEqual(L.applyOwnerChange(['Jason', 'Katie'], 'set', null, 'Laura'), ['Laura']);
+  assert.deepEqual(L.applyOwnerChange(['Jason', 'Katie'], 'replace', 'Katie', 'Katie Pitz'), ['Jason', 'Katie Pitz']);
+  assert.deepEqual(L.applyOwnerChange(['Jason', 'Katie'], 'replace', 'katie', 'Jason'), ['Jason']);
+  assert.deepEqual(L.applyOwnerChange(['Jason', 'Katie'], 'add', null, 'Mary'), ['Jason', 'Katie', 'Mary']);
+  assert.deepEqual(L.applyOwnerChange(['Jason', 'Katie'], 'add', null, 'KATIE'), ['Jason', 'Katie']);
+  assert.deepEqual(L.applyOwnerChange(['Jason'], 'replace', 'Zed', 'Mary'), ['Jason']);
+});
+
+test('card action: Assign only for Unassigned, Reassign for everything with an owner', () => {
+  assert.equal(L.ownerAction({ id: 'a', owners: ['Unassigned'] }), 'assign');
+  assert.equal(L.ownerAction({ id: 'a', owners: ['Katie'] }), 'reassign');
+  assert.equal(L.ownerAction({ id: 'a', owners: ['Jason', 'Katie'] }), 'reassign');
+  assert.equal(L.ownerAction({ id: 'todo-n1', owners: ['Unassigned'] }), null);
+});
+
+// ── Shared owners: counted under each person, listed once under Everyone (locked in) ──
+test('shared owner: under Jason and under Katie, exactly once under Everyone', () => {
+  const t = [mk('s', ['Jason', 'Katie'], '2026-12-08'), mk('k', ['Katie'], null)];
+  const ids = (o) => L.filterTasks(t, { owner: o }).map((x) => x.id);
+  assert.deepEqual(ids('Jason'), ['s']);
+  assert.deepEqual(ids('Katie').sort(), ['k', 's']);
+  assert.deepEqual(ids(null).sort(), ['k', 's']);                       // once, not once per owner
+  const chips = L.ownerChips(t, { me: 'Jason' });
+  assert.equal(chips.everyone, 2);
+  assert.equal(chips.me, 1);
+  assert.equal(chips.shown[0].count, 2);
+  const parts = L.partition(L.filterTasks(t, {}), T0);
+  assert.equal(Object.values(parts).flat().filter((x) => x.id === 's').length, 1);
+});
+
+// ── Select mode ─────────────────────────────────────────────────────────────
+test('selection survives a filter change only for tasks still visible', () => {
+  const t = [mk('a', ['Katie'], null), mk('b', ['Katie'], null), mk('c', ['Laura'], null), mk('d', ['Katie'], null, { done: true })];
+  const sel = ['a', 'b', 'c'];
+  assert.deepEqual(L.pruneSelection(sel, L.filterTasks(t, { owner: 'Katie' })), ['a', 'b']);   // switch to Katie: c drops out
+  assert.deepEqual(L.pruneSelection(sel, L.filterTasks(t, { owner: 'Laura' })), ['c']);
+  assert.deepEqual(L.pruneSelection(sel, L.filterTasks(t, {})), ['a', 'b', 'c']);              // Everyone: all still there
+  assert.deepEqual(L.pruneSelection(sel, L.filterTasks(t, { owner: 'Nobody' })), []);
+  assert.deepEqual(L.pruneSelection(['a', 'd'], L.filterTasks(t, {})), ['a']);                  // done tasks cannot stay selected
+  const n2 = [mk('a', ['Katie'], null, { notebook_id: 'n2' }), mk('b', ['Katie'], null)];
+  assert.deepEqual(L.pruneSelection(['a', 'b'], L.filterTasks(n2, { nb: 'n1' })), ['b']);       // notebook filter too
+});
+
+test('mixed selection: which tasks are assigned and which reassigned', () => {
+  const t = [mk('u1', ['Unassigned'], null), mk('u2', ['Unassigned'], null), mk('k', ['Katie'], null), mk('s', ['Jason', 'Katie'], null), mk('todo-n9', ['Unassigned'], null)];
+  const p = L.selectionPlan(t);
+  assert.deepEqual(p.assign.map((x) => x.id), ['u1', 'u2']);
+  assert.deepEqual(p.reassign.map((x) => x.task.id), ['k', 's']);
+  assert.deepEqual(p.reassign.map((x) => x.from), [['Katie'], ['Jason', 'Katie']]);
+  assert.equal(p.native, 1);
+  assert.equal(p.action, 'reassign');                                // any owned task makes it a Reassign
+  assert.equal(L.selectionPlan(t.slice(0, 2)).action, 'assign');
+  assert.equal(L.selectionPlan([t[4]]).action, null);
+  assert.equal(L.selectionPlan([]).action, null);
+});
+
+test('batch undo: one Undo reverts the whole batch and nothing is written', () => {
+  const h = harness();
+  const items = ['a', 'b', 'c'].map((id) => ({ id, op: 'due', prev: { due: null }, after: { due: '2026-12-14' } }));
+  h.q.push(items);
+  assert.equal(h.q.size(), 3);
+  const cancelled = h.q.undoLast();
+  assert.deepEqual(cancelled.map((i) => i.id).sort(), ['a', 'b', 'c']);
+  assert.equal(h.q.size(), 0);
+  h.fire();
+  assert.deepEqual(h.sent, []);
+});
+
+test('a second batch is its own undo step', () => {
+  const h = harness();
+  h.q.push([{ id: 'a', op: 'due', prev: {}, after: {} }]);
+  h.q.push([{ id: 'b', op: 'done', prev: {}, after: {} }, { id: 'c', op: 'done', prev: {}, after: {} }]);
+  assert.deepEqual(h.q.undoLast().map((i) => i.id).sort(), ['b', 'c']);
+  assert.equal(h.q.has('a'), true);
+});

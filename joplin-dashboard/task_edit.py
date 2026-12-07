@@ -292,6 +292,96 @@ def set_owner_line(line, name):
     return _rebuild(m, m.group("mark"), body, eol)
 
 
+# Names inside one owner value, with the separators between them kept as written.
+_OWNER_SEP_RE = re.compile(r"(\s*(?:&|\+|/|,)\s*|\s+and\s+)", re.I)
+
+
+def _owner_value_span(body):
+    """(start, end, value) of the text after 'Owner:' in the metadata parenthetical, or None."""
+    g = _meta_group(body)
+    if not g:
+        return None
+    inner = g.group(0)[1:-1]
+    k = _OWNER_KEY_RE.search(inner)
+    if not k:
+        return None
+    rest = inner[k.end():]
+    e = _OWNER_END_RE.search(rest)
+    raw = (rest[:e.start()] if e else rest).rstrip()
+    start = g.start() + 1 + k.end()
+    return start, start + len(raw), raw
+
+
+def _owner_parts(value):
+    """[[separator_before, name], ...]; the first separator is ''."""
+    bits = _OWNER_SEP_RE.split(value)
+    return [["" if i == 0 else bits[i - 1], bits[i]] for i in range(0, len(bits), 2) if bits[i].strip()]
+
+
+def _is_name(raw, name, aliases):
+    """Does the raw name in the note stand for the name the card shows?
+    Case-insensitive; follows the alias map and the any-'Jason'-is-Jason rule."""
+    want = name.strip().lower()
+    return (raw.strip().lower() == want
+            or apply_aliases([raw], aliases)[0].strip().lower() == want
+            or owner_key(raw).strip().lower() == want)
+
+
+def _rejoin(parts):
+    """Join parts, dropping a name that already appeared (same person, any spelling)."""
+    seen, out = set(), []
+    for sep, name in parts:
+        key = owner_key(name).strip().lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((sep if out else "") + name)
+    return "".join(out)
+
+
+def _write_owner_value(line, m, eol, span, value):
+    body = m.group("body")
+    s, e, _ = span
+    return _rebuild(m, m.group("mark"), body[:s] + value + body[e:], eol)
+
+
+def replace_owner_line(line, old, new, aliases=None):
+    """Change one name inside a (possibly shared) owner. 'Jason & Katie' with Katie -> 'Katie Pitz'
+    gives 'Jason & Katie Pitz'. Other names and the separators stay. TaskLineError when the
+    name is not in the line's Owner field (it changed, or the owner is only a **Name:** prefix)."""
+    new = clean_owner_name(new)
+    content, eol, m = split_line(line)
+    if not m:
+        raise TaskLineError("not a task line")
+    span = _owner_value_span(m.group("body"))
+    if not span:
+        raise TaskLineError("no owner field on this line")
+    parts = _owner_parts(span[2])
+    hits = [p for p in parts if _is_name(p[1], old, aliases)]
+    if not hits:
+        raise TaskLineError("that owner is not on this line any more")
+    for p in hits:
+        p[1] = new
+    value = _rejoin(parts)
+    return line if value == span[2] else _write_owner_value(line, m, eol, span, value)
+
+
+def add_owner_line(line, new):
+    """Add a person to the Owner field ('Jason' + Mary -> 'Jason & Mary'). Already there: unchanged."""
+    new = clean_owner_name(new)
+    content, eol, m = split_line(line)
+    if not m:
+        raise TaskLineError("not a task line")
+    span = _owner_value_span(m.group("body"))
+    if not span or not span[2].strip():
+        raise TaskLineError("no owner field on this line")
+    parts = _owner_parts(span[2])
+    if any(owner_key(p[1]).strip().lower() == owner_key(new).strip().lower() for p in parts):
+        return line
+    value = _rejoin(parts + [[" & ", new]])
+    return _write_owner_value(line, m, eol, span, value)
+
+
 def set_done_line(line):
     content, eol, m = split_line(line)
     if not m:
@@ -338,21 +428,25 @@ def locate_line(body, tid, text=None):
     raise TaskLineError("line not found")
 
 
-def edit_body(body, tid, text, op, iso=None, owner=None):
-    """Apply op ('due', 'clear', 'done') to one task line of a note body.
+def edit_body(body, tid, text, op, iso=None, owner=None, old=None, aliases=None):
+    """Apply op ('due', 'clear', 'done', 'owner', 'owner_replace', 'owner_add') to one task line of a note body.
     Returns (new_body, new_line_text). Every other line is untouched.
     Raises TaskLineError when the line changed."""
     idx = locate_line(body, tid, text)
     lines = body.splitlines(keepends=True)
-    old = lines[idx]
+    old_line = lines[idx]
     if op == "due":
-        new = set_due_line(old, iso)
+        new = set_due_line(old_line, iso)
     elif op == "clear":
-        new = clear_due_line(old)
+        new = clear_due_line(old_line)
     elif op == "done":
-        new = set_done_line(old)
+        new = set_done_line(old_line)
     elif op == "owner":
-        new = set_owner_line(old, owner)
+        new = set_owner_line(old_line, owner)
+    elif op == "owner_replace":
+        new = replace_owner_line(old_line, old, owner, aliases)
+    elif op == "owner_add":
+        new = add_owner_line(old_line, owner)
     else:
         raise ValueError(op)
     lines[idx] = new

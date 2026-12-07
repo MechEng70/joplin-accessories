@@ -102,6 +102,69 @@ class SingleAssignTests(Base):
         self.assertEqual(r.get_json()["owners"], ["Laura Williams"])
 
 
+SHARED = ("- [ ] Shared (Owner: Jason & Katie, due: 2026-12-10) <!-- tid:sss777 -->\n")
+
+
+class ReassignEndpointTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.joplin.notes["n1"]["body"] = BODY1 + SHARED
+
+    def go(self, **kw):
+        return self.post("/api/task/owner", id="sss777", source_note_id="n1",
+                         text="Shared (Owner: Jason & Katie, due: 2026-12-10)", **kw)
+
+    def test_replace_one_name_only(self):
+        r = self.go(mode="replace", old="Katie", owner="Katie Pitz")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["owners"], ["Jason", "Katie Pitz"])
+        self.assertIn("- [ ] Shared (Owner: Jason & Katie Pitz, due: 2026-12-10) <!-- tid:sss777 -->", self.joplin.notes["n1"]["body"])
+        self.assertEqual(len(self.joplin.puts), 1)
+        row = self.log_rows()[0]
+        self.assertEqual(row["kind"], "reassign")
+        self.assertIn("Jason & Katie,", row["old_line"])
+        self.assertIn("Jason & Katie Pitz,", row["new_line"])
+
+    def test_add_a_person(self):
+        r = self.go(mode="add", owner="Mary")
+        self.assertEqual(r.get_json()["owners"], ["Jason", "Katie", "Mary"])
+        self.assertIn("(Owner: Jason & Katie & Mary, due: 2026-12-10)", self.joplin.notes["n1"]["body"])
+
+    def test_replace_through_the_alias_map(self):
+        (Path(self.tmp.name) / "settings.json").write_text(json.dumps({"owner_aliases": {"katie": "Katie Pitz"}}))
+        r = self.go(mode="replace", old="Katie Pitz", owner="Mary")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("(Owner: Jason & Mary,", self.joplin.notes["n1"]["body"])
+
+    def test_409_when_the_name_is_no_longer_on_the_line_and_nothing_written(self):
+        self.joplin.notes["n1"]["body"] = self.joplin.notes["n1"]["body"].replace("Jason & Katie", "Jason & Zed")
+        r = self.go(mode="replace", old="Katie", owner="Mary")
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(self.joplin.puts, [])
+
+    def test_409_when_the_line_text_changed(self):
+        self.joplin.notes["n1"]["body"] = self.joplin.notes["n1"]["body"].replace("Shared", "Shared edited")
+        self.assertEqual(self.go(mode="add", owner="Mary").status_code, 409)
+        self.assertEqual(self.joplin.puts, [])
+
+    def test_bad_input_is_400(self):
+        self.assertEqual(self.go(mode="replace", owner="Mary").status_code, 400)           # no old name
+        self.assertEqual(self.go(mode="replace", old="", owner="Mary").status_code, 400)
+        self.assertEqual(self.go(mode="add", owner="A, B").status_code, 400)
+        self.assertEqual(self.go(mode="swap", owner="Mary").status_code, 400)
+        self.assertEqual(self.joplin.puts, [])
+
+    def test_no_change_means_no_write_and_no_log(self):
+        self.assertEqual(self.go(mode="add", owner="katie").status_code, 200)
+        self.assertEqual(self.joplin.puts, [])
+        self.assertEqual(self.log_rows(), [])
+
+    def test_read_only_is_403(self):
+        with mock.patch.object(jd, "DASHBOARD_KEY", "k"):
+            self.assertEqual(self.go(mode="add", owner="Mary").status_code, 403)
+        self.assertEqual(self.joplin.puts, [])
+
+
 TASKS = [
     {"id": "bbb222", "note_id": "n1", "text": "Test B (due: 2026-12-09)"},
     {"id": "ccc333", "note_id": "n1", "text": "Test C"},
@@ -121,6 +184,17 @@ class BulkAssignTests(Base):
         self.assertEqual(j["examples"][0]["new"], "- [ ] Test B (Owner: Laura, due: 2026-12-09) <!-- tid:bbb222 -->")
         self.assertEqual(self.joplin.puts, [])
         self.assertEqual(self.log_rows(), [])
+
+    def test_mixed_selection_is_previewed_and_logged_as_assign_and_reassign(self):
+        mixed = TASKS[:2] + [{"id": "aaa111", "note_id": "n1", "text": "Test A (Owner: Jason, due: 2026-12-08)"}]
+        j = self.plan(tasks=mixed).get_json()
+        self.assertEqual((j["assigned"], j["reassigned"]), (2, 1))
+        pid = j["plan_id"]
+        self.post("/api/owners/apply", plan_id=pid, note_id="n1")
+        kinds = {r["old_line"].split("<!--")[0].strip(): r["kind"] for r in self.log_rows()}
+        self.assertEqual(kinds["- [ ] Test A (Owner: Jason, due: 2026-12-08)"], "reassign")
+        self.assertEqual(kinds["- [ ] Test C"], "assign")
+        self.assertIn("Test A (Owner: Laura, due: 2026-12-08)", self.joplin.notes["n1"]["body"])
 
     def test_plan_rejects_bad_input(self):
         self.assertEqual(self.plan(owner="A, B").status_code, 400)

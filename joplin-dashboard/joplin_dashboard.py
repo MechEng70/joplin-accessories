@@ -1039,12 +1039,22 @@ def _task_write_locked(op):
     if not tid or not note_id:
         return jsonify({"ok": False, "error": "Missing id or note id"}), 400
 
-    owner = None
+    owner = old_name = None
     if op == "owner":
+        mode = data.get("mode", "set")
+        if mode not in ("set", "replace", "add"):
+            return jsonify({"ok": False, "error": "mode must be set, replace or add"}), 400
         try:
             owner = te.clean_owner_name(data.get("owner"))
         except ValueError as e:
             return jsonify({"ok": False, "error": str(e)}), 400
+        if mode == "replace":
+            old_name = data.get("old")
+            if not isinstance(old_name, str) or not old_name.strip() or len(old_name) > te.MAX_OWNER_NAME:
+                return jsonify({"ok": False, "error": "Say which name to replace"}), 400
+            op = "owner_replace"
+        elif mode == "add":
+            op = "owner_add"
         if tid.startswith("todo-"):
             return jsonify({"ok": False, "error": "A to-do note has no owner field"}), 400
 
@@ -1082,7 +1092,8 @@ def _task_write_locked(op):
     body = note.get("body", "")
     try:
         idx = te.locate_line(body, tid, text)
-        new_body, new_text = te.edit_body(body, tid, text, op, iso, owner=owner)
+        new_body, new_text = te.edit_body(body, tid, text, op, iso, owner=owner, old=old_name,
+                                          aliases=owner_aliases(load_settings()))
     except te.TaskLineError as e:
         return _conflict(str(e))
 
@@ -1092,14 +1103,14 @@ def _task_write_locked(op):
         except Exception as e:
             return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
         snapshot_set_body(note_id, new_body)
-        if op == "owner":
-            _log_owner_changes("assign", f"single-{secrets.token_hex(4)}", note_id,
-                               [(body.splitlines()[idx], new_body.splitlines()[idx])])
+        if op.startswith("owner"):
+            _log_owner_changes(f"single-{secrets.token_hex(4)}", note_id,
+                               [(body.splitlines()[idx], new_body.splitlines()[idx])], force_kind=None if op == "owner" else "reassign")
 
     due, due_text = te.parse_due(new_text)
     out = {"ok": True, "text": new_text,
            "due": due.isoformat() if due else None, "due_text": due_text}
-    if op == "owner":
+    if op.startswith("owner"):
         out["owners"] = _owners_for(new_text)
     return jsonify(out)
 
@@ -1109,12 +1120,18 @@ def _owners_for(text):
     return te.apply_aliases(te.normalize_owners(tp.extract_owners(text)), owner_aliases(load_settings()))
 
 
-def _log_owner_changes(kind, merge_id, note_id, pairs):
+def _owner_change_kind(old_line):
+    """'assign' when the line had no owner before, else 'reassign'."""
+    m = te.split_line(old_line)[2]
+    return "assign" if m and tp.extract_owners(m.group("body")) == ["Unassigned"] else "reassign"
+
+
+def _log_owner_changes(merge_id, note_id, pairs, force_kind=None):
     """Record written lines. A failing log never undoes the write; it is reported in the server log."""
     try:
         owner_bulk.append_log(OWNER_LOG, [
-            {"merge_id": merge_id, "kind": kind, "ts": owner_bulk.now_iso(), "note_id": note_id,
-             "old_line": old, "new_line": new} for old, new in pairs])
+            {"merge_id": merge_id, "kind": force_kind or _owner_change_kind(old), "ts": owner_bulk.now_iso(),
+             "note_id": note_id, "old_line": old, "new_line": new} for old, new in pairs])
     except OSError as e:
         app.logger.error("could not write %s: %s", OWNER_LOG, e)
 
@@ -1176,6 +1193,7 @@ def api_owners_plan():
     except Exception as e:
         return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
     items, skipped, per_note, examples = [], [], {}, []
+    kinds = {"assign": 0, "reassign": 0}
     for t in tasks:
         if t["tid"].startswith("todo-"):
             skipped.append({"text": t["text"] or t["tid"], "reason": "A to-do note has no owner field"})
@@ -1184,18 +1202,21 @@ def api_owners_plan():
         note = notes.get(t["note_id"]) or {}
         per_note.setdefault(t["note_id"], {"note_id": t["note_id"], "title": note.get("title") or t["note_id"], "count": 0})
         per_note[t["note_id"]]["count"] += 1
-        if len(examples) < 3 and note:
+        if note:
             try:
                 lines = (note.get("body") or "").splitlines()
                 idx = te.locate_line(note.get("body") or "", t["tid"], t["text"])
-                examples.append({"note": per_note[t["note_id"]]["title"], "old": lines[idx],
-                                 "new": te.set_owner_line(lines[idx], owner)})
+                kinds[_owner_change_kind(lines[idx])] += 1
+                new_line = te.set_owner_line(lines[idx], owner)
+                if len(examples) < 3 and new_line != lines[idx]:
+                    examples.append({"note": per_note[t["note_id"]]["title"], "old": lines[idx], "new": new_line})
             except te.TaskLineError:
                 pass
     if not items:
         return jsonify({"ok": False, "error": "Nothing to assign"}), 400
     pid = owner_bulk.PLANS.put({"kind": "assign", "owner": owner, "items": items})
     return jsonify({"ok": True, "plan_id": pid, "owner": owner, "lines": len(items),
+                    "assigned": kinds["assign"], "reassigned": kinds["reassign"],
                     "notes": list(per_note.values()), "examples": examples, "skipped": skipped})
 
 
@@ -1235,7 +1256,7 @@ def api_owners_apply():
             except Exception as e:
                 return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
             snapshot_set_body(note_id, cur)
-            _log_owner_changes(plan["kind"], data["plan_id"], note_id, pairs)
+            _log_owner_changes(data["plan_id"], note_id, pairs)
         plan["applied"].add(note_id)
     return jsonify({"ok": True, "changed": len(pairs), "skipped": skipped})
 

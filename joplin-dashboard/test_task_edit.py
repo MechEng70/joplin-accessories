@@ -226,6 +226,84 @@ class SetOwnerTests(unittest.TestCase):
         self.assertEqual(te.clean_owner_name("O'Brien-Smith"), "O'Brien-Smith")
 
 
+class ReassignTests(unittest.TestCase):
+    def rep(self, line, old, new, aliases=None):
+        return te.replace_owner_line(line, old, new, aliases)
+
+    def test_replace_one_name_in_a_shared_owner(self):
+        line = "- [ ] A (Owner: Jason & Katie, due: 2026-12-08) <!-- tid:abc123 -->"
+        self.assertEqual(self.rep(line, "Katie", "Katie Pitz"),
+                         "- [ ] A (Owner: Jason & Katie Pitz, due: 2026-12-08) <!-- tid:abc123 -->")
+        self.assertEqual(self.rep(line, "Jason", "Laura"),
+                         "- [ ] A (Owner: Laura & Katie, due: 2026-12-08) <!-- tid:abc123 -->")
+
+    def test_original_separators_are_kept(self):
+        self.assertEqual(self.rep("- [ ] A (Owner: Jason and Katie)", "Katie", "Mary"), "- [ ] A (Owner: Jason and Mary)")
+        self.assertEqual(self.rep("- [ ] A (Owner: Jason / Katie / Zed, due: 5/3/2026)", "Katie", "Mary"),
+                         "- [ ] A (Owner: Jason / Mary / Zed, due: 5/3/2026)")
+
+    def test_matching_is_case_insensitive_and_follows_the_jason_and_alias_rules(self):
+        self.assertEqual(self.rep("- [ ] A (Owner: Jason Glithero & katie)", "Jason", "Laura"), "- [ ] A (Owner: Laura & katie)")
+        self.assertEqual(self.rep("- [ ] A (Owner: Jason & KATIE)", "katie", "Mary"), "- [ ] A (Owner: Jason & Mary)")
+        # the card shows the canonical name; the note has the old spelling
+        self.assertEqual(self.rep("- [ ] A (Owner: Jason & katie)", "Katie Pitz", "Mary", {"katie": "Katie Pitz"}),
+                         "- [ ] A (Owner: Jason & Mary)")
+
+    def test_replacing_with_a_name_already_there_leaves_it_once(self):
+        self.assertEqual(self.rep("- [ ] A (Owner: Jason & Katie)", "Katie", "Jason"), "- [ ] A (Owner: Jason)")
+        self.assertEqual(self.rep("- [ ] A (Owner: Jason & Katie & Mary)", "Jason", "Mary"), "- [ ] A (Owner: Mary & Katie)")
+
+    def test_replace_single_owner_and_same_name_is_a_no_op(self):
+        self.assertEqual(self.rep("- [ ] A (Owner: Katie)", "Katie", "Mary"), "- [ ] A (Owner: Mary)")
+        line = "- [ ] A (Owner: Jason & Katie)"
+        self.assertEqual(self.rep(line, "Katie", "Katie"), line)
+
+    def test_replace_other_text_untouched(self):
+        line = "- [ ] Ask Katie to call Katie (Owner: Jason & Katie, due: 2026-12-08) <!-- tid:abc123 -->\r\n"
+        self.assertEqual(self.rep(line, "Katie", "Mary"),
+                         "- [ ] Ask Katie to call Katie (Owner: Jason & Mary, due: 2026-12-08) <!-- tid:abc123 -->\r\n")
+
+    def test_replace_name_not_on_the_line_is_a_conflict(self):
+        for line, old in (("- [ ] A (Owner: Jason & Katie)", "Zed"), ("- [ ] A (due: 2026-12-08)", "Katie"),
+                          ("- [ ] A", "Katie"), ("- [ ] **Katie:** do it", "Katie")):
+            with self.assertRaises(te.TaskLineError, msg=line):
+                self.rep(line, old, "Mary")
+
+    def test_add_a_person_to_a_shared_owner(self):
+        line = "- [ ] A (Owner: Jason & Katie, due: 2026-12-08) <!-- tid:abc123 -->"
+        self.assertEqual(te.add_owner_line(line, "Mary"),
+                         "- [ ] A (Owner: Jason & Katie & Mary, due: 2026-12-08) <!-- tid:abc123 -->")
+        self.assertEqual(te.add_owner_line("- [ ] A (Owner: Jason)", "Katie Pitz"), "- [ ] A (Owner: Jason & Katie Pitz)")
+
+    def test_add_is_idempotent_and_never_duplicates(self):
+        line = "- [ ] A (Owner: Jason & Katie)"
+        self.assertEqual(te.add_owner_line(line, "katie"), line)
+        self.assertEqual(te.add_owner_line(line, "Jason"), line)
+        self.assertEqual(te.add_owner_line("- [ ] A (Owner: Jason Glithero)", "Jason"), "- [ ] A (Owner: Jason Glithero)")
+
+    def test_add_needs_an_owner_field(self):
+        for line in ("- [ ] A", "- [ ] A (due: 2026-12-08)", "- [ ] **Katie:** do it"):
+            with self.assertRaises(te.TaskLineError, msg=line):
+                te.add_owner_line(line, "Mary")
+
+    def test_names_are_validated(self):
+        with self.assertRaises(ValueError):
+            self.rep("- [ ] A (Owner: Jason & Katie)", "Katie", "A, B")
+        with self.assertRaises(ValueError):
+            te.add_owner_line("- [ ] A (Owner: Jason)", "Unassigned")
+
+    def test_edit_body_ops_and_reading_back(self):
+        import task_parser as tp
+        body = "x\n- [ ] A (Owner: Jason & Katie, due: 2026-12-08) <!-- tid:abc123 -->\n- [ ] B <!-- tid:def456 -->\n"
+        new, text = te.edit_body(body, "abc123", None, "owner_replace", owner="Katie Pitz", old="Katie")
+        self.assertEqual(tp.extract_owners(text), ["Jason & Katie Pitz"])
+        self.assertEqual(te.normalize_owners(tp.extract_owners(text)), ["Jason", "Katie Pitz"])
+        self.assertTrue(new.endswith("- [ ] B <!-- tid:def456 -->\n"))
+        new2, text2 = te.edit_body(body, "abc123", None, "owner_add", owner="Mary")
+        self.assertEqual(te.normalize_owners(tp.extract_owners(text2)), ["Jason", "Katie", "Mary"])
+        self.assertEqual(te.parse_due(text2)[0].isoformat(), "2026-12-08")
+
+
 class OwnerAliasTests(unittest.TestCase):
     A = {"katie": "Katie Pitz", "k pitz": "Katie Pitz"}
 

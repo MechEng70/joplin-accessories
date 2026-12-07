@@ -175,6 +175,39 @@
 
   const bulkPayload = (tasks, name) => ({ assign_to: name, tasks: tasks.map((t) => ({ id: t.id, note_id: t.note_id, text: t.text })) });
 
+  // New owner list for a task after a change, shown at once while the write is held for undo.
+  // Mirrors the server: 'set' replaces all, 'replace' swaps one name, 'add' appends one.
+  function applyOwnerChange(owners, mode, old, name) {
+    const key = (n) => String(n).trim().toLowerCase();
+    const dedupe = (list) => { const seen = new Set(); return list.filter((n) => !seen.has(key(n)) && seen.add(key(n))); };
+    if (mode === 'replace') return dedupe(owners.map((n) => (key(n) === key(old) ? name : n)));
+    if (mode === 'add') return dedupe([...owners, name]);
+    return [name];
+  }
+
+  // Which owner button a card gets: Assign… (no owner), Reassign… (has one), none (native to-do).
+  function ownerAction(t) {
+    if (String(t.id).startsWith('todo-')) return null;
+    return (t.owners || ['Unassigned']).includes('Unassigned') ? 'assign' : 'reassign';
+  }
+
+  // Selection helpers (Select mode). Only open tasks can be selected.
+  const pruneSelection = (ids, visible) => {
+    const ok = new Set(visible.filter((t) => !t.done).map((t) => t.id));
+    return [...ids].filter((id) => ok.has(id));
+  };
+
+  // What an owner change on a selection would do: which tasks get an owner, which have theirs
+  // replaced (all of it, even a shared owner), and which cannot change (native to-dos).
+  function selectionPlan(tasks) {
+    const open = tasks.filter((t) => !t.done);
+    const native = open.filter((t) => String(t.id).startsWith('todo-'));
+    const rest = open.filter((t) => !String(t.id).startsWith('todo-'));
+    const assign = rest.filter((t) => (t.owners || ['Unassigned']).includes('Unassigned'));
+    const reassign = rest.filter((t) => !assign.includes(t)).map((t) => ({ task: t, from: t.owners.slice() }));
+    return { assign, reassign, native: native.length, action: reassign.length ? 'reassign' : assign.length ? 'assign' : null };
+  }
+
   // Open and overdue counts for one person (tasks already filtered by notebook).
   function ownerSummary(tasks, owner, today) {
     const mine = tasks.filter((t) => !t.done && (t.owners || []).includes(owner));
@@ -368,7 +401,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { checkOwnerName, knownPeople, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, knownPeople, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

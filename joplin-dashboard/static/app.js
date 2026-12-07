@@ -34,6 +34,7 @@
     owner: ME, nb: null,
     view: 'today', mbucket: 'today', mday: null, wk: null,
     dragging: false, dirty: false,
+    selecting: false, sel: new Set(),
   };
   S.wk = monday(S.today);
   const canWrite = () => !!(S.data && S.data.can_write);
@@ -66,7 +67,7 @@
   // ── Pending writes (4 s undo window) ───────────────────────────────────────
   function payload(item, t) {
     if (item.op === 'done') return { url: '/api/task/complete', body: { tid: t.id, source_note_id: t.note_id, text: t.text } };
-    if (item.op === 'owner') return { url: '/api/task/owner', body: { id: t.id, source_note_id: t.note_id, text: t.text, owner: item.after.owners[0] } };
+    if (item.op === 'owner') return { url: '/api/task/owner', body: { id: t.id, source_note_id: t.note_id, text: t.text, owner: item.owner, mode: item.mode || 'set', old: item.old } };
     return { url: '/api/task/due', body: { id: t.id, source_note_id: t.note_id, text: t.text, due: item.after.due } };
   }
 
@@ -109,14 +110,14 @@
     // An owner change and a date change on one task are different writes: never let one swallow the other.
     const clash = entries.find(({ task, op }) => { const q = Q.items().find((i) => i.id === task.id); return q && (q.op === 'owner') !== (op === 'owner'); });
     if (clash) return note('Wait a moment: the last change to that task is still saving');
-    const items = entries.map(({ task, op, due, owner }) => {
+    const items = entries.map(({ task, op, due, owner, mode, old }) => {
       const queued = Q.items().find((i) => i.id === task.id);
       if (queued) Object.assign(task, queued.prev); // a second change replaces the first
       const prev = { due: task.due, due_text: task.due_text, done: task.done, owners: task.owners };
       if (op === 'done') task.done = true;
-      else if (op === 'owner') task.owners = [owner];
+      else if (op === 'owner') task.owners = L.applyOwnerChange(task.owners, mode || 'set', old, owner);
       else { task.due = due; task.due_text = null; }
-      return { id: task.id, op, prev, after: { due: task.due, due_text: task.due_text, done: task.done, owners: task.owners } };
+      return { id: task.id, op, owner, mode, old, prev, after: { due: task.due, due_text: task.due_text, done: task.done, owners: task.owners } };
     });
     Q.push(items);
     render();
@@ -214,11 +215,16 @@
 
   function cardHTML(t, hideDue) {
     const others = t.owners.includes(ME) ? '' : `<span class="mi">${esc(t.owners.join(', '))}</span>`;
-    return `<article class="card${t.done ? ' done' : ''}" data-id="${esc(t.id)}">
-      <button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : ''}></button>
+    const picked = S.selecting && S.sel.has(t.id);
+    const oa = L.ownerAction(t);
+    const ck = S.selecting
+      ? `<button class="ck cbx" aria-label="Select task" aria-pressed="${picked}"${t.done ? ' disabled' : ''}></button>`
+      : `<button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : ''}></button>`;
+    return `<article class="card${t.done ? ' done' : ''}${picked ? ' picked' : ''}" data-id="${esc(t.id)}">
+      ${ck}
       <div class="tx">${mdInline(t.title)}</div>
       <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${hideDue && t.due ? '' : whenHTML(t)}</div>
-      <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button>${String(t.id).startsWith('todo-') ? '' : '<button data-act="assign">Assign…</button>'}</div>
+      <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button>${oa ? `<button data-act="owner">${oa === 'assign' ? 'Assign…' : 'Reassign…'}</button>` : ''}</div>
     </article>`;
   }
 
@@ -241,7 +247,7 @@
     if (!el.children.length) el.innerHTML = `<div class="empty">${el.dataset.empty || 'Nothing here'}</div>`;
     new Sortable(el, {
       group, animation: 150, delay: 180, delayOnTouchOnly: true,
-      disabled: isPhone() || !canWrite(),
+      disabled: isPhone() || !canWrite() || S.selecting,
       filter: '.empty,button,.done', preventOnFilter: false, ghostClass: 'dragging',
       onStart: () => { S.dragging = true; },
       onEnd: (e) => {
@@ -441,13 +447,15 @@
   // ── Assign: picker, single assign, bulk assign ─────────────────────────────
   // pickPerson resolves to a name, or null when cancelled. Used by Assign… and Assign all.
   let pickDone = null, pickSel = '';
-  function pickPerson({ title, sub }) {
+  const ADD = '\u0001add';
+  function pickPerson({ title, sub, names, noNew }) {
     $('ah').textContent = title;
     $('asub').textContent = sub || '';
     $('aNew').value = '';
     $('aErr').textContent = '';
     pickSel = '';
-    $('aList').innerHTML = L.knownPeople(S.tasks, ME).map((n) => `<button class="pbtn" data-p="${esc(n)}" aria-pressed="false">${esc(n)}</button>`).join('');
+    $('aNew').parentElement.hidden = !!noNew;
+    $('aList').innerHTML = (names || L.knownPeople(S.tasks, ME)).map((n) => `<button class="pbtn" data-p="${esc(n)}" aria-pressed="false">${n === ADD ? 'Add a person' : esc(n)}</button>`).join('');
     $('adone').disabled = true;
     $('asheet').hidden = false;
     $('aNew').blur();
@@ -470,9 +478,20 @@
     closePick(c.name);
   };
 
-  async function assignOne(t) {
-    const name = await pickPerson({ title: 'Assign to…', sub: t.title });
-    if (name) change([{ task: t, op: 'owner', owner: name }], 'Assigned to ' + name);
+  // Assign… on an unassigned task, Reassign… on an owned one. A shared owner asks which name to replace.
+  async function ownerOne(t) {
+    const kind = L.ownerAction(t);
+    if (!kind) return;
+    let mode = 'set', old;
+    if (kind === 'reassign' && t.owners.length > 1) {
+      const c = await pickPerson({ title: 'Reassign: which name?', sub: t.title, names: [...t.owners, ADD], noNew: true });
+      if (!c) return;
+      if (c === ADD) mode = 'add'; else { mode = 'replace'; old = c; }
+    }
+    const title = kind === 'assign' ? 'Assign to…' : mode === 'add' ? 'Add a person' : mode === 'replace' ? `Replace ${old} with…` : 'Reassign to…';
+    const name = await pickPerson({ title, sub: t.title });
+    if (!name) return;
+    change([{ task: t, op: 'owner', owner: name, mode, old }], mode === 'add' ? 'Added ' + name : (kind === 'assign' ? 'Assigned to ' : 'Reassigned to ') + name);
   }
 
   // A confirm sheet that runs in three steps: confirm, progress, result. Reused by merge later.
@@ -491,21 +510,26 @@
   $('cok').onclick = () => closeConfirm(true);
   $('ccancel').onclick = () => closeConfirm(false);
 
-  async function bulkAssign() {
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+  // One path for "Assign all shown" and for a selection: pick, preview, confirm, write one note at a time.
+  async function runBulkOwner({ tasks, reassign, native, pickTitle, verb }) {
     if (Q.size()) return note('Wait a few seconds: changes are still saving');
-    const { tasks, native } = L.bulkTargets(filtered());
     if (!tasks.length) return;
-    const name = await pickPerson({ title: 'Assign all shown to…', sub: `${tasks.length} unassigned task${tasks.length === 1 ? '' : 's'}` });
+    const name = await pickPerson({ title: pickTitle, sub: plural(tasks.length, 'task') });
     if (!name) return;
     let plan;
     try { plan = await apiJson('/api/owners/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(L.bulkPayload(tasks, name)) }); }
     catch (e) { return note('Could not prepare: ' + e.message); }
     const notes = plan.notes.map((n) => `<li>${esc(n.title)} <span class="num">× ${n.count}</span></li>`).join('');
     const ex = plan.examples.map((x) => `<div class="exl"><del>${esc(x.old)}</del><ins>${esc(x.new)}</ins></div>`).join('');
+    const swaps = reassign.slice(0, 5).map((r) => `<li>${esc(r.task.title)}<br><span class="sample">${esc(r.from.join(' & '))} → ${esc(name)}</span></li>`).join('');
     const ok = await openConfirm({
-      title: 'Assign all shown',
-      okLabel: `Assign ${plan.lines} task${plan.lines === 1 ? '' : 's'}`,
+      title: verb + (verb === 'Assign all shown' ? '' : ' ' + plural(plan.lines, 'task')),
+      okLabel: `${verb === 'Assign all shown' ? 'Assign' : verb} ${plural(plan.lines, 'task')}`,
       bodyHTML: `<p><b class="num">${plan.lines}</b> task${plan.lines === 1 ? '' : 's'} in <b class="num">${plan.notes.length}</b> note${plan.notes.length === 1 ? '' : 's'} will get <b>Owner: ${esc(plan.owner)}</b>. Nothing is written until you confirm.</p>
+        ${plan.reassigned ? `<p><b class="num">${plan.assigned}</b> assigned, <b class="num">${plan.reassigned}</b> reassigned. A reassigned task loses its current owner.</p>` : ''}
+        ${swaps ? `<h3 class="sub">Owners that will be replaced</h3><ul class="nlist">${swaps}</ul>${reassign.length > 5 ? `<p class="sample">and ${reassign.length - 5} more</p>` : ''}` : ''}
         <h3 class="sub">Notes that will change</h3><ul class="nlist">${notes}</ul>
         ${ex ? `<h3 class="sub">Examples</h3>${ex}` : ''}
         ${plan.skipped.length || native ? `<p class="sample">${plan.skipped.length + native} to-do note${plan.skipped.length + native === 1 ? '' : 's'} cannot take an owner and will not change.</p>` : ''}`,
@@ -523,11 +547,16 @@
         r.skipped.forEach((x) => skipped.push({ note: n.title, ...x }));
       } catch (e) { failed = `Stopped at "${n.title}": ${e.message}`; break; }
     }
-    confirmResult(`<p><b class="num">${changed}</b> task${changed === 1 ? '' : 's'} assigned to <b>${esc(plan.owner)}</b>.</p>
+    confirmResult(`<p><b class="num">${changed}</b> task${changed === 1 ? '' : 's'} now owned by <b>${esc(plan.owner)}</b>.</p>
       ${failed ? `<div class="apwarn">${esc(failed)}</div>` : ''}
       ${skipped.length ? `<h3 class="sub">Skipped (${skipped.length})</h3><ul class="nlist">${skipped.map((x) => `<li>${esc(x.note)}: ${esc(x.text)}<br><span class="sample">${esc(x.reason)}</span></li>`).join('')}</ul>` : ''}`);
     await new Promise((resolve) => { confirmResolve = resolve; });
+    exitSelect();
     load(true);
+  }
+  function bulkAssign() {
+    const { tasks, native } = L.bulkTargets(filtered());
+    return runBulkOwner({ tasks, reassign: [], native, pickTitle: 'Assign all shown to…', verb: 'Assign all shown' });
   }
   $('bulkAssign').onclick = bulkAssign;
 
@@ -575,6 +604,7 @@
     const y = window.scrollY;
     renderHeader();
     renderFilters();
+    renderSelect();
     if (S.view === 'today') renderToday();
     else if (S.view === 'board') renderBoard();
     else renderPlan();
@@ -602,9 +632,62 @@
   const fromHash = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : 'today'; };
   addEventListener('hashchange', () => { if (fromHash() !== S.view) openTab(fromHash()); });
 
+  // ── Select mode ────────────────────────────────────────────────────────────
+  const selected = () => S.tasks.filter((t) => S.sel.has(t.id) && !t.done);
+  function exitSelect() { S.selecting = false; S.sel = new Set(); render(); }
+  function toggleSelect() { if (S.selecting) exitSelect(); else if (canWrite()) { S.selecting = true; S.sel = new Set(); hideMenu(); render(); } }
+  function renderSelect() {
+    const on = S.selecting;
+    if (on) S.sel = new Set(L.pruneSelection(S.sel, filtered()));
+    document.body.classList.toggle('selecting', on);
+    $('selBtn').hidden = !canWrite();
+    $('selBtn').setAttribute('aria-pressed', on);
+    $('selBtn').textContent = on ? 'Done selecting' : 'Select';
+    $('selbar').hidden = !on;
+    if (!on) return;
+    const plan = L.selectionPlan(selected());
+    const n = S.sel.size;
+    $('selN').textContent = `${n} selected`;
+    $('selOwner').textContent = plan.action === 'reassign' ? 'Reassign to…' : 'Assign to…';
+    $('selOwner').disabled = !plan.action;
+    $('selDefer').disabled = !n; $('selDone').disabled = !n; $('selClear').disabled = false;
+  }
+  async function selOwner() {
+    const plan = L.selectionPlan(selected());
+    if (!plan.action) return;
+    const tasks = plan.assign.concat(plan.reassign.map((r) => r.task));
+    runBulkOwner({ tasks, reassign: plan.reassign, native: plan.native, pickTitle: plan.action === 'reassign' ? 'Reassign to…' : 'Assign to…', verb: plan.action === 'reassign' ? 'Reassign' : 'Assign' });
+  }
+  async function deferTasks(list, due, label) {
+    if (list.length > 1) {
+      const q = due ? `Move ${plural(list.length, 'task')} to ${fmt(parse(due), SHORT_DATE)}?` : `Clear the date on ${plural(list.length, 'task')}?`;
+      if (!(await openConfirm({ title: 'Defer', okLabel: due ? 'Move' : 'Clear date', bodyHTML: `<p>${q}</p>` }))) return;
+    }
+    change(list.map((task) => ({ task, op: 'due', due })), list.length > 1 ? `${plural(list.length, 'task')} moved` : label);
+    if (S.selecting) exitSelect();
+  }
+  async function selDone() {
+    const list = selected();
+    if (!list.length) return;
+    if (!(await openConfirm({ title: 'Done', okLabel: 'Mark done', bodyHTML: `<p>Mark ${plural(list.length, 'task')} done?</p>` }))) return;
+    change(list.map((task) => ({ task, op: 'done' })), `${plural(list.length, 'task')} done`);
+    exitSelect();
+  }
+  $('selBtn').onclick = toggleSelect;
+  $('selOwner').onclick = selOwner;
+  $('selDefer').onclick = (e) => { e.stopPropagation(); openMenu(selected(), e.currentTarget, true); };
+  $('selDone').onclick = selDone;
+  $('selClear').onclick = () => { if (S.sel.size) { S.sel = new Set(); render(); } else exitSelect(); };
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !S.selecting) return;
+    if (!$('csheet').hidden || !$('asheet').hidden || menu.style.display === 'block') return;
+    exitSelect();
+  });
+
   // ── Defer menu ─────────────────────────────────────────────────────────────
   const menu = $('menu');
-  function openMenu(t, btn) {
+  const hideMenu = () => { menu.style.display = 'none'; };
+  function openMenu(list, btn, up) {
     const opts = [['+1 day', add(S.today, 1)], ['+2 days', add(S.today, 2)], ['Next Monday', L.nextMonday(S.today)],
       ['1st of next month', L.firstOfNextMonth(S.today)], ['Someday (no date)', null]];
     menu.innerHTML = opts.map(([l], i) => `<button data-i="${i}" role="menuitem">${l}</button>`).join('') +
@@ -613,7 +696,7 @@
     const r = btn.getBoundingClientRect();
     const h = menu.offsetHeight;
     // Keep clear of the undo button in the bottom-right corner.
-    const top = Math.max(8, Math.min(r.bottom + 4, innerHeight - h - 84));
+    const top = up ? Math.max(8, r.top - h - 8) : Math.max(8, Math.min(r.bottom + 4, innerHeight - h - 84));
     menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
     menu.style.top = top + 'px';
     menu.onclick = (e) => {
@@ -621,18 +704,26 @@
       if (!b) return;
       const d = opts[b.dataset.i][1];
       menu.style.display = 'none';
-      change([{ task: t, op: 'due', due: d ? iso(d) : null }], b.textContent);
+      deferTasks(list, d ? iso(d) : null, b.textContent);
     };
     $('pick').onchange = (e) => {
       if (!e.target.value) return;
       menu.style.display = 'none';
-      change([{ task: t, op: 'due', due: e.target.value }], e.target.value);
+      deferTasks(list, e.target.value, e.target.value);
     };
   }
 
   // ── Clicks ─────────────────────────────────────────────────────────────────
   document.addEventListener('click', (e) => {
-    if (!menu.contains(e.target) && !e.target.closest('[data-act=more]')) menu.style.display = 'none';
+    if (!menu.contains(e.target) && !e.target.closest('[data-act=more],#selDefer')) menu.style.display = 'none';
+    if (S.selecting) {
+      const c = e.target.closest('.card');
+      if (c && !e.target.closest('a') && c.closest('#v-' + S.view)) {
+        const id = c.dataset.id, t = S.tasks.find((x) => x.id === id);
+        if (t && !t.done) { if (S.sel.has(id)) S.sel.delete(id); else S.sel.add(id); render(); }
+        return;
+      }
+    }
     if (!e.target.closest('#set,#gear')) { $('set').style.display = 'none'; $('gear').setAttribute('aria-expanded', 'false'); }
     const bk = e.target.closest('[data-bk]');
     if (bk) { S.mbucket = bk.dataset.bk; return render(); }
@@ -665,8 +756,8 @@
       change([{ task: t, op: 'due', due: iso(add(from, 1)) }], '+1 day');
     }
     if (act === 'mon') change([{ task: t, op: 'due', due: iso(L.nextMonday(S.today)) }], 'Monday');
-    if (act === 'more') openMenu(t, a);
-    if (act === 'assign') assignOne(t);
+    if (act === 'more') openMenu([t], a);
+    if (act === 'owner') ownerOne(t);
   });
 
   $('owners').addEventListener('change', (e) => { if (e.target.id === 'moreOwner' && e.target.value) { S.owner = e.target.value; render(); } });
