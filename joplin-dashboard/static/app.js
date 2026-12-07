@@ -1,0 +1,637 @@
+// Joplin dashboard frontend. Plain JS. Pure logic lives in logic.js (tested with node --test).
+(() => {
+  'use strict';
+  const L = window.Logic;
+  const { iso, parse, add, diffDays, monday, esc, mdInline } = L;
+  const $ = (id) => document.getElementById(id);
+
+  const ME = 'Jason';
+  const VIEWS = ['today', 'board', 'plan'];
+  const COLS = [['overdue', 'Overdue'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'This week'], ['later', 'Later'], ['nodate', 'No date']];
+  const SHORT = { overdue: 'Overdue', today: 'Today', tomorrow: 'Tmrw', week: 'Week', later: 'Later', nodate: 'No date' };
+  const BK = COLS.map((c) => c[0]);
+  const UNDO_MS = 4000;
+  const STALE_MS = 5 * 60 * 1000;
+  const isPhone = () => matchMedia('(max-width:700px)').matches;
+
+  // ── State ──────────────────────────────────────────────────────────────────
+  const S = {
+    data: null, tasks: [], error: null, loading: false, lastLoad: 0,
+    today: parse(iso(new Date())), tz: undefined,
+    owner: ME, nb: null,
+    view: 'today', mbucket: 'today', mday: null, wk: null,
+    dragging: false, dirty: false,
+  };
+  S.wk = monday(S.today);
+  const canWrite = () => !!(S.data && S.data.can_write);
+
+  // Per-device choices. Notebook colors stay on the server (settings.json).
+  const P = (() => { try { return JSON.parse(localStorage.getItem('dashPrefs')) || {}; } catch (_) { return {}; } })();
+  const saveP = () => { try { localStorage.setItem('dashPrefs', JSON.stringify(P)); } catch (_) { /* private mode */ } };
+
+  const fmt = (d, o) => d.toLocaleDateString('en-US', o);
+  const SHORT_DATE = { weekday: 'short', month: 'short', day: 'numeric' };
+  const todayIso = () => iso(S.today);
+
+  function setToday(isoStr) {
+    if (!isoStr || isoStr === todayIso()) return;
+    S.today = parse(isoStr);
+    S.wk = monday(S.today);
+    S.mday = null;
+  }
+
+  // ── Filters ────────────────────────────────────────────────────────────────
+  const byDue = (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.title.localeCompare(b.title);
+
+  function filtered(ignoreOwner) {
+    return S.tasks.filter((t) =>
+      (ignoreOwner || !S.owner || t.owners.includes(S.owner)) &&
+      (!S.nb || t.notebook_id === S.nb) &&
+      !(P.hide && t.done)).sort(byDue);
+  }
+  const open = (list) => list.filter((t) => !t.done);
+  const bucketOf = (t) => L.bucket(t.due, S.today);
+
+  // ── Pending writes (4 s undo window) ───────────────────────────────────────
+  function payload(item, t) {
+    return item.op === 'done'
+      ? { url: '/api/task/complete', body: { tid: t.id, source_note_id: t.note_id, text: t.text } }
+      : { url: '/api/task/due', body: { id: t.id, source_note_id: t.note_id, text: t.text, due: item.after.due } };
+  }
+
+  async function sendItem(item) {
+    const t = S.tasks.find((x) => x.id === item.id);
+    if (!t) return { skipped: true };
+    const { url, body } = payload(item, t);
+    const r = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), keepalive: true,
+    });
+    let j = {};
+    try { j = await r.json(); } catch (_) { /* no body */ }
+    return { status: r.status, body: j };
+  }
+
+  function onResult(item, res, err) {
+    if (err) { note('Could not save. Refreshed.'); return load(true); }
+    if (res.skipped) return;
+    if (res.status === 200 && res.body.ok) {
+      const t = S.tasks.find((x) => x.id === item.id);
+      if (t && !Q.has(t.id)) {
+        t.text = res.body.text || t.text;
+        if (item.op === 'due') t.due_text = res.body.due_text || null;
+      }
+      return;
+    }
+    if (res.status === 409) note('Changed in Joplin, refreshed');
+    else if (res.status === 403) note('Read-only: change not saved');
+    else note('Save failed: ' + ((res.body && res.body.error) || res.status));
+    return load(true);
+  }
+
+  const Q = L.createQueue({ windowMs: UNDO_MS, send: sendItem, onResult });
+
+  // Show a change at once, hold the write for the undo window.
+  function change(entries, label) {
+    if (!canWrite()) return;
+    const items = entries.map(({ task, op, due }) => {
+      const queued = Q.items().find((i) => i.id === task.id);
+      if (queued) Object.assign(task, queued.prev); // a second change replaces the first
+      const prev = { due: task.due, due_text: task.due_text, done: task.done };
+      if (op === 'done') task.done = true;
+      else { task.due = due; task.due_text = null; }
+      return { id: task.id, op, prev, after: { due: task.due, due_text: task.due_text, done: task.done } };
+    });
+    Q.push(items);
+    render();
+    showUndo(label);
+  }
+
+  // After a reload the server data is older than our pending changes: lay them back on top.
+  function overlayPending() {
+    Q.items().forEach((it) => {
+      const t = S.tasks.find((x) => x.id === it.id);
+      if (t) Object.assign(t, it.after);
+    });
+  }
+
+  // Closing or hiding the tab ends the undo window now: nothing may be lost.
+  function flushPending() {
+    const sent = Q.flushNow((item) => {
+      const t = S.tasks.find((x) => x.id === item.id);
+      if (!t) return;
+      const { url, body } = payload(item, t);
+      navigator.sendBeacon(url, new Blob([JSON.stringify(body)], { type: 'application/json' }));
+    });
+    if (sent.length) hideUndo();
+  }
+  addEventListener('pagehide', flushPending);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushPending();
+    else if (Date.now() - S.lastLoad > STALE_MS && !Q.size()) load();
+  });
+
+  // ── Undo button and note ───────────────────────────────────────────────────
+  let undoTimer = 0;
+  function showUndo(label) {
+    $('tmsg').textContent = label;
+    $('toast').style.display = 'flex';
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(hideUndo, UNDO_MS);
+  }
+  function hideUndo() { clearTimeout(undoTimer); $('toast').style.display = 'none'; }
+  $('undo').onclick = () => {
+    Q.undoLast().forEach((it) => {
+      const t = S.tasks.find((x) => x.id === it.id);
+      if (t) Object.assign(t, it.prev);
+    });
+    hideUndo();
+    render();
+  };
+
+  let noteTimer = 0;
+  function note(msg) {
+    const el = $('note');
+    el.textContent = msg;
+    el.style.display = 'block';
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
+  }
+
+  // ── Loading ────────────────────────────────────────────────────────────────
+  async function load(refresh) {
+    if (S.loading) return;
+    S.loading = true;
+    $('refresh').classList.add('spin');
+    try {
+      const r = await fetch(refresh ? '/api/data?refresh=1' : '/api/data', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      S.data = d;
+      if (d.connected) {
+        S.tasks = d.tasks || [];
+        S.tz = d.tz || S.tz;
+        setToday(d.today);
+        S.error = null;
+      } else {
+        S.error = d.error || 'Cannot reach Joplin.';
+      }
+    } catch (e) {
+      S.error = 'Network error: ' + e.message;
+    } finally {
+      S.loading = false;
+      S.lastLoad = Date.now();
+      $('refresh').classList.remove('spin');
+    }
+    overlayPending();
+    render();
+  }
+
+  // ── Cards ──────────────────────────────────────────────────────────────────
+  function whenHTML(t) {
+    if (!t.due) return t.due_text ? ` · <span class="ft" title="Due text in the note">"${esc(t.due_text)}"</span>` : '';
+    const n = diffDays(S.today, parse(t.due));
+    if (n === 0 || n === 1) return '';
+    if (n < 0) return ` · <span class="age">${-n}d overdue</span>`;
+    return ' · ' + fmt(parse(t.due), n <= 6 ? { weekday: 'short' } : SHORT_DATE);
+  }
+
+  function cardHTML(t) {
+    const others = t.owners.includes(ME) ? '' : ' · ' + esc(t.owners.join(', '));
+    return `<article class="card${t.done ? ' done' : ''}" data-id="${esc(t.id)}">
+      <button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : ''}></button>
+      <div class="tx">${mdInline(t.title)}</div>
+      <div class="meta"><span class="tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${whenHTML(t)}</div>
+      <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button></div>
+    </article>`;
+  }
+
+  // ── Pill rows (phone) ──────────────────────────────────────────────────────
+  // Rebuilt in place, never reset to the start; the selected pill is kept centered.
+  function setPills(row, html, key) {
+    const keep = row.scrollLeft;
+    row.innerHTML = html;
+    row.scrollLeft = keep;
+    const el = row.querySelector('[aria-pressed=true]');
+    if (!el || row._key === key) return;
+    row._key = key;
+    const left = el.offsetLeft - (row.clientWidth - el.offsetWidth) / 2;
+    row.scrollTo({ left: Math.max(0, left), behavior: row._seen ? 'smooth' : 'auto' });
+    row._seen = true;
+  }
+
+  // ── Sortable ───────────────────────────────────────────────────────────────
+  function makeSortable(el, group, onDrop) {
+    if (!el.children.length) el.innerHTML = `<div class="empty">${group === 'p' ? 'Open' : 'Nothing here'}</div>`;
+    new Sortable(el, {
+      group, animation: 150, delay: 180, delayOnTouchOnly: true,
+      disabled: isPhone() || !canWrite(),
+      filter: '.empty,button,.done', preventOnFilter: false, ghostClass: 'dragging',
+      onStart: () => { S.dragging = true; },
+      onEnd: (e) => {
+        S.dragging = false;
+        const t = S.tasks.find((x) => x.id === e.item.dataset.id);
+        if (!t || e.from === e.to || !onDrop(t, e.to)) render();
+        else if (S.dirty) render();
+      },
+    });
+  }
+
+  // ── Views ──────────────────────────────────────────────────────────────────
+  function colHeaderHint(k) {
+    const t = S.today;
+    if (k === 'today') return fmt(t, SHORT_DATE);
+    if (k === 'tomorrow') return fmt(add(t, 1), SHORT_DATE);
+    if (k === 'week') return `${fmt(add(t, 2), { month: 'short', day: 'numeric' })} – ${fmt(add(t, 6), { day: 'numeric' })}`;
+    if (k === 'later') return `From ${fmt(add(t, 7), { month: 'short', day: 'numeric' })}`;
+    return '';
+  }
+  const COL_NOTE = { overdue: 'Drag right to reschedule', nodate: 'Drop here to clear the date' };
+
+  function renderBoard() {
+    const v = filtered();
+    const by = (k) => v.filter((t) => bucketOf(t) === k);
+    setPills($('bpick'), COLS.map(([k]) =>
+      `<button data-bk="${k}" aria-pressed="${k === S.mbucket}">${SHORT[k]}<b class="num">${by(k).length}</b></button>`).join(''), 'b:' + S.mbucket);
+    const grid = $('bgrid');
+    const keep = grid.scrollLeft;
+    grid.innerHTML = COLS.map(([k, name]) => {
+      const items = by(k);
+      const dated = ['today', 'tomorrow', 'week', 'later'].includes(k);
+      const openN = open(items).length;
+      return `<section class="col ${k}${k === S.mbucket ? ' active' : ''}">
+        <header><h2>${name}${dated ? `<small>${colHeaderHint(k)}</small>` : ''}</h2><span class="n num">${items.length}</span></header>
+        ${!dated ? `<div class="hint">${COL_NOTE[k]}</div>` : ''}
+        <div class="list" data-col="${k}">${items.map(cardHTML).join('')}</div>
+        ${k === 'overdue' && openN > 1 ? `<button class="bulk" data-bulk>Move all ${openN} to tomorrow</button>` : ''}
+      </section>`;
+    }).join('');
+    grid.scrollLeft = keep;
+    grid.querySelectorAll('.list[data-col]').forEach((el) => makeSortable(el, 'b', (t, to) => {
+      const k = to.dataset.col;
+      if (k === 'overdue' || k === bucketOf(t)) return false;
+      change([{ task: t, op: 'due', due: L.dueForBucket(k, S.today) }], 'Moved to ' + COLS.find((c) => c[0] === k)[1]);
+      return true;
+    }));
+  }
+
+  function clock12(h) {
+    const hh = Math.floor(h), mm = Math.round((h - hh) * 60);
+    const h12 = hh % 12 || 12;
+    return { t: `${h12}:${String(mm).padStart(2, '0')}`, ap: hh < 12 || hh === 24 ? 'AM' : 'PM' };
+  }
+
+  function nowHour() {
+    try {
+      const p = new Intl.DateTimeFormat('en-US', { timeZone: S.tz, hour: 'numeric', minute: 'numeric', hour12: false }).formatToParts(new Date());
+      const g = (type) => Number(p.find((x) => x.type === type).value);
+      return (g('hour') % 24) + g('minute') / 60;
+    } catch (_) { const n = new Date(); return n.getHours() + n.getMinutes() / 60; }
+  }
+
+  function renderToday() {
+    const v = filtered();
+    const td = open(v.filter((t) => bucketOf(t) === 'today'));
+    const od = open(v.filter((t) => bucketOf(t) === 'overdue'));
+    const done = v.filter((t) => t.done);
+    $('stats').innerHTML = `<div><b>${td.length}</b><span>Due today</span></div><div class="r"><b>${od.length}</b><span>Overdue</span></div><div><b>${done.length}</b><span>Done today</span></div>`;
+
+    const list = od.sort((a, b) => a.due.localeCompare(b.due)).concat(v.filter((t) => bucketOf(t) === 'today'));
+    $('todayList').innerHTML = list.map(cardHTML).join('') || '<div class="empty">Clear. Nice.</div>';
+
+    const cal = (S.data && S.data.calendar) || {};
+    const evs = (cal.today || []).slice().sort((a, b) => (b.all_day - a.all_day) || a.start_h - b.start_h);
+    const nowH = nowHour();
+    const rows = evs.map((e) => {
+      const live = !e.all_day && nowH >= e.start_h && nowH < e.end_h;
+      const s = clock12(e.start_h), en = clock12(e.end_h);
+      return `<li class="${live ? 'now' : ''}"><time>${e.all_day ? 'All day' : `${s.t}<small>${s.ap}</small>`}</time>
+        <div class="m" style="border-color:${esc(e.color || '')}"><b>${esc(e.title)}</b>${e.all_day ? '' : `<span>until ${en.t} ${en.ap}</span>`}</div></li>`;
+    });
+    td.slice(0, 2).forEach((t) => rows.push(`<li class="t"><time>Any</time><div class="m"><b>${mdInline(t.title)}</b><span>Task · ${esc(t.notebook_name)}</span></div></li>`));
+    $('agenda').innerHTML = rows.join('');
+    let msg = '';
+    if (!S.data || !S.data.calendar_configured) msg = 'No calendar feed set. Meetings show here once GCAL_ICAL_URL is set.';
+    else if (cal.error) msg = cal.error;
+    else if (!evs.length) msg = 'No meetings today.';
+    $('agendaNote').textContent = msg;
+  }
+
+  function planDays() { return [...Array(7)].map((_, i) => add(S.wk, i)); }
+
+  function renderPlan() {
+    const v = filtered();
+    const end = add(S.wk, 6);
+    $('plabel').textContent = `Week of ${fmt(S.wk, { month: 'short', day: 'numeric' })} – ${fmt(end, { month: S.wk.getMonth() === end.getMonth() ? undefined : 'short', day: 'numeric' })}`;
+    const back = v.filter((t) => !t.due || diffDays(S.today, parse(t.due)) < 0);
+    const inWeek = (k) => k >= iso(S.wk) && k <= iso(end);
+    if (S.mday === null || (S.mday && !inWeek(S.mday))) S.mday = inWeek(todayIso()) ? todayIso() : iso(S.wk);
+    const days = planDays();
+    setPills($('dpick'),
+      `<button data-dk="" aria-pressed="${S.mday === ''}">Backlog<b class="num">${back.length}</b></button>` +
+      days.map((d) => { const k = iso(d); const n = v.filter((t) => t.due === k).length;
+        return `<button data-dk="${k}" aria-pressed="${k === S.mday}">${fmt(d, { weekday: 'short' })} ${d.getDate()}<b class="num">${n || '·'}</b></button>`; }).join(''),
+      'p:' + S.mday);
+    const col = (k, title, sub, items, cls) =>
+      `<section class="col ${cls}${k === S.mday ? ' active' : ''}"><header><h2>${title}<small>${sub}</small></h2><span class="n num">${items.length}</span></header><div class="list" data-day="${k}">${items.map(cardHTML).join('')}</div></section>`;
+    const grid = $('pgrid');
+    const keep = grid.scrollLeft;
+    grid.innerHTML = col('', 'Backlog', 'Overdue + no date', back, 'overdue') + days.map((d) => {
+      const k = iso(d), n = diffDays(S.today, d);
+      return col(k, fmt(d, { weekday: 'short' }), fmt(d, { month: 'short', day: 'numeric' }), v.filter((t) => t.due === k), n < 0 ? 'past' : n === 0 ? 'isToday' : '');
+    }).join('');
+    grid.scrollLeft = keep;
+    grid.querySelectorAll('.list').forEach((el) => makeSortable(el, 'p', (t, to) => {
+      const d = to.dataset.day;
+      if ((d || null) === t.due) return false;
+      if (!d && !t.due) return false;
+      change([{ task: t, op: 'due', due: d || null }], d ? 'Moved to ' + fmt(parse(d), SHORT_DATE) : 'Moved to Backlog');
+      return true;
+    }));
+  }
+
+  // ── Header, filters, settings status ───────────────────────────────────────
+  function fmtClock(isoStr) {
+    try {
+      return new Intl.DateTimeFormat('en-GB', { timeZone: S.tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(isoStr));
+    } catch (_) { return ''; }
+  }
+
+  function renderHeader() {
+    const v = filtered();
+    const td = open(v.filter((t) => bucketOf(t) === 'today')).length;
+    const od = open(v.filter((t) => bucketOf(t) === 'overdue')).length;
+    $('sub').innerHTML = `${fmt(S.today, { weekday: 'long', month: 'long', day: 'numeric' })} · <b>${td}</b> due today · <span class="od"><b>${od}</b> overdue</span>`;
+    const d = S.data;
+    const ok = !!(d && d.connected) && !S.error;
+    $('dot').classList.toggle('bad', !ok);
+    const host = (d && d.joplin_host) || 'joplin';
+    $('conntxt').textContent = ok ? `Connected · ${host} · fetched ${fmtClock(d.fetched_at)}` : d ? 'Not connected' : 'Connecting…';
+    $('ro').innerHTML = d && !d.can_write ? ' <span class="rotag">READ-ONLY</span>' : '';
+    document.body.classList.toggle('ro', !!(d && !d.can_write));
+    const b = $('banner');
+    b.hidden = !S.error;
+    b.textContent = S.error ? `Tasks may be out of date: ${S.error}` : '';
+
+    $('sJoplin').textContent = host;
+    $('sJoplinV').textContent = ok ? 'Connected' : 'Not connected';
+    const w = !!(d && d.can_write);
+    $('sAccess').textContent = w ? 'Log in once per device with your key link' : 'Open your key link on this device to edit';
+    $('sAccessV').textContent = w ? 'Logged in' : 'Read-only';
+    const cal = (d && d.calendar) || {};
+    $('sCal').textContent = !d || !d.calendar_configured ? 'GCAL_ICAL_URL is not set' : cal.error ? cal.error : 'Google iCal · meetings on Today';
+    $('sCalV').textContent = !d || !d.calendar_configured ? 'Not set' : cal.error ? 'Error' : 'OK';
+  }
+
+  function renderFilters() {
+    const own = L.ownerCounts(open(S.tasks), ME);
+    const cnt = (n) => ` <span class="num" style="opacity:.7">${n}</span>`;
+    // Many names come from meeting notes: show the top few as chips, the rest in a menu.
+    const SHOWN = 8;
+    const shown = own.others.slice(0, SHOWN);
+    if (S.owner && S.owner !== ME && !shown.includes(S.owner)) shown.push(S.owner);
+    const rest = own.others.filter((n) => !shown.includes(n));
+    $('owners').innerHTML =
+      `<button class="chip me" data-owner="${ME}" aria-pressed="${S.owner === ME}">${ME}${cnt(own.counts[ME] || 0)}</button>` +
+      shown.map((n) => `<button class="chip" data-owner="${esc(n)}" aria-pressed="${S.owner === n}">${esc(n)}${cnt(own.counts[n])}</button>`).join('') +
+      (rest.length ? `<select class="osel" id="moreOwner" aria-label="More people"><option value="">More…</option>${rest.map((n) => `<option value="${esc(n)}">${esc(n)} (${own.counts[n]})</option>`).join('')}</select>` : '') +
+      `<button class="chip" data-owner="*" aria-pressed="${!S.owner}">Everyone${cnt(own.total)}</button>`;
+    const nbs = Object.entries((S.data && S.data.notebooks) || {}).filter(([, n]) => n.enabled).sort((a, b) => a[1].name.localeCompare(b[1].name));
+    $('clients').innerHTML = `<button class="chip" data-nb="" aria-pressed="${!S.nb}">All</button>` +
+      nbs.map(([id, n]) => `<button class="chip" data-nb="${esc(id)}" aria-pressed="${S.nb === id}"><span class="dot" style="background:${esc(n.color)}"></span>${esc(n.name)}</button>`).join('');
+    $('mOwner').innerHTML =
+      `<option value="${ME}" ${S.owner === ME ? 'selected' : ''}>${ME} (${own.counts[ME] || 0})</option><option value="*" ${!S.owner ? 'selected' : ''}>Everyone (${own.total})</option>` +
+      own.others.map((n) => `<option value="${esc(n)}" ${S.owner === n ? 'selected' : ''}>${esc(n)} (${own.counts[n]})</option>`).join('');
+    $('mNb').innerHTML = `<option value="">All notebooks</option>` +
+      nbs.map(([id, n]) => `<option value="${esc(id)}" ${S.nb === id ? 'selected' : ''}>${esc(n.name)}</option>`).join('');
+    const cur = S.nb && S.data.notebooks[S.nb];
+    $('mNb').style.boxShadow = cur ? `inset 4px 0 0 ${cur.color}` : '';
+  }
+
+  // Never scrolls the page: the scroll position is put back after every redraw.
+  function render() {
+    if (S.dragging) { S.dirty = true; return; }
+    S.dirty = false;
+    const y = window.scrollY;
+    renderHeader();
+    renderFilters();
+    if (S.view === 'today') renderToday();
+    else if (S.view === 'board') renderBoard();
+    else renderPlan();
+    if (window.scrollY !== y) window.scrollTo(0, y);
+  }
+
+  // ── Tabs ───────────────────────────────────────────────────────────────────
+  function showView(v) {
+    S.view = v;
+    VIEWS.forEach((x) => {
+      $('v-' + x).style.display = x === v ? 'block' : 'none';
+      $('t-' + x).setAttribute('aria-selected', x === v);
+    });
+    try { if (location.hash.slice(1) !== v) history.replaceState(null, '', '#' + v); } catch (_) { /* file: URLs */ }
+    render();
+  }
+  function openTab(v) {
+    if (v === 'board') S.mbucket = 'today';
+    if (v === 'plan') { S.wk = monday(S.today); S.mday = todayIso(); }
+    showView(v);
+  }
+  VIEWS.forEach((x) => { $('t-' + x).onclick = () => openTab(x); });
+  const fromHash = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : 'today'; };
+  addEventListener('hashchange', () => { if (fromHash() !== S.view) openTab(fromHash()); });
+
+  // ── Defer menu ─────────────────────────────────────────────────────────────
+  const menu = $('menu');
+  function openMenu(t, btn) {
+    const opts = [['+1 day', add(S.today, 1)], ['+2 days', add(S.today, 2)], ['Next Monday', L.nextMonday(S.today)],
+      ['1st of next month', L.firstOfNextMonth(S.today)], ['Someday (no date)', null]];
+    menu.innerHTML = opts.map(([l], i) => `<button data-i="${i}" role="menuitem">${l}</button>`).join('') +
+      '<label class="sample" style="display:block;padding:6px 12px">Pick a date<input type="date" id="pick"></label>';
+    menu.style.display = 'block';
+    const r = btn.getBoundingClientRect();
+    const h = menu.offsetHeight;
+    // Keep clear of the undo button in the bottom-right corner.
+    const top = Math.max(8, Math.min(r.bottom + 4, innerHeight - h - 84));
+    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = top + 'px';
+    menu.onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const d = opts[b.dataset.i][1];
+      menu.style.display = 'none';
+      change([{ task: t, op: 'due', due: d ? iso(d) : null }], b.textContent);
+    };
+    $('pick').onchange = (e) => {
+      if (!e.target.value) return;
+      menu.style.display = 'none';
+      change([{ task: t, op: 'due', due: e.target.value }], e.target.value);
+    };
+  }
+
+  // ── Clicks ─────────────────────────────────────────────────────────────────
+  document.addEventListener('click', (e) => {
+    if (!menu.contains(e.target) && !e.target.closest('[data-act=more]')) menu.style.display = 'none';
+    if (!e.target.closest('#set,#gear')) { $('set').style.display = 'none'; $('gear').setAttribute('aria-expanded', 'false'); }
+    const bk = e.target.closest('[data-bk]');
+    if (bk) { S.mbucket = bk.dataset.bk; return render(); }
+    const dk = e.target.closest('[data-dk]');
+    if (dk) { S.mday = dk.dataset.dk; return render(); }
+    const ow = e.target.closest('[data-owner]');
+    if (ow) { S.owner = ow.dataset.owner === '*' ? null : ow.dataset.owner; return render(); }
+    const nb = e.target.closest('[data-nb]');
+    if (nb) { S.nb = nb.dataset.nb || null; return render(); }
+    if (e.target.closest('[data-bulk]')) {
+      const list = open(filtered().filter((t) => bucketOf(t) === 'overdue'));
+      return change(list.map((task) => ({ task, op: 'due', due: iso(add(S.today, 1)) })), 'Overdue moved to tomorrow');
+    }
+    const a = e.target.closest('[data-act]');
+    if (!a) return;
+    const t = S.tasks.find((x) => x.id === a.closest('.card').dataset.id);
+    if (!t) return;
+    const act = a.dataset.act;
+    if (act === 'done') change([{ task: t, op: 'done' }], 'Marked done');
+    if (act === 'd1') {
+      const from = t.due && diffDays(S.today, parse(t.due)) > 0 ? parse(t.due) : S.today;
+      change([{ task: t, op: 'due', due: iso(add(from, 1)) }], '+1 day');
+    }
+    if (act === 'mon') change([{ task: t, op: 'due', due: iso(L.nextMonday(S.today)) }], 'Monday');
+    if (act === 'more') openMenu(t, a);
+  });
+
+  $('owners').addEventListener('change', (e) => { if (e.target.id === 'moreOwner' && e.target.value) { S.owner = e.target.value; render(); } });
+  $('mOwner').onchange = (e) => { S.owner = e.target.value === '*' ? null : e.target.value; render(); };
+  $('mNb').onchange = (e) => { S.nb = e.target.value || null; render(); };
+
+  // Plan controls
+  const shiftDay = (n) => { if (S.mday) S.mday = iso(add(parse(S.mday), n)); };
+  $('pprev').onclick = () => { S.wk = add(S.wk, -7); shiftDay(-7); render(); };
+  $('pnext').onclick = () => { S.wk = add(S.wk, 7); shiftDay(7); render(); };
+  $('pnow').onclick = () => { S.wk = monday(S.today); S.mday = todayIso(); render(); };
+  $('pjump').onchange = (e) => {
+    if (!e.target.value) return;
+    S.wk = monday(parse(e.target.value));
+    S.mday = e.target.value;
+    render();
+  };
+
+  // ── Settings panel ─────────────────────────────────────────────────────────
+  function applyPrefs() {
+    const z = P.z || 1;
+    document.documentElement.style.setProperty('--z', z);
+    $('zl').textContent = Math.round(z * 100) + '%';
+    $('hidedone').setAttribute('aria-pressed', !!P.hide);
+    if (P.th) document.documentElement.dataset.theme = P.th; else delete document.documentElement.dataset.theme;
+    document.querySelectorAll('#theme button').forEach((b) => b.setAttribute('aria-pressed', (P.th || '') === b.dataset.th));
+  }
+  const setZ = (z) => { P.z = Math.min(1.3, Math.max(0.8, Math.round(z * 100) / 100)); saveP(); applyPrefs(); };
+  $('zminus').onclick = () => setZ((P.z || 1) - 0.1);
+  $('zplus').onclick = () => setZ((P.z || 1) + 0.1);
+  $('zreset').onclick = () => setZ(1);
+  $('hidedone').onclick = () => { P.hide = !P.hide; saveP(); applyPrefs(); render(); };
+  $('theme').onclick = (e) => { const b = e.target.closest('[data-th]'); if (b) { P.th = b.dataset.th; saveP(); applyPrefs(); } };
+  $('gear').onclick = (e) => {
+    e.stopPropagation();
+    const s = $('set'), o = s.style.display !== 'block';
+    s.style.display = o ? 'block' : 'none';
+    $('gear').setAttribute('aria-expanded', o);
+  };
+  $('refresh').onclick = () => load(true);
+
+  // ── Notebook colors (settings.json) ────────────────────────────────────────
+  let draft = null;
+  const splitList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
+
+  async function openNotebooks() {
+    $('set').style.display = 'none';
+    $('gear').setAttribute('aria-expanded', 'false');
+    $('nbmsg').textContent = canWrite() ? '' : 'Read-only: you can look, but changes will not save.';
+    try {
+      const r = await fetch('/api/settings', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      draft = await r.json();
+    } catch (e) { return note('Could not load settings: ' + e.message); }
+    const nbs = draft.notebooks || {}, kw = draft.calendar_keywords || {}, dom = draft.calendar_domains || {};
+    $('nblist').innerHTML = Object.entries(nbs).sort((a, b) => (a[1].label || '').localeCompare(b[1].label || '')).map(([id, c]) => `
+      <div class="nbrow" data-id="${esc(id)}">
+        <button class="tg" data-f="enabled" aria-pressed="${c.enabled !== false}" aria-label="Show ${esc(c.label || id)}"></button>
+        <span class="nm">${esc(c.label || id)}</span>
+        <input type="color" data-f="color" value="${esc(c.color || '#888780')}" aria-label="Color for ${esc(c.label || id)}">
+        <div class="match">
+          <input type="text" data-f="kw" placeholder="Calendar title keywords" value="${esc((kw[id] || []).join(', '))}">
+          <input type="text" data-f="dom" placeholder="Calendar email domains" value="${esc((dom[id] || []).join(', '))}">
+        </div>
+      </div>`).join('') || '<p class="sample">No notebooks yet.</p>';
+    $('nbsheet').hidden = false;
+    $('nbdone').focus();
+  }
+
+  $('nblist').addEventListener('click', (e) => {
+    const t = e.target.closest('.tg');
+    if (t) t.setAttribute('aria-pressed', t.getAttribute('aria-pressed') !== 'true');
+  });
+  const closeNotebooks = () => { $('nbsheet').hidden = true; draft = null; };
+  $('nbedit').onclick = openNotebooks;
+  $('nbcancel').onclick = closeNotebooks;
+  $('nbsheet').addEventListener('click', (e) => { if (e.target === $('nbsheet')) closeNotebooks(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); menu.style.display = 'none'; } });
+
+  $('nbdone').onclick = async () => {
+    if (!draft) return;
+    const kw = {}, dom = {};
+    document.querySelectorAll('#nblist .nbrow').forEach((row) => {
+      const id = row.dataset.id, c = draft.notebooks[id];
+      if (!c) return;
+      c.enabled = row.querySelector('[data-f=enabled]').getAttribute('aria-pressed') === 'true';
+      c.color = row.querySelector('[data-f=color]').value;
+      const k = splitList(row.querySelector('[data-f=kw]').value), d = splitList(row.querySelector('[data-f=dom]').value);
+      if (k.length) kw[id] = k;
+      if (d.length) dom[id] = d;
+    });
+    draft.calendar_keywords = kw;
+    draft.calendar_domains = dom;
+    try {
+      const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) });
+      if (!r.ok) throw new Error(r.status === 403 ? 'Read-only: not saved' : 'HTTP ' + r.status);
+    } catch (e) { $('nbmsg').textContent = 'Could not save. ' + e.message; return; }
+    closeNotebooks();
+    flushPending();
+    load();
+  };
+
+  // ── Swipe (phone) ──────────────────────────────────────────────────────────
+  function swipe(dir) { // dir > 0: finger moved left, go forward
+    if (S.view === 'today') { if (dir > 0) openTab('board'); return; }
+    if (S.view === 'board') {
+      const i = BK.indexOf(S.mbucket) + dir;
+      if (i < 0) return openTab('today');
+      if (i < BK.length) { S.mbucket = BK[i]; render(); }
+      return;
+    }
+    const order = ['', ...planDays().map(iso)];
+    const i = order.indexOf(S.mday) + dir;
+    if (i < 0) return;
+    if (i >= order.length) { S.wk = add(S.wk, 7); S.mday = iso(S.wk); return render(); }
+    S.mday = order[i];
+    render();
+  }
+  let sx = 0, sy = 0, st = 0, swipeOk = false;
+  const NO_SWIPE = '.pick,.menu,.bar,.msel,.set,.sheetwrap,.ptool,input,select';
+  document.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    swipeOk = e.touches.length === 1 && isPhone() && !e.target.closest(NO_SWIPE);
+    sx = t.clientX; sy = t.clientY; st = Date.now();
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    if (!swipeOk || S.dragging || document.querySelector('.sortable-chosen')) return;
+    swipeOk = false;
+    const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.6 && Date.now() - st < 600) swipe(dx < 0 ? 1 : -1);
+  }, { passive: true });
+
+  // ── Start ──────────────────────────────────────────────────────────────────
+  let wasPhone = isPhone();
+  addEventListener('resize', () => { if (wasPhone !== isPhone()) { wasPhone = isPhone(); render(); } });
+  applyPrefs();
+  showView(fromHash());
+  load();
+})();

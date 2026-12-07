@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Joplin tasks</title>
+<link rel="preload" href="/static/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="tbox">
+    <h1>Joplin tasks</h1>
+    <p id="sub"></p>
+    <p class="conn"><span class="ok" id="dot"></span><span id="conntxt">Connecting…</span><span id="ro"></span></p>
+  </div>
+  <div class="icons">
+    <button class="ib" id="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+    <button class="ib" id="gear" aria-label="Settings" title="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  </div>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="t-today" aria-selected="true">Today</button>
+    <button role="tab" id="t-board" aria-selected="false">Board</button>
+    <button role="tab" id="t-plan" aria-selected="false">Plan</button>
+  </div>
+</header>
+
+<nav class="bar" id="bar" aria-label="Filters">
+  <span class="msel"><select id="mOwner" aria-label="Whose tasks"></select><select id="mNb" aria-label="Notebook"></select></span>
+  <span id="owners" class="desk" style="display:contents"></span>
+  <span class="desk" style="flex-basis:100%;height:0"></span>
+  <span id="clients" class="desk" style="display:contents"></span>
+</nav>
+
+<div class="banner" id="banner" role="alert" hidden></div>
+
+<main id="v-board">
+  <div class="pick" id="bpick"></div>
+  <div class="board" id="bgrid"></div>
+</main>
+
+<main id="v-today">
+  <div class="tgrid">
+    <section><h2>Your day</h2><ol class="agenda" id="agenda"></ol><p class="sample" id="agendaNote"></p></section>
+    <section><div class="stats" id="stats"></div><h2>Do today</h2><div class="list" id="todayList"></div></section>
+  </div>
+</main>
+
+<main id="v-plan">
+  <div class="ptool">
+    <button id="pprev" aria-label="Previous week">‹</button><button id="pnow">This week</button><button id="pnext" aria-label="Next week">›</button>
+    <h2 id="plabel"></h2>
+    <label class="sample" style="margin-left:auto">Jump to <input type="date" id="pjump"></label>
+  </div>
+  <div class="pick" id="dpick"></div>
+  <div class="pgrid" id="pgrid"></div>
+  <p class="sample">Drag a card onto a day to schedule it. Drop it on Backlog to clear the date.</p>
+</main>
+
+<div class="menu" id="menu" role="menu"></div>
+
+<section class="set" id="set" aria-label="Settings">
+  <h2>Settings</h2>
+  <div class="row"><span>Text size<small id="zl">100%</small></span><span class="grp"><button id="zminus" aria-label="Smaller text">A−</button><button id="zreset">Reset</button><button id="zplus" aria-label="Larger text">A+</button></span></div>
+  <div class="row"><span>Hide completed tasks</span><button class="tg" id="hidedone" aria-pressed="false" aria-label="Hide completed tasks"></button></div>
+  <div class="row"><span>Theme</span><span class="grp" id="theme"><button data-th="">Auto</button><button data-th="light">Light</button><button data-th="dark">Dark</button></span></div>
+  <div class="row"><span>Joplin<small id="sJoplin"></small></span><span class="sample" id="sJoplinV"></span></div>
+  <div class="row"><span>Edit access<small id="sAccess"></small></span><span class="sample" id="sAccessV"></span></div>
+  <div class="row"><span>Calendar feed<small id="sCal"></small></span><span class="sample" id="sCalV"></span></div>
+  <div class="row"><span>Notebook colors<small>Which notebooks show, and their colors</small></span><button class="chip" id="nbedit">Edit</button></div>
+</section>
+
+<div class="sheetwrap" id="nbsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="nbh">
+    <header>
+      <h2 id="nbh">Notebook colors</h2>
+      <span class="sheetbtns"><button class="chip" id="nbcancel">Cancel</button><button class="chip primary" id="nbdone">Done</button></span>
+    </header>
+    <p class="sample" id="nbmsg"></p>
+    <div id="nblist"></div>
+  </section>
+</div>
+
+<div class="toast" id="toast" role="status"><span id="tmsg" class="sr"></span><button id="undo" aria-label="Undo" title="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button></div>
+<div class="note" id="note" role="status"></div>
+
+<script src="/static/vendor/Sortable.min.js"></script>
+<script src="/static/logic.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

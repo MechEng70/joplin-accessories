@@ -1,8 +1,10 @@
 # Joplin Dashboard
 
 A small Flask app that shows tasks from Joplin notes and today's Google Calendar
-schedule on one page: overdue, today, this week, the schedule strip, and a
-per-project chart (desktop only).
+schedule. Three views: Today (agenda and today's tasks), Board (Overdue, Today,
+Tomorrow, This week, Later, No date) and Plan (Backlog and Mon to Sun). You can
+mark tasks done, change due dates (buttons, menu or drag), and every change is
+written back to the one task line in the Joplin note, with a 4 second undo.
 
 Tasks are the markdown checkboxes in your notes (`- [ ] text (Owner: Name, due: YYYY-MM-DD)`),
 read straight from the Joplin Data API. The notes that `joplin_task_sync.py` generates
@@ -92,11 +94,16 @@ The `joplin://` "open note" links only work on a computer with Joplin desktop in
   ```
   `due_week` counts tasks after today through Sunday. `meetings_today` is `null`, and `calendar_error`
   is added, when the calendar feed fails.
-- `POST /api/task/complete` and `POST /api/settings` are the write endpoints, guarded by `DASHBOARD_KEY`.
+- `POST /api/task/complete`, `POST /api/task/due` and `POST /api/settings` are the write endpoints, guarded by `DASHBOARD_KEY`. The task endpoints re-read the note and return 409 if the line changed in Joplin.
+- `GET /api/data` is what the page loads (`?refresh=1` bypasses the notes cache).
+- `done_snapshot.json` (next to `settings.json`) remembers which tasks were checked at the first read of each day, to count "Done today".
 
 ## Files
 
 - `joplin_dashboard.py`: the server
-- `dashboard.html`: the page
+- `static/`: the page (`index.html`, `app.js`, `app.css`, `logic.js`), vendored SortableJS and fonts, no CDN
+- `task_edit.py`: parse and rewrite one task line, board buckets (pure functions)
+- `done_snapshot.py`: the daily done-today snapshot
+- `check.sh`: runs the Python tests, the JS tests (`node --test jstests/*.test.js`) and Semgrep
 - `task_parser.py`: checkbox/owner/due parser, copied word for word from `~/Applications/MeetingGui/joplin_task_sync.py`. `test_dashboard.py` checks the two still match
 - `settings.json`: per-notebook colours and calendar keyword/domain mapping

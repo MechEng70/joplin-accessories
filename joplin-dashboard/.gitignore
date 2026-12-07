@@ -11,3 +11,5 @@ __pycache__/
 venv/
 settings.json.bak*
 dashboard.log
+done_snapshot.json
+done_snapshot.json.tmp

@@ -18,3 +18,7 @@ dashboard.log
 test_dashboard.py
 Dockerfile
 .dockerignore
+done_snapshot.json
+jstests/
+check.sh
+test_task_edit.py

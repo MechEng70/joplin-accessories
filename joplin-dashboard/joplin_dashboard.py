@@ -120,7 +120,7 @@ def can_write():
 
 def _same_origin():
     origin = request.headers.get("Origin", "")
-    return bool(origin) and urlsplit(origin).netloc == request.host
+    return origin != "" and urlsplit(origin).netloc == request.host
 
 
 def require_write_auth(view):
