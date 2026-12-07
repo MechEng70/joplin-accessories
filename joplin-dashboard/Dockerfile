@@ -15,7 +15,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt gunicorn
 
-COPY joplin_dashboard.py task_parser.py dashboard.html ./
+COPY joplin_dashboard.py task_parser.py task_edit.py done_snapshot.py ./
+COPY static ./static
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
  && mkdir /data && chown app /data

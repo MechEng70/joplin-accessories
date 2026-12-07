@@ -1,0 +1,172 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const L = require('../static/logic.js');
+
+const TODAY = L.parse('2026-12-07');
+
+test('bucket boundaries match the Python rule', () => {
+  const b = (d) => L.bucket(d, TODAY);
+  assert.equal(b(null), 'nodate');
+  assert.equal(b('2026-12-06'), 'overdue');
+  assert.equal(b('2026-12-07'), 'today');
+  assert.equal(b('2026-12-08'), 'tomorrow');
+  assert.equal(b('2026-12-09'), 'week');
+  assert.equal(b('2026-12-13'), 'week');
+  assert.equal(b('2026-12-14'), 'later');
+});
+
+test('bucket survives the DST change in November', () => {
+  const t = L.parse('2026-11-01'); // clocks go back this day in New York
+  assert.equal(L.bucket('2026-11-02', t), 'tomorrow');
+  assert.equal(L.bucket('2026-11-08', t), 'later');
+});
+
+test('drop dates', () => {
+  assert.equal(L.dueForBucket('today', TODAY), '2026-12-07');
+  assert.equal(L.dueForBucket('tomorrow', TODAY), '2026-12-08');
+  assert.equal(L.dueForBucket('week', TODAY), '2026-12-10');
+  assert.equal(L.dueForBucket('later', TODAY), '2026-12-21');
+  assert.equal(L.dueForBucket('nodate', TODAY), null);
+});
+
+test('monday, next monday, first of next month', () => {
+  assert.equal(L.iso(L.monday(TODAY)), '2026-12-07');
+  assert.equal(L.iso(L.monday(L.parse('2026-12-13'))), '2026-12-07'); // Sunday
+  assert.equal(L.iso(L.nextMonday(TODAY)), '2026-12-14'); // Monday: the next one
+  assert.equal(L.iso(L.nextMonday(L.parse('2026-12-13'))), '2026-12-14');
+  assert.equal(L.iso(L.firstOfNextMonth(L.parse('2026-12-20'))), '2027-01-01');
+});
+
+test('markdown: bold rendered, html escaped, links reduced to text', () => {
+  assert.equal(L.mdInline('**Neal:** call'), '<strong>Neal:</strong> call');
+  assert.equal(L.mdInline('<img src=x onerror=1> & more'), '&lt;img src=x onerror=1&gt; &amp; more');
+  assert.equal(L.mdInline('see [doc](http://x.y/z)'), 'see doc');
+  assert.equal(L.mdInline('use `npm` and *this*'), 'use <code>npm</code> and <em>this</em>');
+});
+
+test('owner counts: me first is the caller job, others by count', () => {
+  const tasks = [{ owners: ['Jason'] }, { owners: ['Laura'] }, { owners: ['Laura'] }, { owners: ['Zed'] }];
+  const o = L.ownerCounts(tasks, 'Jason');
+  assert.deepEqual(o.others, ['Laura', 'Zed']);
+  assert.equal(o.counts.Jason, 1);
+  assert.equal(o.total, 4);
+});
+
+function harness() {
+  const timers = [];
+  const sent = [];
+  const results = [];
+  const q = L.createQueue({
+    windowMs: 4000,
+    setTimer: (fn, ms) => { timers.push({ fn, ms, live: true }); return timers.length - 1; },
+    clearTimer: (h) => { timers[h].live = false; },
+    send: async (it) => { sent.push(it.id + ':' + it.value); return { ok: true }; },
+    onResult: (it, res, err) => results.push([it.id, res && res.ok, err]),
+  });
+  const fire = () => timers.filter((t) => t.live).forEach((t) => { t.live = false; t.fn(); });
+  return { q, timers, sent, results, fire };
+}
+
+test('queue: nothing is written until the window closes', async () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 'p' }]);
+  assert.equal(h.timers[0].ms, 4000);
+  assert.deepEqual(h.sent, []);
+  h.fire();
+  await h.q.idle();
+  assert.deepEqual(h.sent, ['a:1']);
+});
+
+test('queue: undo cancels the write and returns prev', async () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 'orig' }]);
+  const back = h.q.undoLast();
+  assert.equal(back.length, 1);
+  assert.equal(back[0].prev, 'orig');
+  h.fire();
+  await h.q.idle();
+  assert.deepEqual(h.sent, []);
+  assert.equal(h.q.size(), 0);
+});
+
+test('queue: second change to the same task replaces the first and keeps the original prev', async () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 'orig' }]);
+  h.q.push([{ id: 'a', value: 2, prev: 'after-first' }]);
+  assert.equal(h.q.size(), 1);
+  h.fire();
+  await h.q.idle();
+  assert.deepEqual(h.sent, ['a:2']);
+});
+
+test('queue: undo of the second change restores the original and writes nothing', () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 'orig' }]);
+  h.q.push([{ id: 'a', value: 2, prev: 'after-first' }]);
+  const back = h.q.undoLast();
+  assert.equal(back[0].prev, 'orig');
+  assert.equal(h.q.size(), 0);
+});
+
+test('queue: a batch (move all) undoes as one', () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 1 }, { id: 'b', value: 1, prev: 2 }, { id: 'c', value: 1, prev: 3 }]);
+  assert.equal(h.q.undoLast().length, 3);
+  assert.equal(h.q.size(), 0);
+});
+
+test('queue: undo only affects the latest batch', async () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 0 }]);
+  h.q.push([{ id: 'b', value: 1, prev: 0 }]);
+  h.q.undoLast();
+  h.fire();
+  await h.q.idle();
+  assert.deepEqual(h.sent, ['a:1']);
+});
+
+test('queue: sends run one at a time, in order', async () => {
+  const order = [];
+  let release;
+  const q = L.createQueue({
+    setTimer: (fn) => { fn.__t = true; return fn; },
+    clearTimer: () => {},
+    send: (it) => new Promise((r) => { order.push('start ' + it.id); release = () => { order.push('end ' + it.id); r({ ok: true }); }; }),
+    onResult: () => {},
+  });
+  q.push([{ id: 'a', prev: 0 }]);
+  q.push([{ id: 'b', prev: 0 }]);
+  const items = q.items();
+  items.forEach((it) => it.timer());
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['start a']); // b waits for a
+  release();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['start a', 'end a', 'start b']);
+  release();
+  await q.idle();
+});
+
+test('queue: flushNow hands every pending item over and clears the queue', () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 0 }, { id: 'b', value: 2, prev: 0 }]);
+  const got = [];
+  h.q.flushNow((it) => got.push(it.id));
+  assert.deepEqual(got, ['a', 'b']);
+  assert.equal(h.q.size(), 0);
+  h.fire(); // timers were cleared: no double write
+  assert.deepEqual(h.sent, []);
+});
+
+test('queue: a failed send reports the error and the next send still runs', async () => {
+  const results = [];
+  const q = L.createQueue({
+    setTimer: (fn) => fn, clearTimer: () => {},
+    send: async (it) => { if (it.id === 'a') throw new Error('boom'); return { ok: true }; },
+    onResult: (it, res, err) => results.push([it.id, !!res, err && err.message]),
+  });
+  q.push([{ id: 'a', prev: 0 }, { id: 'b', prev: 0 }]);
+  q.items().forEach((it) => it.timer());
+  await q.idle();
+  assert.deepEqual(results, [['a', false, 'boom'], ['b', true, null]]);
+});

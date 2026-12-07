@@ -640,9 +640,24 @@ def fetch_calendar(today, settings, notebooks):
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _no_cache(resp):
+    # Revalidate every time (ETag keeps it cheap), so a deploy shows at once.
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 @app.route("/")
 def index():
-    return send_from_directory(str(Path(__file__).parent), "dashboard.html")
+    return _no_cache(send_from_directory(str(STATIC_DIR), "index.html"))
+
+
+@app.route("/static/<path:filename>")
+def static_files(filename):
+    # send_from_directory refuses paths that climb out of STATIC_DIR.
+    return _no_cache(send_from_directory(str(STATIC_DIR), filename))
 
 
 @app.route("/login")
@@ -810,7 +825,15 @@ def _local_noon_ms(d):
     return int(datetime.combine(d, datetime.min.time(), TZ).replace(hour=12).timestamp() * 1000)
 
 
+_write_lock = threading.Lock()  # one read-modify-write on a note at a time
+
+
 def _task_write(op):
+    with _write_lock:
+        return _task_write_locked(op)
+
+
+def _task_write_locked(op):
     """Shared write path for /api/task/complete and /api/task/due.
 
     Re-reads the note, confirms the task line is still the one the UI showed
