@@ -240,5 +240,25 @@ class BackgroundApiTests(unittest.TestCase):
             self.assertEqual(self.c.get("/api/themes/backgrounds").status_code, 200)
 
 
+
+class SidebarCssTests(unittest.TestCase):
+    css = (Path(__file__).parent / "static" / "app.css").read_text()
+
+    def test_sidebar_is_hidden_by_default(self):
+        import re
+        self.assertRegex(self.css, r"\.side\{display:none\}")
+
+    def test_every_rule_that_shows_the_sidebar_is_in_the_wide_screen_query(self):
+        import re
+        blocks = re.findall(r"@media \(min-width:1001px\)[^{]*\{(.*?)\n\}", self.css, re.S)
+        inside = "".join(blocks)
+        self.assertIn("data-nav=sidebar] .side{display:flex", inside)
+        outside = self.css
+        for b in blocks:
+            outside = outside.replace(b, "")
+        self.assertNotIn("display:flex;flex-direction:column;gap:6px;position:fixed", outside)
+        self.assertNotIn("padding-left:var(--side-w)", outside)
+
+
 if __name__ == "__main__":
     unittest.main()

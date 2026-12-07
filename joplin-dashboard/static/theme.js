@@ -52,6 +52,7 @@
     appKeys.forEach((k) => { if (!(k in a.vars)) el.style.removeProperty('--' + k); });
     appKeys = Object.keys(a.vars);
     appKeys.forEach((k) => el.style.setProperty('--' + k, a.vars[k]));
+    el.dataset.nav = p.nav === 'sidebar' ? 'sidebar' : 'tabs';
     el.dataset.density = p.density === 'compact' ? 'compact' : 'comfortable';
     setGlass(p.glass);
     appWarnings = a.warnings;

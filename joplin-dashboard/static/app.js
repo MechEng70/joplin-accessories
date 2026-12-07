@@ -452,6 +452,7 @@
     VIEWS.forEach((x) => {
       $('v-' + x).style.display = x === v ? 'block' : 'none';
       $('t-' + x).setAttribute('aria-selected', x === v);
+      $('s-' + x).setAttribute('aria-selected', x === v);
     });
     try { if (location.hash.slice(1) !== v) history.replaceState(null, '', '#' + v); } catch (_) { /* file: URLs */ }
     render();
@@ -461,7 +462,7 @@
     if (v === 'plan') { S.wk = monday(S.today); S.mday = todayIso(); }
     showView(v);
   }
-  VIEWS.forEach((x) => { $('t-' + x).onclick = () => openTab(x); });
+  VIEWS.forEach((x) => { $('t-' + x).onclick = () => openTab(x); $('s-' + x).onclick = () => openTab(x); });
   const fromHash = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : 'today'; };
   addEventListener('hashchange', () => { if (fromHash() !== S.view) openTab(fromHash()); });
 
@@ -654,6 +655,7 @@
 
     $('apAccent').value = P.accent || tokenOr('accent', BLACK);
     seg('apGlass', effGlass());
+    seg('apNav', P.nav === 'sidebar' ? 'sidebar' : 'tabs');
     seg('apDens', P.density === 'compact' ? 'compact' : 'comfortable');
     const mode = P.bgMode || 'solid';
     seg('apBgMode', mode);
@@ -702,6 +704,7 @@
   $('apAccent').oninput = (e) => setP({ accent: e.target.value });
   $('apAccentReset').onclick = () => setP({ accent: undefined });
   $('apGlass').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) setP({ glass: b.dataset.v }); };
+  $('apNav').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) setP({ nav: b.dataset.v }); };
   $('apDens').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) setP({ density: b.dataset.v }); };
   $('apBgMode').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) setP({ bgMode: b.dataset.v }); };
   $('apSolidC').oninput = (e) => setP({ bgSolid: e.target.value });

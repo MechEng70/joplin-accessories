@@ -13,6 +13,12 @@
 <body>
 <div id="bgLayer" aria-hidden="true"><div class="bgimg"></div><div class="bgtint"></div></div>
 
+<nav class="side" id="side" aria-label="Views">
+  <button id="s-today" data-view="today" aria-selected="false">Today</button>
+  <button id="s-board" data-view="board" aria-selected="false">Board</button>
+  <button id="s-plan" data-view="plan" aria-selected="false">Plan</button>
+</nav>
+
 <header class="top">
   <div class="tbox">
     <div class="brand">
@@ -107,6 +113,8 @@
     <section class="apsec"><h3>Look</h3>
       <div class="aprow"><label for="apAccent">Accent color</label><input type="color" id="apAccent"><button class="chip" id="apAccentReset">Theme default</button></div>
       <div class="aprow"><span>Glass</span><span class="seg" id="apGlass"><button data-v="off">Off</button><button data-v="low">Low</button><button data-v="high">High</button></span></div>
+      <div class="aprow"><span>Navigation</span><span class="seg" id="apNav"><button data-v="tabs">Top tabs</button><button data-v="sidebar">Left sidebar</button></span></div>
+      <p class="sample">The sidebar only shows on screens wider than 1000px. Phones and narrow windows always use tabs.</p>
       <div class="aprow"><span>Density</span><span class="seg" id="apDens"><button data-v="comfortable">Comfortable</button><button data-v="compact">Compact</button></span></div>
     </section>
 
