@@ -231,3 +231,85 @@ test('text on a glass panel is checked against the panel over the page', () => {
 test('orbit ships and passes', () => {
   assert.ok(fs.existsSync(path.join(THEME_DIR, 'orbit.json')));
 });
+
+// ── Appearance ──────────────────────────────────────────────────────────────
+const readTheme = (n) => JSON.parse(fs.readFileSync(path.join(THEME_DIR, n + '.json'), 'utf8'));
+
+test('appearance: defaults change nothing', () => {
+  for (const n of ['brand-light', 'brand-dark', 'orbit']) {
+    const a = L.appearance(readTheme(n), {});
+    assert.deepEqual(a.vars, {});
+    assert.deepEqual(a.warnings, []);
+    assert.equal(a.layer.mode, 'solid');
+    assert.equal(a.layer.background, readTheme(n).tokens['bg-solid']);
+    assert.equal(a.layer.image, null);
+  }
+});
+
+test('appearance: a hard-to-read solid color switches page text and warns', () => {
+  const orbit = readTheme('orbit'); // light text
+  const a = L.appearance(orbit, { bgMode: 'solid', bgSolid: '#ffffff' });
+  assert.ok(a.vars['on-bg']);
+  assert.ok(L.contrast(a.vars['on-bg'], '#ffffff') >= 4.5);
+  assert.equal(a.warnings.length, 1);
+  const b = L.appearance(readTheme('brand-light'), { bgMode: 'solid', bgSolid: '#101010' });
+  assert.equal(b.vars['on-bg'], '#ffffff');
+});
+
+test('appearance: a readable color keeps the theme text', () => {
+  const a = L.appearance(readTheme('brand-light'), { bgSolid: '#fff7e0' });
+  assert.equal(a.vars['on-bg'], undefined);
+  assert.equal(a.layer.background, '#fff7e0');
+});
+
+test('appearance: whatever color is picked, page text ends up at AA (200 colors, all themes)', () => {
+  for (const n of ['brand-light', 'brand-dark', 'orbit']) {
+    const th = readTheme(n);
+    for (let i = 0; i < 200; i++) {
+      const hex = '#' + ((i * 2654435761) >>> 8 & 0xffffff).toString(16).padStart(6, '0');
+      const a = L.appearance(th, { bgMode: 'solid', bgSolid: hex });
+      const text = a.vars['on-bg'] || th.tokens.ink, mute = a.vars['on-bg-mute'] || th.tokens.mute;
+      assert.ok(L.contrast(text, hex) >= 4.5, `${n} ${hex} ink`);
+      assert.ok(L.contrast(mute, hex) >= 4.5, `${n} ${hex} mute`);
+    }
+  }
+});
+
+test('appearance: gradient is checked at both ends', () => {
+  const th = readTheme('brand-light'); // dark text
+  const a = L.appearance(th, { bgMode: 'gradient', bgGradA: '#ffffff', bgGradB: '#000000' });
+  assert.match(a.layer.background, /^linear-gradient\(180deg, #ffffff, #000000\)$/);
+  for (const end of ['#ffffff', '#000000']) assert.ok(L.contrast(a.vars['on-bg'], end) >= 4.5 || a.warnings.length);
+  const easy = L.appearance(th, { bgMode: 'gradient', bgGradA: '#ffffff', bgGradB: '#e0f0f0' });
+  assert.equal(easy.vars['on-bg'], undefined);
+});
+
+test('appearance: image uses tint (default 70) and blur; low tint warns; bad names ignored', () => {
+  const th = readTheme('orbit');
+  const name = 'bg-0123456789abcdef.jpg';
+  let a = L.appearance(th, { bgMode: 'image', bgImage: name });
+  assert.equal(a.layer.image, name);
+  assert.equal(a.layer.tint, 0.7);
+  assert.equal(a.layer.blur, false);
+  assert.deepEqual(a.warnings, []);
+  a = L.appearance(th, { bgMode: 'image', bgImage: name, tint: 10, blurImg: true });
+  assert.equal(a.layer.tint, 0.1);
+  assert.equal(a.layer.blur, true);
+  assert.equal(a.warnings.length, 1);
+  a = L.appearance(th, { bgMode: 'image', bgImage: '../etc/passwd' });
+  assert.equal(a.layer.image, null);
+  a = L.appearance(th, { bgMode: 'image', bgImage: name, tint: 500 });
+  assert.equal(a.layer.tint, 1);
+  a = L.appearance(th, { bgMode: 'image', bgImage: name, tint: 0 });
+  assert.equal(a.layer.tint, 0);
+});
+
+test('appearance: accent sets readable ink on it and warns when weak on the theme', () => {
+  const a = L.appearance(readTheme('brand-dark'), { accent: '#ffe066' });
+  assert.equal(a.vars.accent, '#ffe066');
+  assert.ok(L.contrast(a.vars['accent-ink'], '#ffe066') >= 4.5);
+  assert.deepEqual(a.warnings, []);
+  const weak = L.appearance(readTheme('brand-light'), { accent: '#ffe066' }); // pale on white
+  assert.equal(weak.warnings.length, 1);
+  assert.deepEqual(L.appearance(readTheme('brand-light'), { accent: 'red; x' }).vars, {});
+});

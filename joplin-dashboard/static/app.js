@@ -546,14 +546,12 @@
     $('zl').textContent = Math.round(z * 100) + '%';
     $('hidedone').setAttribute('aria-pressed', !!P.hide);
     window.Theme.use(P.th || '');
-    document.querySelectorAll('#theme button').forEach((b) => b.setAttribute('aria-pressed', (P.th || '') === b.dataset.th));
   }
   const setZ = (z) => { P.z = Math.min(1.3, Math.max(0.8, Math.round(z * 100) / 100)); saveP(); applyPrefs(); };
   $('zminus').onclick = () => setZ((P.z || 1) - 0.1);
   $('zplus').onclick = () => setZ((P.z || 1) + 0.1);
   $('zreset').onclick = () => setZ(1);
   $('hidedone').onclick = () => { P.hide = !P.hide; saveP(); applyPrefs(); render(); };
-  $('theme').onclick = (e) => { const b = e.target.closest('[data-th]'); if (b) { P.th = b.dataset.th; saveP(); applyPrefs(); } };
   $('gear').onclick = (e) => {
     e.stopPropagation();
     const s = $('set'), o = s.style.display !== 'block';
@@ -598,7 +596,7 @@
   $('nbedit').onclick = openNotebooks;
   $('nbcancel').onclick = closeNotebooks;
   $('nbsheet').addEventListener('click', (e) => { if (e.target === $('nbsheet')) closeNotebooks(); });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeBranding(); menu.style.display = 'none'; } });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeAppearance(); menu.style.display = 'none'; } });
 
   $('nbdone').onclick = async () => {
     if (!draft) return;
@@ -623,53 +621,147 @@
     load();
   };
 
-  // ── Branding sheet ─────────────────────────────────────────────────────────
-  function showBrandPreview() {
-    $('brPrev').hidden = !BR.logo;
-    if (BR.logo) $('brPrev').src = BR.logo;
-    $('brRemove').hidden = !BR.logo;
-  }
-  function openBranding() {
-    $('set').style.display = 'none';
-    $('gear').setAttribute('aria-expanded', 'false');
-    $('brTitle').value = BR.title === 'Joplin tasks' ? '' : BR.title;
-    $('brSub').value = BR.subtitle || '';
-    $('brmsg').textContent = canWrite() ? '' : 'Read-only: you can look, but changes will not save.';
-    $('brFile').value = '';
-    showBrandPreview();
-    $('brsheet').hidden = false;
-    $('brTitle').focus();
-  }
-  const closeBranding = () => { $('brsheet').hidden = true; };
-  async function brandCall(url, opts) {
+  // ── Appearance sheet ───────────────────────────────────────────────────────
+  // Theme, accent, glass, density and background are per device (localStorage) and apply at
+  // once. Images and custom themes live on the server. Branding is server-side, same everywhere.
+  const BLACK = '#000000'; // allow-color: a color input needs some hex value before a theme loads
+  const THEME_SWATCH = ['bg', 'card', 'accent', 'ink'];
+  const curTheme = () => window.Theme.current() || { tokens: {}, name: '' };
+  const tokenOr = (k, fb) => (curTheme().tokens[k] || fb);
+  let gallery = [];
+
+  async function apiJson(url, opts) {
     const r = await fetch(url, opts);
     let j = {};
     try { j = await r.json(); } catch (_) { /* no body */ }
     if (!r.ok) throw new Error(r.status === 403 ? 'Read-only: not saved' : (j.error || 'HTTP ' + r.status));
     return j;
   }
-  $('brEdit').onclick = openBranding;
-  $('brcancel').onclick = closeBranding;
-  $('brsheet').addEventListener('click', (e) => { if (e.target === $('brsheet')) closeBranding(); });
+  const seg = (id, val) => document.querySelectorAll(`#${id} button`).forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === val));
+  const effGlass = () => P.glass || (isPhone() ? 'off' : 'low');
+
+  function refreshAppearance() { window.Theme.refresh(); paintAppearance(); }
+
+  function paintAppearance() {
+    const th = window.Theme.list(), cur = P.th || '';
+    const auto = { id: '', name: 'Auto', sw: window.Theme.list().filter((t) => t.id === 'brand-light' || t.id === 'brand-dark') };
+    const card = (id, name, toks) => `<button class="thm" data-th="${esc(id)}" aria-pressed="${cur === id}"><span class="sw">${THEME_SWATCH.map((k) => `<i style="background:${esc(toks[k])}"></i>`).join('')}</span><b>${esc(name)}</b></button>`;
+    $('apThemes').innerHTML = (auto.sw.length === 2 ? card('', 'Auto', { bg: auto.sw[0].tokens.bg, card: auto.sw[1].tokens.bg, accent: auto.sw[0].tokens.accent, ink: auto.sw[1].tokens.ink }) : '') +
+      th.map((t) => card(t.id, t.name + (t.custom ? ' (custom)' : ''), t.tokens)).join('');
+    const warn = window.Theme.warnings().map((w) => `Skipped ${w.file}: ${w.problem}`).concat(window.Theme.appWarnings());
+    $('apWarn').textContent = warn.join(' ');
+    $('apWarn').innerHTML = warn.map((w) => `<div>${esc(w)}</div>`).join('');
+
+    $('apAccent').value = P.accent || tokenOr('accent', BLACK);
+    seg('apGlass', effGlass());
+    seg('apDens', P.density === 'compact' ? 'compact' : 'comfortable');
+    const mode = P.bgMode || 'solid';
+    seg('apBgMode', mode);
+    $('apSolid').hidden = mode !== 'solid';
+    $('apGrad').hidden = mode !== 'gradient';
+    $('apImg').hidden = mode !== 'image';
+    $('apSolidC').value = P.bgSolid || tokenOr('bg-solid', BLACK);
+    $('apGradA').value = P.bgGradA || tokenOr('bg-grad-a', BLACK);
+    $('apGradB').value = P.bgGradB || tokenOr('bg-grad-b', BLACK);
+    const tint = P.tint == null ? 70 : P.tint;
+    $('apTint').value = tint;
+    $('apTintV').textContent = tint + '%';
+    $('apBlur').setAttribute('aria-pressed', !!P.blurImg);
+    $('apGallery').innerHTML = gallery.map((g) => `<div class="g"><button data-img="${esc(g.name)}" aria-pressed="${P.bgImage === g.name}" aria-label="Use this image" style="background-image:url('${esc(g.url)}')"></button><button class="x" data-del="${esc(g.name)}" aria-label="Delete this image"><span>×</span></button></div>`).join('') || '<p class="sample">No images yet.</p>';
+  }
+
+  async function loadGallery() {
+    try { gallery = (await apiJson('/api/themes/backgrounds', { cache: 'no-store' })).backgrounds || []; } catch (_) { gallery = []; }
+    paintAppearance();
+  }
+
+  function showBrandPreview() {
+    $('brPrev').hidden = !BR.logo;
+    if (BR.logo) $('brPrev').src = BR.logo;
+    $('brRemove').hidden = !BR.logo;
+  }
+  function openAppearance() {
+    $('set').style.display = 'none';
+    $('gear').setAttribute('aria-expanded', 'false');
+    $('brTitle').value = BR.title === 'Joplin tasks' ? '' : BR.title;
+    $('brSub').value = BR.subtitle || '';
+    $('apmsg').textContent = canWrite() ? '' : 'Read-only: appearance works on this device, but branding and uploads will not save.';
+    $('brFile').value = '';
+    showBrandPreview();
+    paintAppearance();
+    $('apsheet').hidden = false;
+    $('apdone').focus();
+    loadGallery();
+  }
+  const closeAppearance = () => { $('apsheet').hidden = true; };
+  const setP = (patch) => { Object.assign(P, patch); Object.keys(patch).forEach((k) => { if (patch[k] === undefined) delete P[k]; }); saveP(); refreshAppearance(); };
+
+  $('apEdit').onclick = openAppearance;
+  $('apsheet').addEventListener('click', (e) => { if (e.target === $('apsheet')) closeAppearance(); });
+  $('apThemes').onclick = (e) => { const b = e.target.closest('[data-th]'); if (b) { P.th = b.dataset.th || undefined; if (!P.th) delete P.th; saveP(); window.Theme.use(P.th || ''); paintAppearance(); } };
+  $('apAccent').oninput = (e) => setP({ accent: e.target.value });
+  $('apAccentReset').onclick = () => setP({ accent: undefined });
+  $('apGlass').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) setP({ glass: b.dataset.v }); };
+  $('apDens').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) setP({ density: b.dataset.v }); };
+  $('apBgMode').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) setP({ bgMode: b.dataset.v }); };
+  $('apSolidC').oninput = (e) => setP({ bgSolid: e.target.value });
+  $('apSolidReset').onclick = () => setP({ bgSolid: undefined });
+  $('apGradA').oninput = (e) => setP({ bgGradA: e.target.value });
+  $('apGradB').oninput = (e) => setP({ bgGradB: e.target.value });
+  $('apGradReset').onclick = () => setP({ bgGradA: undefined, bgGradB: undefined });
+  $('apTint').oninput = (e) => setP({ tint: Number(e.target.value) });
+  $('apBlur').onclick = () => setP({ blurImg: !P.blurImg });
+  $('apFile').onchange = async () => {
+    const f = $('apFile').files[0];
+    if (!f) return;
+    $('apmsg').textContent = '';
+    if (f.size > 3 * 1024 * 1024) { $('apmsg').textContent = 'That image is over 3 MB. Pick a smaller one.'; $('apFile').value = ''; return; }
+    const fd = new FormData();
+    fd.append('file', f);
+    try {
+      const j = await apiJson('/api/themes/background', { method: 'POST', body: fd });
+      P.bgImage = j.name; P.bgMode = 'image'; saveP();
+      await loadGallery();
+      refreshAppearance();
+    } catch (e) { $('apmsg').textContent = 'Could not save the image. ' + e.message; }
+    $('apFile').value = '';
+  };
+  $('apGallery').onclick = async (e) => {
+    const pick = e.target.closest('[data-img]'), del = e.target.closest('[data-del]');
+    if (pick) return setP({ bgImage: pick.dataset.img, bgMode: 'image' });
+    if (del) {
+      try {
+        await apiJson('/api/themes/background/' + encodeURIComponent(del.dataset.del), { method: 'DELETE' });
+        if (P.bgImage === del.dataset.del) { delete P.bgImage; saveP(); }
+        await loadGallery();
+        refreshAppearance();
+      } catch (err) { $('apmsg').textContent = 'Could not delete. ' + err.message; }
+    }
+  };
+
   $('brFile').onchange = async () => {
     const f = $('brFile').files[0];
     if (!f) return;
     const fd = new FormData();
     fd.append('file', f);
-    try { applyBrand({ ...BR, ...(await brandCall('/api/branding/logo', { method: 'POST', body: fd })) }); $('brmsg').textContent = 'Logo saved.'; showBrandPreview(); }
-    catch (e) { $('brmsg').textContent = 'Could not save the logo. ' + e.message; }
+    try { applyBrand({ ...BR, ...(await apiJson('/api/branding/logo', { method: 'POST', body: fd })) }); $('apmsg').textContent = 'Logo saved.'; showBrandPreview(); }
+    catch (e) { $('apmsg').textContent = 'Could not save the logo. ' + e.message; }
     $('brFile').value = '';
   };
   $('brRemove').onclick = async () => {
-    try { applyBrand({ ...BR, ...(await brandCall('/api/branding/logo', { method: 'DELETE' })) }); $('brmsg').textContent = 'Logo removed.'; showBrandPreview(); }
-    catch (e) { $('brmsg').textContent = 'Could not remove the logo. ' + e.message; }
+    try { applyBrand({ ...BR, ...(await apiJson('/api/branding/logo', { method: 'DELETE' })) }); $('apmsg').textContent = 'Logo removed.'; showBrandPreview(); }
+    catch (e) { $('apmsg').textContent = 'Could not remove the logo. ' + e.message; }
   };
-  $('brdone').onclick = async () => {
-    try {
-      const j = await brandCall('/api/branding', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: $('brTitle').value, subtitle: $('brSub').value }) });
-      applyBrand({ ...BR, ...j });
-      closeBranding();
-    } catch (e) { $('brmsg').textContent = 'Could not save. ' + e.message; }
+  $('apdone').onclick = async () => {
+    const title = $('brTitle').value.trim(), sub = $('brSub').value.trim();
+    const changed = (title || 'Joplin tasks') !== BR.title || sub !== (BR.subtitle || '');
+    if (changed) {
+      try {
+        const j = await apiJson('/api/branding', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, subtitle: sub }) });
+        applyBrand({ ...BR, ...j });
+      } catch (e) { $('apmsg').textContent = 'Could not save branding. ' + e.message; return; }
+    }
+    closeAppearance();
   };
 
   // ── Swipe (phone) ──────────────────────────────────────────────────────────

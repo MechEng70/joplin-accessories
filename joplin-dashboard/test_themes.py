@@ -156,5 +156,89 @@ class GlassCssTests(unittest.TestCase):
         self.assertTrue((Path(__file__).parent / "static/fonts/Cormorant.LICENSE").exists())
 
 
+
+JPG = b"\xff\xd8\xff\xe0" + b"\0" * 20
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 20
+WEBP = b"RIFF\x10\0\0\0WEBPVP8 " + b"\0" * 8
+
+
+class BackgroundTests(unittest.TestCase):
+    def test_accepts_jpg_png_webp_and_names_by_hash(self):
+        for data, ext in ((JPG, "jpg"), (PNG, "png"), (WEBP, "webp")):
+            name, e = themes.background_name(data)
+            self.assertEqual(e, ext)
+            self.assertRegex(name, themes.BG_NAME_RE)
+        self.assertEqual(themes.background_name(JPG)[0], themes.background_name(JPG)[0])
+
+    def test_rejects_other_types_by_content(self):
+        for data in (b"GIF89a", b"<svg/>", b"MZ\x90\0", b"\x00\x00\x00\x18ftypheic", b"text"):
+            with self.assertRaises(themes.BackgroundError):
+                themes.background_name(data)
+
+    def test_size_limit_is_3mb(self):
+        themes.background_name(JPG + b"\0" * (themes.MAX_BG_BYTES - len(JPG)))
+        with self.assertRaises(themes.BackgroundError):
+            themes.background_name(JPG + b"\0" * themes.MAX_BG_BYTES)
+        with self.assertRaises(themes.BackgroundError):
+            themes.background_name(b"")
+
+
+class BackgroundApiTests(unittest.TestCase):
+    def setUp(self):
+        import io
+        from unittest import mock
+        import joplin_dashboard as jd
+        self.jd, self.io = jd, io
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for p in (mock.patch.object(jd, "THEMES_DIR", Path(self.tmp.name)),
+                  mock.patch.object(jd, "DASHBOARD_KEY", "")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.c = jd.app.test_client()
+
+    def up(self, data, name="x.jpg"):
+        return self.c.post("/api/themes/background", data={"file": (self.io.BytesIO(data), name)},
+                           content_type="multipart/form-data")
+
+    def test_upload_list_serve_delete(self):
+        r = self.up(JPG)
+        self.assertEqual(r.status_code, 200)
+        name = r.get_json()["name"]
+        self.assertEqual([b["name"] for b in self.c.get("/api/themes/backgrounds").get_json()["backgrounds"]], [name])
+        g = self.c.get(f"/api/themes/bg/{name}")
+        self.assertEqual((g.status_code, g.mimetype), (200, "image/jpeg"))
+        self.assertEqual(g.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(self.c.delete(f"/api/themes/background/{name}").status_code, 200)
+        self.assertEqual(self.c.get(f"/api/themes/bg/{name}").status_code, 404)
+
+    def test_bad_uploads(self):
+        self.assertEqual(self.up(b"GIF89a").status_code, 400)
+        self.assertEqual(self.up(JPG + b"\0" * themes.MAX_BG_BYTES).status_code, 413)
+        self.assertEqual(self.c.post("/api/themes/background").status_code, 400)
+        self.assertEqual(list(Path(self.tmp.name).iterdir()), [])
+
+    def test_declared_name_does_not_matter(self):
+        self.assertEqual(self.up(b"MZ\x90\0", "photo.jpg").status_code, 400)
+
+    def test_names_cannot_escape_the_folder(self):
+        (Path(self.tmp.name).parent / "secret.jpg").write_bytes(JPG)
+        for n in ("../secret.jpg", "..%2Fsecret.jpg", "bg-0000000000000000.jpg/../../x", "theme.json"):
+            self.assertEqual(self.c.get(f"/api/themes/bg/{n}").status_code, 404, n)
+            self.assertIn(self.c.delete(f"/api/themes/background/{n}").status_code, (404,), n)
+
+    def test_custom_theme_json_is_not_listed_as_background(self):
+        (Path(self.tmp.name) / "mine.json").write_text("{}")
+        self.assertEqual(self.c.get("/api/themes/backgrounds").get_json()["backgrounds"], [])
+
+    def test_writes_need_edit_access(self):
+        from unittest import mock
+        with mock.patch.object(self.jd, "DASHBOARD_KEY", "k"):
+            h = {"Origin": "http://localhost"}
+            self.assertEqual(self.c.post("/api/themes/background", headers=h).status_code, 403)
+            self.assertEqual(self.c.delete("/api/themes/background/bg-0000000000000000.jpg", headers=h).status_code, 403)
+            self.assertEqual(self.c.get("/api/themes/backgrounds").status_code, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

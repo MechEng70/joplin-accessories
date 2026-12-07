@@ -185,6 +185,55 @@
     return bad;
   }
 
+  // ── Appearance: a theme plus the per-device choices ───────────────────────
+  const isHex = (c) => typeof c === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c.trim());
+  const TEXT_CANDIDATES = ['#ffffff', '#0f2a43', '#000000'];
+
+  // Text color for the page itself (headings, hints and empty states sit on the
+  // page background, not on a card). Keeps the theme's ink when it reads on every
+  // given background; otherwise picks white, navy or black, whichever passes.
+  function textOnBackgrounds(tokens, colors) {
+    const ok = (c) => colors.every((bg) => (contrast(c, bg) || 0) >= AA);
+    if (ok(tokens.ink) && ok(tokens.mute)) return null;
+    return TEXT_CANDIDATES.find(ok) || TEXT_CANDIDATES[0];
+  }
+
+  // What to apply for a theme and the user's prefs. Pure.
+  // vars: CSS custom properties to set on :root. layer: how to paint the background.
+  function appearance(theme, p) {
+    const t = theme.tokens, vars = {}, warnings = [];
+    p = p || {};
+    if (isHex(p.accent)) {
+      const ink = readableText(p.accent, '#ffffff', '#0f2a43');
+      vars.accent = p.accent; vars['accent-ink'] = ink;
+      vars['header-active-bg'] = p.accent; vars['header-active-ink'] = ink;
+      const worst = Math.min(contrast(p.accent, t.bg) || 21, contrast(p.accent, t.card) || 21);
+      if (worst < AA) warnings.push(`This accent is hard to read as text on ${theme.name} (${worst.toFixed(1)}:1, 4.5:1 is the goal).`);
+    }
+    const mode = p.bgMode === 'gradient' || p.bgMode === 'image' ? p.bgMode : 'solid';
+    const layer = { mode, background: t['bg-solid'], image: null, tint: 0, blur: false };
+    let checked = [t['bg-solid']];
+    if (mode === 'solid') {
+      const c = isHex(p.bgSolid) ? p.bgSolid : t['bg-solid'];
+      layer.background = c; checked = [c];
+    } else if (mode === 'gradient') {
+      const a = isHex(p.bgGradA) ? p.bgGradA : t['bg-grad-a'], b = isHex(p.bgGradB) ? p.bgGradB : t['bg-grad-b'];
+      layer.background = `linear-gradient(180deg, ${a}, ${b})`; checked = [a, b];
+    } else {
+      layer.image = typeof p.bgImage === 'string' && /^bg-[0-9a-f]{16}\.(jpg|png|webp)$/.test(p.bgImage) ? p.bgImage : null;
+      const tint = p.tint == null ? 70 : Math.min(100, Math.max(0, Number(p.tint) || 0));
+      layer.tint = layer.image ? tint / 100 : 0;
+      layer.blur = !!p.blurImg;
+      if (layer.image && tint < 40) warnings.push('A low tint can make text hard to read on a busy photo.');
+    }
+    const onBg = textOnBackgrounds(t, checked.filter(isHex));
+    if (onBg) {
+      vars['on-bg'] = onBg; vars['on-bg-mute'] = onBg;
+      warnings.push(`That background is hard to read with ${theme.name} text, so text on the page switched to ${onBg === '#ffffff' ? 'light' : 'dark'}.`);
+    }
+    return { vars, layer, warnings };
+  }
+
   // Theme id for a stored preference: '' (auto) follows the OS, 'light'/'dark' are
   // the Brand themes, anything else is a theme id.
   function themeIdFor(pref, prefersDark) {
@@ -194,7 +243,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

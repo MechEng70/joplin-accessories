@@ -132,3 +132,39 @@ def load_themes(builtin_dir, custom_dir):
             out.append(theme)
             warns.extend({"file": f.name, "problem": n} for n in notes)
     return out, warns
+
+
+# ── Background images ─────────────────────────────────────────────────────────
+
+MAX_BG_BYTES = 3 * 1024 * 1024
+BG_TYPES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+BG_NAME_RE = re.compile(r"^bg-[0-9a-f]{16}\.(jpg|png|webp)$")
+
+
+class BackgroundError(ValueError):
+    """Upload is not acceptable. The message is safe to show the user."""
+
+
+def sniff_image(data):
+    """'jpg', 'png', 'webp' or None, from the bytes alone."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def background_name(data):
+    """(file name, ext) for acceptable image bytes. The name is a content hash,
+    so the same photo uploaded twice is one file and no name comes from the client."""
+    import hashlib
+    if not data:
+        raise BackgroundError("No file received")
+    if len(data) > MAX_BG_BYTES:
+        raise BackgroundError("Image is too large (max 3 MB)")
+    ext = sniff_image(data)
+    if ext is None:
+        raise BackgroundError("Use a JPG, PNG or WebP image (phone photos in HEIC are not supported)")
+    return f"bg-{hashlib.sha256(data).hexdigest()[:16]}.{ext}", ext

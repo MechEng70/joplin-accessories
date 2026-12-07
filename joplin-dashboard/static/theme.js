@@ -20,8 +20,44 @@
     el.dataset.scheme = theme.scheme;
     el.dataset.themeId = theme.id;
     current = theme;
+    applyAppearance();
     try { localStorage.setItem(CACHE, JSON.stringify(theme)); } catch (_) { /* private mode */ }
     document.dispatchEvent(new CustomEvent('themechange', { detail: theme }));
+  }
+
+  // Glass intensity: off | low | high. Unset means low on desktop, off on phones.
+  const phone = matchMedia('(max-width:700px)');
+  function setGlass(pref) {
+    el.dataset.glass = pref === 'off' || pref === 'low' || pref === 'high' ? pref : (phone.matches ? 'off' : 'low');
+  }
+  setGlass(prefs().glass);
+  phone.addEventListener('change', () => setGlass(prefs().glass));
+
+  // ── Appearance: accent, page text and background layer from the per-device prefs
+  let appKeys = [];
+  let appWarnings = [];
+  function paintLayer(layer) {
+    const box = document.getElementById('bgLayer');
+    if (!box) return;
+    box.style.background = layer.background;
+    box.classList.toggle('image', !!layer.image);
+    box.classList.toggle('blur', !!layer.blur);
+    box.querySelector('.bgimg').style.backgroundImage = layer.image ? `url("/api/themes/bg/${layer.image}")` : '';
+    box.querySelector('.bgtint').style.opacity = String(layer.tint);
+  }
+  function applyAppearance() {
+    if (!current) return [];
+    const p = prefs();
+    const a = root.Logic.appearance(current, p);
+    appKeys.forEach((k) => { if (!(k in a.vars)) el.style.removeProperty('--' + k); });
+    appKeys = Object.keys(a.vars);
+    appKeys.forEach((k) => el.style.setProperty('--' + k, a.vars[k]));
+    el.dataset.density = p.density === 'compact' ? 'compact' : 'comfortable';
+    setGlass(p.glass);
+    appWarnings = a.warnings;
+    const go = () => paintLayer(a.layer);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go, { once: true }); else go();
+    return a.warnings;
   }
 
   // First paint: reuse the cached theme if it is the one the prefs ask for.
@@ -48,15 +84,7 @@
     use(prefs().th || '');
   }
 
-  // Glass intensity: off | low | high. Unset means low on desktop, off on phones.
-  const phone = matchMedia('(max-width:700px)');
-  function setGlass(pref) {
-    el.dataset.glass = pref === 'off' || pref === 'low' || pref === 'high' ? pref : (phone.matches ? 'off' : 'low');
-  }
-  setGlass(prefs().glass);
-  phone.addEventListener('change', () => setGlass(prefs().glass));
-
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (!prefs().th) use(''); });
 
-  root.Theme = { load, use, apply, setGlass, list: () => list, warnings: () => warnings, current: () => current };
+  root.Theme = { load, use, apply, setGlass, refresh: applyAppearance, appWarnings: () => appWarnings, list: () => list, warnings: () => warnings, current: () => current };
 })(window);

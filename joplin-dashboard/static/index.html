@@ -11,6 +11,7 @@
 <script src="/static/theme.js"></script>
 </head>
 <body>
+<div id="bgLayer" aria-hidden="true"><div class="bgimg"></div><div class="bgtint"></div></div>
 
 <header class="top">
   <div class="tbox">
@@ -71,11 +72,10 @@
   <h2>Settings</h2>
   <div class="row"><span>Text size<small id="zl">100%</small></span><span class="grp"><button id="zminus" aria-label="Smaller text">A−</button><button id="zreset">Reset</button><button id="zplus" aria-label="Larger text">A+</button></span></div>
   <div class="row"><span>Hide completed tasks</span><button class="tg" id="hidedone" aria-pressed="false" aria-label="Hide completed tasks"></button></div>
-  <div class="row"><span>Theme</span><span class="grp" id="theme"><button data-th="">Auto</button><button data-th="light">Light</button><button data-th="dark">Dark</button><button data-th="orbit">Orbit</button></span></div>
+  <div class="row"><span>Appearance<small>Theme, background, branding</small></span><button class="chip" id="apEdit">Edit</button></div>
   <div class="row"><span>Joplin<small id="sJoplin"></small></span><span class="sample" id="sJoplinV"></span></div>
   <div class="row"><span>Edit access<small id="sAccess"></small></span><span class="sample" id="sAccessV"></span></div>
   <div class="row"><span>Calendar feed<small id="sCal"></small></span><span class="sample" id="sCalV"></span></div>
-  <div class="row"><span>Branding<small>Title, subtitle and logo</small></span><button class="chip" id="brEdit">Edit</button></div>
   <div class="row"><span>Notebook colors<small>Which notebooks show, and their colors</small></span><button class="chip" id="nbedit">Edit</button></div>
 </section>
 
@@ -90,19 +90,47 @@
   </section>
 </div>
 
-<div class="sheetwrap" id="brsheet" hidden>
-  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="brh">
+<div class="sheetwrap" id="apsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="aph">
     <header>
-      <h2 id="brh">Branding</h2>
-      <span class="sheetbtns"><button class="chip" id="brcancel">Cancel</button><button class="chip primary" id="brdone">Done</button></span>
+      <h2 id="aph">Appearance</h2>
+      <span class="sheetbtns"><button class="chip primary" id="apdone">Done</button></span>
     </header>
-    <p class="sample" id="brmsg"></p>
-    <label class="fld">Dashboard title<input type="text" id="brTitle" maxlength="40" autocomplete="off" placeholder="Joplin tasks"></label>
-    <label class="fld">Subtitle (optional)<input type="text" id="brSub" maxlength="60" autocomplete="off"></label>
-    <div class="fld">Logo
-      <div class="logorow"><img id="brPrev" alt="" hidden><input type="file" id="brFile" accept="image/svg+xml,image/png,image/webp" aria-label="Choose logo file"><button class="chip" id="brRemove" hidden>Remove logo</button></div>
-      <small class="sample">SVG, PNG or WebP, up to 200 KB. A chosen logo is saved at once. Title and subtitle save on Done.</small>
-    </div>
+    <p class="sample" id="apmsg"></p>
+    <div class="apwarn" id="apWarn" role="status"></div>
+
+    <section class="apsec"><h3>Theme</h3>
+      <div class="themes" id="apThemes"></div>
+      <p class="sample">Custom themes: put a theme .json file in the themes folder on the server.</p>
+    </section>
+
+    <section class="apsec"><h3>Look</h3>
+      <div class="aprow"><label for="apAccent">Accent color</label><input type="color" id="apAccent"><button class="chip" id="apAccentReset">Theme default</button></div>
+      <div class="aprow"><span>Glass</span><span class="seg" id="apGlass"><button data-v="off">Off</button><button data-v="low">Low</button><button data-v="high">High</button></span></div>
+      <div class="aprow"><span>Density</span><span class="seg" id="apDens"><button data-v="comfortable">Comfortable</button><button data-v="compact">Compact</button></span></div>
+    </section>
+
+    <section class="apsec"><h3>Background</h3>
+      <div class="aprow"><span class="seg" id="apBgMode"><button data-v="solid">Solid</button><button data-v="gradient">Gradient</button><button data-v="image">Image</button></span></div>
+      <div id="apSolid" class="aprow"><label for="apSolidC">Color</label><input type="color" id="apSolidC"><button class="chip" id="apSolidReset">Theme default</button></div>
+      <div id="apGrad" class="aprow"><label for="apGradA">Top</label><input type="color" id="apGradA"><label for="apGradB">Bottom</label><input type="color" id="apGradB"><button class="chip" id="apGradReset">Theme default</button></div>
+      <div id="apImg">
+        <div class="aprow"><input type="file" id="apFile" accept="image/*" aria-label="Choose a background image"></div>
+        <p class="sample">JPG, PNG or WebP, up to 3 MB. Saved on the server, so it is available on every device.</p>
+        <div class="gallery" id="apGallery"></div>
+        <div class="aprow"><label for="apTint">Tint <b id="apTintV" class="num"></b></label><input type="range" id="apTint" min="0" max="100" step="5"></div>
+        <div class="aprow"><span>Blur image</span><button class="tg" id="apBlur" aria-pressed="false" aria-label="Blur image"></button></div>
+      </div>
+    </section>
+
+    <section class="apsec"><h3>Branding</h3>
+      <label class="fld">Dashboard title<input type="text" id="brTitle" maxlength="40" autocomplete="off" placeholder="Joplin tasks"></label>
+      <label class="fld">Subtitle (optional)<input type="text" id="brSub" maxlength="60" autocomplete="off"></label>
+      <div class="fld">Logo
+        <div class="logorow"><img id="brPrev" alt="" hidden><input type="file" id="brFile" accept="image/svg+xml,image/png,image/webp" aria-label="Choose logo file"><button class="chip" id="brRemove" hidden>Remove logo</button></div>
+        <small class="sample">SVG, PNG or WebP, up to 200 KB. A chosen logo is saved at once. Title and subtitle save on Done.</small>
+      </div>
+    </section>
   </section>
 </div>
 

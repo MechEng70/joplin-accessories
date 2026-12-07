@@ -769,6 +769,55 @@ def api_themes():
     return _no_cache(jsonify({"themes": found, "warnings": warns}))
 
 
+@app.route("/api/themes/backgrounds")
+def api_backgrounds():
+    files = []
+    if THEMES_DIR.is_dir():
+        files = [f for f in THEMES_DIR.iterdir() if themes.BG_NAME_RE.match(f.name) and f.is_file()]
+    files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    return _no_cache(jsonify({"backgrounds": [{"name": f.name, "url": f"/api/themes/bg/{f.name}"} for f in files]}))
+
+
+@app.route("/api/themes/bg/<name>")
+def api_background_file(name):
+    path = THEMES_DIR / name
+    if not themes.BG_NAME_RE.match(name) or not path.is_file():
+        return jsonify({"ok": False, "error": "No such image"}), 404
+    resp = Response(path.read_bytes(), mimetype=themes.BG_TYPES[name.rsplit(".", 1)[1]])
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
+
+
+@app.route("/api/themes/background", methods=["POST"])
+@require_write_auth
+def api_background_upload():
+    if (request.content_length or 0) > themes.MAX_BG_BYTES + 8192:
+        return jsonify({"ok": False, "error": "Image is too large (max 3 MB)"}), 413
+    f = request.files.get("file")
+    data = f.read(themes.MAX_BG_BYTES + 1) if f else b""
+    if len(data) > themes.MAX_BG_BYTES:
+        return jsonify({"ok": False, "error": "Image is too large (max 3 MB)"}), 413
+    try:
+        name, _ = themes.background_name(data)
+    except themes.BackgroundError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    THEMES_DIR.mkdir(parents=True, exist_ok=True)
+    (THEMES_DIR / name).write_bytes(data)
+    return jsonify({"ok": True, "name": name, "url": f"/api/themes/bg/{name}"})
+
+
+@app.route("/api/themes/background/<name>", methods=["DELETE"])
+@require_write_auth
+def api_background_delete(name):
+    path = THEMES_DIR / name
+    if not themes.BG_NAME_RE.match(name) or not path.is_file():
+        return jsonify({"ok": False, "error": "No such image"}), 404
+    path.unlink()
+    return jsonify({"ok": True})
+
+
 @app.route("/login")
 def login():
     if not DASHBOARD_KEY:
