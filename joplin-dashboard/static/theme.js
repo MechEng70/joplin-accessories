@@ -48,7 +48,15 @@
     use(prefs().th || '');
   }
 
+  // Glass intensity: off | low | high. Unset means low on desktop, off on phones.
+  const phone = matchMedia('(max-width:700px)');
+  function setGlass(pref) {
+    el.dataset.glass = pref === 'off' || pref === 'low' || pref === 'high' ? pref : (phone.matches ? 'off' : 'low');
+  }
+  setGlass(prefs().glass);
+  phone.addEventListener('change', () => setGlass(prefs().glass));
+
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (!prefs().th) use(''); });
 
-  root.Theme = { load, use, apply, list: () => list, warnings: () => warnings, current: () => current };
+  root.Theme = { load, use, apply, setGlass, list: () => list, warnings: () => warnings, current: () => current };
 })(window);

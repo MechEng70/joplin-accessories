@@ -216,3 +216,18 @@ test('undo icon needs 3:1 and read-only tag text 4.5:1, in every theme', () => {
   assert.equal(L.contrast('#0f2a43', '#d9822b') >= 4.5, true);
   assert.deepEqual(L.failingPairs({ 'undo-ink': '#ffffff', 'undo-bg': '#d9822b', 'tag-ink': '#ffffff', 'tag-bg': '#d9822b' }).map((x) => x.fg), ['tag-ink', 'undo-ink']);
 });
+
+test('flatten lays rgba over a hex color', () => {
+  assert.equal(L.flatten('rgba(0,0,0,0.5)', '#ffffff'), '#808080');
+  assert.equal(L.flatten('#112233', '#ffffff'), '#112233');
+  assert.equal(L.flatten('nope', '#fff'), null);
+});
+
+test('text on a glass panel is checked against the panel over the page', () => {
+  const t = { ink: '#ffffff', body: '#ffffff', mute: '#ffffff', bg: '#ffffff', 'glass-bg': 'rgba(255,255,255,0.5)' };
+  assert.ok(L.failingPairs(t).some((x) => x.bg === 'glass-bg'));
+});
+
+test('orbit ships and passes', () => {
+  assert.ok(fs.existsSync(path.join(THEME_DIR, 'orbit.json')));
+});

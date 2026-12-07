@@ -148,6 +148,16 @@
     const l = light || '#ffffff', d = dark || '#0f2a43';
     return (contrast(l, bg) || 0) >= (contrast(d, bg) || 0) ? l : d;
   }
+  // rgba()/hex color laid over a hex background, as hex. Null if either cannot be read.
+  function flatten(color, over) {
+    const base = rgbOf(over);
+    const m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(String(color).trim());
+    let rgb, a = 1;
+    if (m) { rgb = [m[1], m[2], m[3]].map(Number); a = m[4] == null ? 1 : Number(m[4]); } else { rgb = rgbOf(color); }
+    if (!rgb || !base) return null;
+    return '#' + rgb.map((c, i) => Math.round(c * a + base[i] * (1 - a)).toString(16).padStart(2, '0')).join('');
+  }
+
   // Token pairs every theme must keep at AA: [foreground, background].
   const THEME_PAIRS = [
     ['ink', 'bg'], ['body', 'bg'], ['mute', 'bg'], ['ink', 'panel'], ['body', 'panel'], ['mute', 'panel'],
@@ -164,6 +174,14 @@
       const r = contrast(tokens[fg], tokens[bg]);
       if (r != null && r < (min || AA)) bad.push({ fg, bg, ratio: Math.round(r * 100) / 100 });
     }
+    // Text on a glass panel is read against the panel fill laid over the page background.
+    const glass = flatten(tokens['glass-bg'], tokens.bg);
+    if (glass) {
+      for (const fg of ['ink', 'body', 'mute']) {
+        const r = contrast(tokens[fg], glass);
+        if (r != null && r < AA) bad.push({ fg, bg: 'glass-bg', ratio: Math.round(r * 100) / 100 });
+      }
+    }
     return bad;
   }
 
@@ -176,7 +194,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

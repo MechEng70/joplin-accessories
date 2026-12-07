@@ -3,6 +3,7 @@
    on :root. The block below is only the first-paint fallback (Brand look), so the page
    is usable before the theme loads. Components use var(--token) only. */
 @font-face{font-family:Inter;src:url(/static/fonts/inter-latin-wght-normal.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Cormorant Garamond";src:url(/static/fonts/cormorant-garamond-latin-wght-normal.woff2) format("woff2");font-weight:300 700;font-display:swap}
 @font-face{font-family:"JetBrains Mono";src:url(/static/fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2");font-weight:100 800;font-display:swap}
 
 /* tokens:fallback */
@@ -142,7 +143,7 @@ main{zoom:var(--z,1);padding-bottom:96px}
 
 /* Board, columns and cards */
 .board{display:grid;grid-template-columns:repeat(6,minmax(200px,1fr));gap:14px;padding:16px max(4vw,16px) 40px;overflow-x:auto;scroll-snap-type:x mandatory}
-.col{background:var(--panel);border-radius:var(--radius-panel);padding:12px;scroll-snap-align:start;display:flex;flex-direction:column;min-height:60vh}
+.col{box-shadow:var(--glow);background:var(--panel);border-radius:var(--radius-panel);padding:12px;scroll-snap-align:start;display:flex;flex-direction:column;min-height:60vh}
 .col header{display:flex;justify-content:space-between;align-items:baseline;padding:2px 4px 10px;border-bottom:calc(var(--border-w) * 2) solid var(--rule);margin-bottom:10px}
 .col h2{font-size:18px}
 .col h2 small{display:block;font-size:13px;font-weight:500;color:var(--mute);letter-spacing:0;margin-top:2px}
@@ -154,8 +155,9 @@ main{zoom:var(--z,1);padding-bottom:96px}
 .col .hint{font-size:13px;color:var(--mute);padding:0 4px 8px}
 .list{display:flex;flex-direction:column;gap:8px;flex:1;min-height:80px;border-radius:var(--radius-card)}
 .list:has(.dragging){outline:2px dashed var(--accent);outline-offset:2px}
-.card{background:var(--card);border:var(--border-w) solid var(--rule);border-radius:var(--radius-card);padding:10px 10px 8px 12px;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;cursor:grab;touch-action:manipulation;transition:opacity .2s,transform .15s}
+.card{box-shadow:var(--shadow-card);background:var(--card);border:var(--border-w) solid var(--rule);border-radius:var(--radius-card);padding:10px 10px 8px 12px;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;cursor:grab;touch-action:manipulation;transition:opacity .2s,transform .15s}
 .card:active{cursor:grabbing}
+.card:hover{box-shadow:var(--shadow-card),var(--glow)}
 .card.dragging{opacity:.4}
 .card .ck{width:24px;height:24px;border:calc(var(--border-w) * 2) solid var(--rule);border-radius:50%;background:none;padding:0;margin-top:2px}
 .card .ck:hover:not(:disabled){border-color:var(--accent)}
@@ -294,3 +296,20 @@ h3.sub small{font-weight:500}
 .logorow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px}
 .logorow img{height:40px;max-width:160px;object-fit:contain;background:var(--header-bg);padding:6px;border-radius:var(--radius-ctl)}
 .logorow img[hidden],.logorow button[hidden]{display:none}
+
+/* Glass: frosted fill and blur on the major floating panels only (filter bar, settings,
+   sheets, menus), never on cards or columns. --blur is the effective radius:
+   off = none, low = half the theme's glass-blur, high = all of it. Off, and
+   prefers-reduced-motion, fall back to the opaque panel color, so text contrast
+   never depends on what is behind the panel. */
+:root{--blur:0px}
+:root[data-glass=low]{--blur:calc(var(--glass-blur) * .5)}
+:root[data-glass=high]{--blur:var(--glass-blur)}
+.bar,.set,.sheet,.menu{background:var(--glass-bg);border-color:var(--glass-border);-webkit-backdrop-filter:blur(var(--blur)) saturate(1.3);backdrop-filter:blur(var(--blur)) saturate(1.3)}
+.bar{border-bottom:var(--border-w) solid var(--glass-border)}
+:root[data-glass=off] :is(.set,.sheet,.menu){background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
+:root[data-glass=off] .bar{background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none}
+@media (prefers-reduced-motion:reduce){
+  :is(.set,.sheet,.menu){background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
+  .bar{background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none}
+}

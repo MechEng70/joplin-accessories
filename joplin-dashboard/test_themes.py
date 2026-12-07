@@ -130,5 +130,31 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual([w["file"] for w in j["warnings"]], ["bad.json"])
 
 
+
+class GlassCssTests(unittest.TestCase):
+    """Glass is limited to major panels, and off / reduced motion remove the blur."""
+    css = (Path(__file__).parent / "static" / "app.css").read_text()
+
+    def test_backdrop_filter_only_on_major_panels(self):
+        import re
+        for sel, body in re.findall(r"([^{}]+)\{([^{}]*backdrop-filter:[^{}]*)\}", self.css):
+            if "none" in body:
+                continue
+            for name in ("card", "col", "tx", "list", "pick", "chip"):
+                self.assertNotRegex(sel, rf"\.{name}\b", sel)
+
+    def test_off_and_reduced_motion_disable_blur(self):
+        self.assertIn(":root[data-glass=off]", self.css)
+        reduced = self.css.split("prefers-reduced-motion:reduce){", 2)[-1]
+        self.assertIn("backdrop-filter:none", reduced)
+
+    def test_orbit_is_dark_with_serif_display_font(self):
+        t = json.loads((BUILTIN / "orbit.json").read_text())
+        self.assertEqual(t["scheme"], "dark")
+        self.assertIn("Cormorant Garamond", t["tokens"]["font-display"])
+        self.assertTrue((Path(__file__).parent / "static/fonts/cormorant-garamond-latin-wght-normal.woff2").exists())
+        self.assertTrue((Path(__file__).parent / "static/fonts/Cormorant.LICENSE").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
