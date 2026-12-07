@@ -8,7 +8,7 @@
   // Branding (server-side, same on every device). Always set as text, never as HTML.
   let BR = { title: 'Joplin tasks', subtitle: '', logo: null };
   try { BR = JSON.parse($('brand').textContent); } catch (_) { /* use the defaults */ }
-  const VIEW_NAME = { today: 'Today', board: 'Board', plan: 'Plan' };
+  const VIEW_NAME = { today: 'Today', board: 'Board', plan: 'Plan', people: 'People' };
   function applyBrand(b) {
     BR = b;
     $('ttl').textContent = b.title;
@@ -21,7 +21,7 @@
   }
 
   const ME = 'Jason';
-  const VIEWS = ['today', 'board', 'plan'];
+  const VIEWS = ['today', 'board', 'plan', 'people'];
   const UNDO_MS = 4000;
   const STALE_MS = 5 * 60 * 1000;
   const NB_DEFAULT_COLOR = '#888780'; // allow-color: default for a notebook with no color set (user data)
@@ -34,7 +34,7 @@
     owner: ME, nb: null,
     view: 'today', mbucket: 'today', mday: null, wk: null,
     dragging: false, dirty: false,
-    selecting: false, sel: new Set(),
+    selecting: false, sel: new Set(), openPeople: new Set(),
   };
   S.wk = monday(S.today);
   const canWrite = () => !!(S.data && S.data.can_write);
@@ -61,6 +61,8 @@
   function filtered(ignoreOwner) {
     return L.filterTasks(S.tasks, { owner: ignoreOwner ? null : S.owner, nb: S.nb, hideDone: P.hide });
   }
+  // People ignores the owner chip: it lists everyone.
+  const visible = () => (S.view === 'people' ? filtered(true) : filtered());
   const open = (list) => list.filter((t) => !t.done);
   const bucketOf = (t) => L.bucket(t.due, S.today);
 
@@ -213,8 +215,8 @@
     return `<span class="mi">${fmt(parse(t.due), n <= 6 ? { weekday: 'short' } : SHORT_DATE)}</span>`;
   }
 
-  function cardHTML(t, hideDue) {
-    const others = t.owners.includes(ME) ? '' : `<span class="mi">${esc(t.owners.join(', '))}</span>`;
+  function cardHTML(t, hideDue, allOwners) {
+    const others = t.owners.includes(ME) && !allOwners ? '' : `<span class="mi">${esc(t.owners.join(', '))}</span>`;
     const picked = S.selecting && S.sel.has(t.id);
     const oa = L.ownerAction(t);
     const ck = S.selecting
@@ -363,6 +365,21 @@
     else if (cal.error) msg = cal.error;
     else if (!evs.length) msg = 'No meetings today.';
     $('agendaNote').textContent = msg;
+  }
+
+  // ── People ─────────────────────────────────────────────────────────────────
+  function renderPeople() {
+    const groups = L.peopleGroups(filtered(true), S.today, { me: ME, hidden: hiddenOwners() });
+    $('pplList').innerHTML = groups.map((g) => {
+      const open = S.openPeople.has(g.name);
+      const od = g.overdue ? ` <span class="od">(${g.overdue} overdue)</span>` : '';
+      return `<section class="pg${open ? ' open' : ''}${g.name === 'Unassigned' ? ' un' : ''}">
+        <button class="pgh" data-pg="${esc(g.name)}" aria-expanded="${open}"><span class="pgn">${esc(g.name)}</span><span class="pgc num">${g.open} open${od}</span></button>
+        <div class="pgb">${g.notebooks.map((nb) => `<div class="pgnb">
+          <h3 class="sub"><span class="dot" style="background:${esc(nb.color || NB_DEFAULT_COLOR)}"></span>${esc(g.name)} · ${esc(nb.name)} · <span class="num">${nb.open} open${nb.overdue ? ` (${nb.overdue} overdue)` : ''}</span></h3>
+          <div class="list">${nb.tasks.map((t) => cardHTML(t, false, true)).join('')}</div></div>`).join('')}</div>
+      </section>`;
+    }).join('') || '<div class="empty">No one else has open tasks.</div>';
   }
 
   function planDays() { return [...Array(7)].map((_, i) => add(S.wk, i)); }
@@ -610,6 +627,7 @@
     renderSelect();
     if (S.view === 'today') renderToday();
     else if (S.view === 'board') renderBoard();
+    else if (S.view === 'people') renderPeople();
     else renderPlan();
     if (window.scrollY !== y) window.scrollTo(0, y);
   }
@@ -617,6 +635,7 @@
   // ── Tabs ───────────────────────────────────────────────────────────────────
   function showView(v) {
     S.view = v;
+    document.body.dataset.view = v;
     document.title = `${BR.title} · ${VIEW_NAME[v]}`;
     VIEWS.forEach((x) => {
       $('v-' + x).style.display = x === v ? 'block' : 'none';
@@ -641,7 +660,7 @@
   function toggleSelect() { if (S.selecting) exitSelect(); else if (canWrite()) { S.selecting = true; S.sel = new Set(); hideMenu(); render(); } }
   function renderSelect() {
     const on = S.selecting;
-    if (on) S.sel = new Set(L.pruneSelection(S.sel, filtered()));
+    if (on) S.sel = new Set(L.pruneSelection(S.sel, visible()));
     document.body.classList.toggle('selecting', on);
     $('selBtn').hidden = !canWrite();
     $('selBtn').setAttribute('aria-pressed', on);
@@ -779,6 +798,8 @@
       }
     }
     if (!e.target.closest('#set,#gear')) { $('set').style.display = 'none'; $('gear').setAttribute('aria-expanded', 'false'); }
+    const pg = e.target.closest('[data-pg]');
+    if (pg) { const n = pg.dataset.pg; if (S.openPeople.has(n)) S.openPeople.delete(n); else S.openPeople.add(n); return render(); }
     const bk = e.target.closest('[data-bk]');
     if (bk) { S.mbucket = bk.dataset.bk; return render(); }
     const gt = e.target.closest('[data-goto]');
@@ -1060,6 +1081,7 @@
 
   // ── Swipe (phone) ──────────────────────────────────────────────────────────
   function swipe(dir) { // dir > 0: finger moved left, go forward
+    if (S.view === 'people') { if (dir < 0) openTab('plan'); return; }
     if (S.view === 'today') { if (dir > 0) openTab('board'); return; }
     if (S.view === 'board') {
       const order = boardCols().map((c) => c.key);

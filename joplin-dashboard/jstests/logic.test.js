@@ -620,3 +620,27 @@ test('Assign all shown button is live with unassigned tasks and disabled without
     assert.equal(b.label, 'Nothing to assign');
   }
 });
+
+test('peopleGroups: person > notebook, Unassigned first, shared under each person, Jason excluded', () => {
+  const mk = (id, owners, due, nb, extra) => ({ id, owners, due, notebook_id: nb, notebook_name: 'NB ' + nb, done: false, title: id, ...extra });
+  const tasks = [
+    mk('a', ['Jason'], '2026-12-01', 'x'),
+    mk('b', ['Jason', 'Katie'], '2026-12-09', 'x'),
+    mk('c', ['Katie'], null, 'x'),
+    mk('d', ['Katie'], '2026-12-05', 'y'),
+    mk('e', ['Katie'], '2026-12-03', 'y'),
+    mk('f', ['Unassigned'], '2026-12-20', 'x'),
+    mk('g', ['Mary'], '2026-12-01', 'x', { done: true }),
+    mk('h', ['Claude'], '2026-12-01', 'x'),
+    mk('i', ['Katie', 'Mary'], '2026-12-02', 'x'),
+  ];
+  const g = L.peopleGroups(tasks, TODAY, { me: 'Jason', hidden: ['claude'] });
+  assert.deepEqual(g.map((x) => x.name), ['Unassigned', 'Katie', 'Mary']);
+  const katie = g[1];
+  assert.deepEqual([katie.open, katie.overdue], [5, 3]);
+  assert.deepEqual(katie.notebooks.map((n) => [n.id, n.open, n.overdue]), [['x', 3, 1], ['y', 2, 2]]);
+  assert.deepEqual(katie.notebooks[0].tasks.map((t) => t.id), ['i', 'b', 'c']); // oldest due first, no date last
+  assert.deepEqual(katie.notebooks[1].tasks.map((t) => t.id), ['e', 'd']);
+  assert.equal(g[2].open, 1); // Mary: done task not counted, shared task is
+  assert.ok(!g.some((x) => x.name === 'Jason'));
+});

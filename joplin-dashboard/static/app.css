@@ -426,3 +426,24 @@ h3.sub small{font-weight:500}
 .nl.hl{background:var(--accent);color:var(--accent-ink);font-weight:600}
 @media(max-width:700px){.card .opn{opacity:1;padding:12px 14px;margin:-12px -6px -12px 0}.nbody{max-height:none;flex:1}}
 .nsheet{display:flex;flex-direction:column}
+
+/* People */
+#v-people{display:none;padding:12px max(4vw,16px) 40px}
+body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=people] #ohdr{display:none!important}
+.pg{margin-bottom:18px}
+.pgh{display:flex;justify-content:space-between;align-items:baseline;gap:12px;width:100%;border:0;border-bottom:calc(var(--border-w) * 2) solid var(--rule);background:none;padding:8px 2px;min-height:44px;text-align:left;font-size:18px;font-weight:700;color:var(--ink);cursor:default}
+.pg.un .pgh{border-color:var(--accent)}
+.pgc{font-size:14px;font-weight:500;color:var(--mute)}
+.pgc .od{color:var(--red)}
+.pgnb{margin-top:10px}
+.pgnb .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}
+.pgnb .card .acts{display:none}
+.pgnb .card:hover .acts,.pgnb .card:focus-within .acts{display:flex}
+@media(max-width:700px){
+  .pgh{cursor:pointer}
+  .pgh::after{content:"▸";margin-left:8px;color:var(--mute)}
+  .pg.open .pgh::after{content:"▾"}
+  .pg:not(.open) .pgb{display:none}
+  .pgnb .list{display:flex;flex-direction:column}
+  .pgnb .card .acts{display:flex}
+}

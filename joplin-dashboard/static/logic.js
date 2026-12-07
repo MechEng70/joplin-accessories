@@ -177,6 +177,34 @@
 
   // New owner list for a task after a change, shown at once while the write is held for undo.
   // Mirrors the server: 'set' replaces all, 'replace' swaps one name, 'add' appends one.
+  // People tab: open tasks not owned by `me` alone, grouped person > notebook. A shared owner
+  // ("Jason & Katie") is under each named person except `me`. Unassigned first, then the most
+  // open tasks. Inside a notebook: oldest due first (so overdue first), no date last.
+  function peopleGroups(tasks, today, o) {
+    o = o || {};
+    const me = String(o.me || 'Jason').toLowerCase();
+    const hidden = new Set((o.hidden || []).map((n) => String(n).toLowerCase()));
+    const iso0 = iso(today);
+    const people = new Map();
+    for (const t of tasks) {
+      if (t.done) continue;
+      for (const name of t.owners || ['Unassigned']) {
+        if (name.toLowerCase() === me || hidden.has(name.toLowerCase())) continue;
+        if (!people.has(name)) people.set(name, new Map());
+        const nbs = people.get(name), id = t.notebook_id || '';
+        if (!nbs.has(id)) nbs.set(id, { id, name: t.notebook_name || '', path: t.notebook_path || '', color: t.notebook_color, tasks: [] });
+        nbs.get(id).tasks.push(t);
+      }
+    }
+    const tally = (list) => ({ open: list.length, overdue: list.filter((t) => t.due && t.due < iso0).length });
+    const groups = [...people].map(([name, nbs]) => {
+      const notebooks = [...nbs.values()].map((nb) => ({ ...nb, tasks: nb.tasks.slice().sort(byDue), ...tally(nb.tasks) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      return { name, notebooks, ...tally(notebooks.flatMap((n) => n.tasks)) };
+    });
+    return groups.sort((a, b) => (b.name === 'Unassigned') - (a.name === 'Unassigned') || b.open - a.open || a.name.localeCompare(b.name));
+  }
+
   // "Assign all shown to…" in the Unassigned view: live when something can be assigned, else disabled.
   function bulkButton(tasks) {
     const n = bulkTargets(tasks).tasks.length;
@@ -406,7 +434,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, knownPeople, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, knownPeople, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
