@@ -19,6 +19,8 @@ import requests
 from dotenv import load_dotenv
 from flask import Flask, jsonify, redirect, request, send_from_directory
 
+import done_snapshot
+import task_edit as te
 import task_parser as tp
 
 try:
@@ -156,8 +158,7 @@ def clean_task_text(text):
 
 def due_from_text(text):
     """Due date (a calendar date, no time) from task text, or None."""
-    iso = tp._normalize_date(tp.extract_due(text))
-    return date.fromisoformat(iso) if iso else None
+    return te.parse_due(text)[0]
 
 
 def local_today(now=None):
@@ -280,6 +281,9 @@ def extract_tasks(notes, folders):
                 "text":    note.get("title", ""),
                 "checked": bool(note.get("todo_completed")),
                 "due":     ms_to_local_date(note["todo_due"]) if note.get("todo_due") else None,
+                "due_text": None,
+                "native":  True,
+                "completed_on": ms_to_local_date(note["todo_completed"]) if note.get("todo_completed") else None,
             })
         for t in tp.parse_tasks(note.get("body") or ""):
             tid = t["tid"]
@@ -289,12 +293,16 @@ def extract_tasks(notes, folders):
                 seen_tids.add(tid)
             else:  # not yet tagged by joplin_task_sync.py
                 tid = f"line-{note['id']}-{t['line_index']}"
+            due, due_text = te.parse_due(t["text"])
             tasks.append({**base,
                 "tid":        tid,
                 "text":       t["text"],
                 "checked":    t["checked"],
                 "line_index": t["line_index"],
-                "due":        due_from_text(t["text"]),
+                "due":        due,
+                "due_text":   due_text,
+                "native":     False,
+                "completed_on": None,
             })
     return tasks
 
@@ -483,6 +491,43 @@ def build_chart(today_list, overdue_list, week_map, completed_by_nb=None, notebo
     }
 
 
+# ── Flat task list for the dashboard views ───────────────────────────────────
+
+def done_snapshot_path():
+    return SETTINGS_FILE.parent / "done_snapshot.json"
+
+
+def build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked):
+    """Every open task, plus tasks finished today, as plain dicts for the UI.
+    Due dates are ISO strings; free-text dues are no date with due_text kept."""
+    out = []
+    for task in tasks:
+        if task["root_id"] not in enabled_nb_ids:
+            continue
+        if task["native"]:
+            done = task["checked"] and task["completed_on"] == today
+        else:
+            done = task["checked"] and task["tid"] not in snapshot_checked
+        if task["checked"] and not done:
+            continue
+        nb = notebooks.get(task["root_id"], {"name": "Other", "color": "#888780"})
+        out.append({
+            "id":             task["tid"],
+            "note_id":        task["note_id"],
+            "text":           task["text"],
+            "title":          clean_task_text(task["text"]),
+            "due":            task["due"].isoformat() if task["due"] else None,
+            "due_text":       task["due_text"],
+            "done":           done,
+            "notebook_id":    task["root_id"],
+            "notebook_name":  nb.get("name", "Other"),
+            "notebook_path":  task["path"] or nb.get("name", "Other"),
+            "notebook_color": nb.get("color", "#888780"),
+            "owners":         te.normalize_owners(tp.extract_owners(task["text"])),
+        })
+    return out
+
+
 # ── Calendar ─────────────────────────────────────────────────────────────────
 
 def event_email_domains(event):
@@ -642,13 +687,22 @@ def joplin_error_message(e):
 
 def build_dashboard(force_refresh=False):
     """Everything the dashboard shows. Raises if Joplin can't be read."""
+    today = local_today()
     snap = joplin_snapshot(force=force_refresh)
+    # The first read of a new day takes the done-today snapshot: make sure the
+    # data behind it was read today, not cached from before midnight.
+    if done_snapshot.needs_snapshot(done_snapshot_path(), today.isoformat()) \
+            and snap["fetched_at"].astimezone(TZ).date() != today:
+        snap = joplin_snapshot(force=True)
     settings = load_settings()
     notebooks = get_notebooks(settings, snap["folders"])
 
     tasks = extract_tasks(snap["notes"], snap["folders"])
     enabled_nb_ids = {nb_id for nb_id, nb in notebooks.items() if nb.get("enabled", True)}
-    today = local_today()
+    checked_now = {t["tid"] for t in tasks if t["checked"] and not t["native"]}
+    snapshot_checked = done_snapshot.snapshot_for_today(
+        done_snapshot_path(), today.isoformat(), checked_now)
+    flat_tasks = build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked)
     today_list, overdue_list, week_map, next_week_map, future_map, completed_today, completed_by_nb = \
         classify_tasks(tasks, notebooks, enabled_nb_ids, today)
     cal = fetch_calendar(today, settings, notebooks)
@@ -670,8 +724,11 @@ def build_dashboard(force_refresh=False):
             "due_today":       len(today_list),
             "due_week":        sum(len(v) for v in week_map.values()),
             "overdue":         len(overdue_list),
-            "completed_today": completed_today,
+            "completed_today": sum(1 for t in flat_tasks if t["done"]),
         },
+        "tasks":      flat_tasks,
+        "joplin_host":         urlsplit(JOPLIN_BASE).netloc,
+        "calendar_configured": bool(GCAL_ICAL_URL),
         "notebooks":  nb_info,
         "calendar":   cal,
         "chart":      chart,
@@ -735,46 +792,64 @@ def api_summary():
     return jsonify(summarize(data["metrics"], cal.get("today", []), cal.get("error")))
 
 
-def check_untagged_line(body, note_id, tid):
-    """Tick a task line that has no <!-- tid --> yet, identified by the line index
-    and text seen in the cached snapshot. Returns the new body, or None."""
-    snap = joplin_snapshot()
-    cached = next((t for t in extract_tasks(snap["notes"], snap["folders"])
-                   if t["note_id"] == note_id and t["tid"] == tid), None)
-    if cached is None:
-        return None
-    candidates = [t for t in tp.parse_tasks(body)
-                  if not t["checked"] and not t["tid"] and t["text"] == cached["text"]]
-    if not candidates:
-        return None
-    # Prefer the line where we saw it; otherwise it moved, so take the only match.
-    hit = next((t for t in candidates if t["line_index"] == cached["line_index"]), None)
-    if hit is None and len(candidates) == 1:
-        hit = candidates[0]
-    if hit is None:
-        return None
-    lines = body.splitlines(keepends=True)
-    lines[hit["line_index"]] = lines[hit["line_index"]].replace("- [ ] ", "- [x] ", 1)
-    return "".join(lines)
+def snapshot_set_body(note_id, body):
+    """Keep the cached snapshot in step with what we just wrote to Joplin."""
+    with _snapshot_lock:
+        for n in _snapshot["notes"] or []:
+            if n["id"] == note_id:
+                n["body"] = body
+                break
 
 
-@app.route("/api/task/complete", methods=["POST"])
-@require_write_auth
-def api_task_complete():
+def _conflict(msg="Task changed in Joplin"):
+    return jsonify({"ok": False, "conflict": True, "error": msg}), 409
+
+
+def _local_noon_ms(d):
+    """Joplin to-do due stamp for a calendar day: noon in TZ, safe from midnight edges."""
+    return int(datetime.combine(d, datetime.min.time(), TZ).replace(hour=12).timestamp() * 1000)
+
+
+def _task_write(op):
+    """Shared write path for /api/task/complete and /api/task/due.
+
+    Re-reads the note, confirms the task line is still the one the UI showed
+    (tid marker, or note id + exact text), changes that one line, and PUTs the
+    body. A line that moved or was edited in Joplin is a 409, never an overwrite."""
     data = request.get_json(force=True, silent=True) or {}
-    tid = (data.get("tid") or "").strip()
-    note_id = (data.get("source_note_id") or "").strip()
+    tid = (data.get("id") or data.get("tid") or "").strip()
+    note_id = (data.get("source_note_id") or data.get("note_id") or "").strip()
+    text = data.get("text")
+    if text is not None:
+        text = str(text).strip()
     if not tid or not note_id:
-        return jsonify({"ok": False, "error": "Missing tid or source_note_id"}), 400
+        return jsonify({"ok": False, "error": "Missing id or note id"}), 400
+
+    iso = None
+    if op == "due":
+        if "due" not in data:
+            return jsonify({"ok": False, "error": "Missing due"}), 400
+        if data["due"] is None:
+            op = "clear"
+        else:
+            try:
+                iso = date.fromisoformat(str(data["due"])).isoformat()
+            except ValueError:
+                return jsonify({"ok": False, "error": "due must be YYYY-MM-DD or null"}), 400
 
     if tid.startswith("todo-"):  # native Joplin to-do
         try:
-            joplin_request("PUT", f"notes/{note_id}",
-                           json_body={"todo_completed": int(time.time() * 1000)})
+            note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,is_todo"})
+            if not note.get("is_todo"):
+                return _conflict()
+            fields = {"done": {"todo_completed": int(time.time() * 1000)},
+                      "clear": {"todo_due": 0},
+                      "due": {"todo_due": _local_noon_ms(date.fromisoformat(iso)) if iso else 0}}[op]
+            joplin_request("PUT", f"notes/{note_id}", json_body=fields)
         except Exception as e:
             return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
         invalidate_snapshot()
-        return jsonify({"ok": True})
+        return jsonify({"ok": True, "text": text or "", "due": iso})
 
     try:
         note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,body"})
@@ -782,24 +857,33 @@ def api_task_complete():
         return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
 
     body = note.get("body", "")
-    if tid.startswith("line-"):
-        new_body = check_untagged_line(body, note_id, tid) or body
-    else:
-        new_body = re.sub(
-            r'- \[ \] ([^\n]*<!-- tid:' + re.escape(tid) + r' -->)',
-            r'- [x] \1',
-            body,
-        )
-    if new_body == body:
-        return jsonify({"ok": False, "error": "Task line not found in note body"}), 404
-
     try:
-        joplin_request("PUT", f"notes/{note_id}", json_body={"body": new_body})
-    except Exception as e:
-        return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+        new_body, new_text = te.edit_body(body, tid, text, op, iso)
+    except te.TaskLineError as e:
+        return _conflict(str(e))
 
-    invalidate_snapshot()
-    return jsonify({"ok": True})
+    if new_body != body:
+        try:
+            joplin_request("PUT", f"notes/{note_id}", json_body={"body": new_body})
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+        snapshot_set_body(note_id, new_body)
+
+    due, due_text = te.parse_due(new_text)
+    return jsonify({"ok": True, "text": new_text,
+                    "due": due.isoformat() if due else None, "due_text": due_text})
+
+
+@app.route("/api/task/complete", methods=["POST"])
+@require_write_auth
+def api_task_complete():
+    return _task_write("done")
+
+
+@app.route("/api/task/due", methods=["POST"])
+@require_write_auth
+def api_task_due():
+    return _task_write("due")
 
 
 if __name__ == "__main__":

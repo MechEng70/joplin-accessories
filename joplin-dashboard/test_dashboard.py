@@ -254,15 +254,187 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("Cannot reach Joplin", resp.get_json()["error"])
 
 
-class CompleteTaskTests(unittest.TestCase):
-    def test_untagged_line_found_after_it_moved(self):
-        cached_body = "intro\n- [ ] Call Neal\n"
-        snap = {"notes": [{"id": "n1", "title": "Mtg", "body": cached_body, "parent_id": ""}],
-                "folders": []}
-        live_body = "intro\nnew line\n- [ ] Call Neal\n- [ ] Other\n"
-        with mock.patch.object(jd, "joplin_snapshot", return_value=snap):
-            new = jd.check_untagged_line(live_body, "n1", "line-n1-1")
-        self.assertEqual(new, "intro\nnew line\n- [x] Call Neal\n- [ ] Other\n")
+class FakeJoplin:
+    """In-memory notes behind a mocked joplin_request."""
+
+    def __init__(self, notes):
+        self.notes = {k: dict(v) for k, v in notes.items()}
+        self.puts = []
+
+    def __call__(self, method, path, params=None, json_body=None, timeout=15):
+        nid = path.split("/")[1]
+        if method == "GET":
+            return dict(self.notes[nid])
+        self.puts.append((nid, json_body))
+        self.notes[nid].update(json_body)
+        return {}
+
+
+class TaskWriteTests(unittest.TestCase):
+    ORIGIN = {"Origin": "http://localhost"}
+    BODY = ("intro\n"
+            "- [ ] Alpha (Owner: Jason, Due: May 14, 2026) <!-- tid:aaa111 -->\n"
+            "- [ ] Beta (Owner: Jason) <!-- tid:bbb222 -->\n"
+            "- [ ] Untagged\n")
+
+    def setUp(self):
+        self.joplin = FakeJoplin({"n1": {"id": "n1", "body": self.BODY, "is_todo": 0}})
+        for target in (mock.patch.object(jd, "joplin_request", self.joplin),
+                       mock.patch.object(jd, "DASHBOARD_KEY", "")):
+            target.start()
+            self.addCleanup(target.stop)
+        self.client = jd.app.test_client()
+
+    def post(self, path, **body):
+        body.setdefault("source_note_id", "n1")
+        return self.client.post(path, json=body, headers=self.ORIGIN)
+
+    def test_set_due_rewrites_only_that_line(self):
+        resp = self.post("/api/task/due", id="aaa111", due="2026-12-20",
+                         text="Alpha (Owner: Jason, Due: May 14, 2026)")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["due"], "2026-12-20")
+        self.assertEqual(self.joplin.notes["n1"]["body"], self.BODY.replace(
+            "Due: May 14, 2026", "due: 2026-12-20"))
+
+    def test_clear_due_with_null_keeps_owner(self):
+        resp = self.post("/api/task/due", id="aaa111", due=None)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("- [ ] Alpha (Owner: Jason) <!-- tid:aaa111 -->", self.joplin.notes["n1"]["body"])
+
+    def test_complete_ticks_the_box(self):
+        resp = self.post("/api/task/complete", tid="bbb222", text="Beta (Owner: Jason)")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("- [x] Beta (Owner: Jason) <!-- tid:bbb222 -->", self.joplin.notes["n1"]["body"])
+
+    def test_untagged_found_by_text_after_it_moved(self):
+        self.joplin.notes["n1"]["body"] = "new line\n" + self.BODY
+        resp = self.post("/api/task/complete", id="line-n1-3", text="Untagged")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("- [x] Untagged", self.joplin.notes["n1"]["body"])
+
+    def test_409_when_line_edited_in_joplin_and_nothing_written(self):
+        self.joplin.notes["n1"]["body"] = self.BODY.replace("Alpha", "Alpha EDITED")
+        resp = self.post("/api/task/due", id="aaa111", due="2026-12-20",
+                         text="Alpha (Owner: Jason, Due: May 14, 2026)")
+        self.assertEqual(resp.status_code, 409)
+        self.assertTrue(resp.get_json()["conflict"])
+        self.assertEqual(self.joplin.puts, [])
+
+    def test_409_when_tid_is_gone(self):
+        self.joplin.notes["n1"]["body"] = "nothing here\n"
+        self.assertEqual(self.post("/api/task/complete", tid="aaa111").status_code, 409)
+        self.assertEqual(self.joplin.puts, [])
+
+    def test_bad_due_is_400(self):
+        self.assertEqual(self.post("/api/task/due", id="aaa111", due="soon").status_code, 400)
+        self.assertEqual(self.post("/api/task/due", id="aaa111").status_code, 400)
+
+    def test_due_endpoint_needs_auth_when_key_set(self):
+        with mock.patch.object(jd, "DASHBOARD_KEY", "k"):
+            resp = self.post("/api/task/due", id="aaa111", due="2026-12-20")
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(self.joplin.puts, [])
+
+    def test_write_updates_cached_snapshot(self):
+        snap = {"at": 0.0, "fetched_at": None, "folders": [],
+                "notes": [{"id": "n1", "body": self.BODY}]}
+        with mock.patch.dict(jd._snapshot, snap, clear=True):
+            self.post("/api/task/complete", tid="bbb222")
+            self.assertIn("[x] Beta", jd._snapshot["notes"][0]["body"])
+
+
+class TaskListTests(unittest.TestCase):
+    TODAY = date(2026, 12, 7)
+
+    def notes_and_folders(self, body):
+        return ([{"id": "n1", "title": "Mtg", "parent_id": "f1", "body": body}],
+                [{"id": "f1", "title": "Work", "parent_id": ""}])
+
+    def build(self, body, snapshot_checked=()):
+        notes, folders = self.notes_and_folders(body)
+        tasks = jd.extract_tasks(notes, folders)
+        nbs = {"f1": {"name": "Work", "color": "#111111", "enabled": True}}
+        return jd.build_tasks(tasks, nbs, {"f1"}, self.TODAY, set(snapshot_checked))
+
+    def test_due_forms_free_text_and_owner_rule(self):
+        out = {t["title"]: t for t in self.build(
+            "- [ ] A (Owner: Jason & Eduardo, Due: May 14, 2026)\n"
+            "- [ ] B (Owner: Laura, Due: before next meeting)\n"
+            "- [ ] C (Owner: Laura)\n")}
+        self.assertEqual(out["A"]["due"], "2026-05-14")
+        self.assertEqual(out["A"]["owners"], ["Jason"])
+        self.assertIsNone(out["B"]["due"])
+        self.assertEqual(out["B"]["due_text"], "before next meeting")
+        self.assertIsNone(out["C"]["due"])
+
+    def test_done_today_is_checked_now_but_not_in_snapshot(self):
+        body = ("- [x] Old done (Owner: Jason) <!-- tid:old111 -->\n"
+                "- [x] Just done (Owner: Jason) <!-- tid:new222 -->\n"
+                "- [ ] Open (Owner: Jason) <!-- tid:opn333 -->\n")
+        out = {t["title"]: t for t in self.build(body, snapshot_checked={"old111"})}
+        self.assertNotIn("Old done", out)
+        self.assertTrue(out["Just done"]["done"])
+        self.assertFalse(out["Open"]["done"])
+
+    def test_native_todo_done_today_only(self):
+        ms = lambda d: int(datetime(d.year, d.month, d.day, 12, tzinfo=jd.TZ).timestamp() * 1000)
+        notes = [{"id": "t1", "title": "Native today", "parent_id": "f1", "is_todo": 1,
+                  "todo_completed": ms(self.TODAY), "todo_due": 0, "body": ""},
+                 {"id": "t2", "title": "Native old", "parent_id": "f1", "is_todo": 1,
+                  "todo_completed": ms(date(2026, 12, 1)), "todo_due": 0, "body": ""}]
+        folders = [{"id": "f1", "title": "Work", "parent_id": ""}]
+        nbs = {"f1": {"name": "Work", "color": "#111111", "enabled": True}}
+        out = jd.build_tasks(jd.extract_tasks(notes, folders), nbs, {"f1"}, self.TODAY, set())
+        self.assertEqual([t["title"] for t in out], ["Native today"])
+        self.assertTrue(out[0]["done"])
+
+
+class DoneSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name) / "done_snapshot.json"
+
+    def test_first_read_of_the_day_takes_the_snapshot(self):
+        import done_snapshot as ds
+        self.assertTrue(ds.needs_snapshot(self.path, "2026-12-07"))
+        snap = ds.snapshot_for_today(self.path, "2026-12-07", {"a", "b"})
+        self.assertEqual(snap, {"a", "b"})
+        self.assertFalse(ds.needs_snapshot(self.path, "2026-12-07"))
+
+    def test_later_reads_keep_the_morning_snapshot(self):
+        import done_snapshot as ds
+        ds.snapshot_for_today(self.path, "2026-12-07", {"a"})
+        snap = ds.snapshot_for_today(self.path, "2026-12-07", {"a", "b", "c"})
+        self.assertEqual(snap, {"a"})
+        self.assertEqual(ds.done_today(snap, {"a", "b", "c"}), {"b", "c"})
+
+    def test_new_day_replaces_the_snapshot(self):
+        import done_snapshot as ds
+        ds.snapshot_for_today(self.path, "2026-12-07", {"a"})
+        snap = ds.snapshot_for_today(self.path, "2026-12-08", {"a", "b"})
+        self.assertEqual(snap, {"a", "b"})
+        self.assertEqual(ds.done_today(snap, {"a", "b"}), set())
+
+    def test_survives_unwritable_dir(self):
+        import done_snapshot as ds
+        bad = Path(self.dir.name) / "file" / "done_snapshot.json"
+        (Path(self.dir.name) / "file").write_text("x")  # a file where a dir is needed
+        self.assertEqual(ds.snapshot_for_today(bad, "2026-12-07", {"a"}), {"a"})
+        self.assertEqual(ds.snapshot_for_today(bad, "2026-12-07", {"a", "b"}), {"a"})
+
+
+class SummaryShapeTests(unittest.TestCase):
+    def test_keys_are_unchanged(self):
+        metrics = {"overdue": 1, "due_today": 2, "due_week": 3, "completed_today": 9}
+        out = jd.summarize(metrics, [])
+        self.assertEqual(set(out), {"overdue", "due_today", "due_week", "meetings_today",
+                                    "first_meeting", "summary"})
+        out = jd.summarize(metrics, [], "boom")
+        self.assertEqual(set(out), {"overdue", "due_today", "due_week", "meetings_today",
+                                    "first_meeting", "summary", "calendar_error"})
 
 
 MEETINGGUI_SYNC =Path.home() / "Applications/MeetingGui/joplin_task_sync.py"
