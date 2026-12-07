@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dash Redesign Mockup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm work tool in the medtechcto.com brand: navy, teal, one amber accent.
+   IDEA: a planning board on a desk: time runs left to right, cards are the tasks.
+   PICTURE: the board itself, under a navy brand band; cards you grab and drop into another day.
+   COLOUR+TYPE: site tokens (ink #0f2a43, primary #0c7b7b, amber #d9822b, fail #b3271e). Inter, JetBrains Mono for numbers.
+   LAYOUT: navy band, view switch, board fills the screen; phone gets swipeable columns. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1f33);--panel:light-dark(#f7f9fa,#0f2a43);--card:light-dark(#fff,#1a3a58);--ink:light-dark(#0f2a43,#fff);--body:light-dark(#3d4f5f,#d6dee6);--mute:light-dark(#5b6b7a,#a9b6c2);--rule:light-dark(#dde3e8,#24486a);--teal:light-dark(#0c7b7b,#2fb5b5);--red:light-dark(#b3271e,#ff8a80);--amber:light-dark(#d9822b,#f0a85a);--navy:#0f2a43}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-weight:600;margin:0;line-height:1.15;text-wrap:balance;letter-spacing:-.2px;color:var(--ink)}
+.num{font-family:"JetBrains Mono",ui-monospace,monospace;font-weight:500}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,select:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.sample{font-size:13px;color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+.top{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;padding:18px max(4vw,16px);background:var(--navy);color:#fff}
+.top h1{font-size:clamp(24px,3vw,30px);color:#fff}
+.top p{margin:2px 0 0;color:#a9b6c2;font-size:14px}
+.top p b{color:#fff;font-weight:600}.top p .od{color:#ffb0a8}
+.tbox{flex:1 1 auto}
+.conn{font-size:12.5px!important;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.conn .ok{width:8px;height:8px;border-radius:50%;background:#3ccf8e}
+.conn .rotag{background:#d9822b;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600}
+.icons{display:flex;gap:8px;order:3}
+.ib{width:44px;height:44px;border-radius:10px;border:1px solid #24486a;background:#1a3a58;color:#fff;display:grid;place-items:center;padding:0}
+.ib:hover{background:#0c7b7b}.ib svg{width:22px;height:22px}
+.ib.spin svg{animation:spin .7s linear}@keyframes spin{to{transform:rotate(360deg)}}
+.tabs{order:2}
+.set{position:fixed;z-index:25;top:72px;right:max(4vw,16px);width:min(340px,calc(100vw - 32px));background:var(--card);color:var(--ink);border:1px solid var(--rule);border-radius:14px;box-shadow:0 12px 32px #0004;padding:16px;display:none}
+.set h2{font-size:18px;margin-bottom:10px}
+.set .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--rule);font-size:15px}
+.set .row small{display:block;color:var(--mute);font-size:13px}
+.set .grp{display:inline-flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.set .grp button{border:0;background:none;min-width:44px;min-height:40px;padding:0 10px;font-size:14px}
+.set .grp button+button{border-left:1px solid var(--rule)}
+.set .grp [aria-pressed=true]{background:var(--teal);color:#fff}
+.tg{width:48px;height:28px;border-radius:14px;border:0;background:var(--rule);position:relative;padding:0}
+.tg::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:left .15s}
+.tg[aria-pressed=true]{background:var(--teal)}.tg[aria-pressed=true]::after{left:23px}
+main{zoom:var(--z,1)}
+.tabs button{border:0;background:none;padding:8px 16px;border-radius:8px;min-height:40px;font-weight:600;color:#a9b6c2}
+.tabs button[aria-selected=true]{background:#0c7b7b;color:#fff}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px max(4vw,16px);position:sticky;top:0;background:var(--bg);z-index:5;border-bottom:1px solid var(--rule)}
+.chip{border:1px solid var(--rule);background:var(--card);border-radius:999px;padding:6px 12px;font-size:14px;min-height:36px;display:inline-flex;gap:6px;align-items:center}
+.chip[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:#fff}
+.dot{width:8px;height:8px;border-radius:50%;flex:none}
+.sp{flex:1}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:999px;overflow:hidden;background:var(--card)}
+.seg button,.seg select{border:0;background:none;padding:6px 14px;min-height:36px;font:14px Inter,sans-serif;color:var(--ink)}
+.seg>*+*{border-left:1px solid var(--rule)!important}
+.seg [aria-pressed=true],.seg select.on{background:var(--teal);color:#fff}
+.osel{font:14px Inter,sans-serif;min-height:36px;border:1px solid var(--rule);border-radius:999px;padding:4px 12px;background:var(--card);color:var(--ink)}
+.chip.me{font-weight:600}
+.msel{display:none}
+.msel select{flex:1;min-height:44px;font:15px Inter,sans-serif;border:1px solid var(--rule);border-radius:12px;padding:8px 32px 8px 12px;background:var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%235b6b7a' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 12px center;color:var(--ink);appearance:none}
+.pick{display:none}
+.pick button{flex:none;border:1px solid var(--rule);background:var(--card);border-radius:12px;padding:6px 12px;min-height:44px;font-size:14px;color:var(--mute);text-align:center;line-height:1.2}
+.pick button b{display:block;color:var(--ink);font-size:16px}
+.pick button[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:#fff}.pick button[aria-pressed=true] b{color:#fff}
+.pick .num{font-size:12px;opacity:.8}
+@media(max-width:700px){
+ .desk{display:none!important}
+ .msel{display:flex;gap:8px;width:100%}
+ .bar{padding:10px 16px}
+ .top{padding:12px 16px;gap:10px}.top h1{font-size:22px}.top p{font-size:13px}
+ .tabs{width:100%;order:4}.tabs button{flex:1;min-height:40px;padding:6px}
+ .tbox{flex:1 1 0}.icons{order:2}.set{top:64px}
+ .tx{font-size:14px}.meta{font-size:12px}.col h2{font-size:16px}
+ .pick{display:flex;gap:6px;overflow-x:auto;padding:10px 16px 4px;scroll-snap-type:x proximity}
+ .pick button{scroll-snap-align:start}
+}
+</style>
+<header class="top">
+  <div class="tbox"><h1 id="hd">Joplin tasks</h1><p id="sub"></p><p class="conn"><span class="ok"></span>Connected · joplin:80 · <span id="fetched">13:23</span><span id="ro"></span></p></div>
+  <div class="icons">
+    <button class="ib" id="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+    <button class="ib" id="gear" aria-label="Settings" title="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  </div>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="t-today" aria-selected="true">Today</button>
+    <button role="tab" id="t-board" aria-selected="false">Board</button>
+    <button role="tab" id="t-plan" aria-selected="false">Plan</button>
+  </div>
+</header>
+<nav class="bar" id="bar">
+  <span class="msel"><select id="mOwner" aria-label="Whose tasks"></select><select id="mNb" aria-label="Notebook"></select></span>
+  <span id="owners" class="desk" style="display:contents"></span>
+  <span class="desk" style="flex-basis:100%;height:0"></span>
+  <span id="clients" class="desk" style="display:contents"></span>
+  <span class="sp desk"></span>
+  <span class="sample desk">Sample data from your Dec 6 screenshot</span>
+</nav>
+
+<style>
+.board{display:grid;grid-template-columns:repeat(6,minmax(240px,1fr));gap:14px;padding:16px max(4vw,16px) 40px;overflow-x:auto;scroll-snap-type:x mandatory}
+.col{background:var(--panel);border-radius:14px;padding:12px;scroll-snap-align:start;display:flex;flex-direction:column;min-height:60vh}
+.col header{display:flex;justify-content:space-between;align-items:baseline;padding:2px 4px 10px;border-bottom:2px solid var(--rule);margin-bottom:10px}
+.col h2{font-size:18px}.col h2 small{display:block;font-size:13px;font-weight:500;color:var(--mute);letter-spacing:0;margin-top:2px}
+.col .n{color:var(--mute);font-size:15px}
+.col.overdue header{border-color:var(--red)}.col.overdue h2{color:var(--red)}
+.col.today header{border-color:var(--amber)}.col.tomorrow header,.col.week header{border-color:var(--teal)}
+.col .hint{font-size:13px;color:var(--mute);padding:0 4px 8px}
+.list{display:flex;flex-direction:column;gap:8px;flex:1;min-height:80px;border-radius:10px}
+.list.over{outline:2px dashed var(--teal);outline-offset:2px}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:10px 10px 8px 12px;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;cursor:grab;touch-action:manipulation;transition:opacity .2s,transform .15s}
+.card:active{cursor:grabbing}.card.dragging{opacity:.4}
+.card .ck{width:24px;height:24px;border:2px solid var(--rule);border-radius:50%;background:none;padding:0;margin-top:2px}
+.card .ck:hover{border-color:var(--teal)}
+.card.done{opacity:.45}.card.done .tx{text-decoration:line-through}.card.done .ck{background:var(--teal);border-color:var(--teal)}
+.tx{font-size:15px;line-height:1.35;overflow-wrap:anywhere}
+.meta{grid-column:2;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;color:var(--mute)}
+.tag{display:inline-flex;align-items:center;gap:5px}
+.age{color:var(--red);font-weight:600}
+.acts{grid-column:2;display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.acts button{border:1px solid var(--rule);background:none;border-radius:6px;font-size:12.5px;padding:3px 8px;min-height:30px;color:var(--mute)}
+.acts button:hover{color:var(--teal);border-color:var(--teal)}
+.bulk{margin-top:8px;border:1px dashed var(--red);background:none;color:var(--red);border-radius:8px;padding:8px;min-height:40px;font-size:14px}
+.empty{color:var(--mute);font-size:14px;text-align:center;padding:24px 8px;border:1px dashed var(--rule);border-radius:10px}
+@media(max-width:700px){.board{display:block;padding:8px 16px 40px}.board .col{display:none;min-height:0;padding:10px}.board .col.active{display:flex}.board .col .hint{display:none}}
+</style>
+<main id="v-board"><div class="pick" id="bpick"></div><div class="board" id="bgrid"></div></main>
+
+<style>
+#v-today{display:none;padding:16px max(4vw,16px) 40px;max-width:1240px}
+.tgrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px}
+.tgrid h2{font-size:24px;margin-bottom:10px}
+.agenda{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule)}
+.agenda li{display:grid;grid-template-columns:5.5em 1fr;gap:12px;padding:12px 0;border-bottom:1px solid var(--rule);align-items:start}
+.agenda time{font-family:"JetBrains Mono",monospace;font-weight:500;font-size:20px;line-height:1.2;white-space:nowrap;color:var(--ink)}
+.agenda .m{border-left:3px solid var(--teal);padding-left:10px}
+.agenda .m b{display:block;font-weight:600}.agenda .m span{color:var(--mute);font-size:14px}
+.agenda li.now time{color:var(--teal)}
+.agenda li.t .m{border-color:var(--amber)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:18px}
+.stats div{background:var(--panel);border-radius:12px;padding:12px}
+.stats b{display:block;font-size:clamp(26px,5vw,36px);font-family:"JetBrains Mono",monospace;font-weight:500;color:var(--ink)}
+.stats span{font-size:13px;color:var(--mute)}
+.stats .r b{color:var(--red)}
+@media(max-width:800px){.tgrid{grid-template-columns:1fr}}
+</style>
+<main id="v-today">
+  <div class="tgrid">
+    <section><h2>Your day</h2><ol class="agenda" id="agenda"></ol><p class="sample">Meetings are sample entries; the real page reads your calendar feed.</p></section>
+    <section><div class="stats" id="stats"></div><h2>Do today</h2><div class="list" id="todayList"></div></section>
+  </div>
+</main>
+
+<style>
+#v-plan{display:none;padding:16px max(4vw,16px) 40px}
+.ptool{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.ptool h2{font-size:22px;margin-right:6px}
+.ptool button,.ptool input{border:1px solid var(--rule);background:var(--card);border-radius:8px;min-height:40px;padding:6px 12px;font:15px Inter,sans-serif;color:var(--ink)}
+.weeks{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:14px;scroll-snap-type:x mandatory}
+.weeks button{flex:none;scroll-snap-align:start;border:1px solid var(--rule);background:var(--card);border-radius:10px;padding:8px 12px;text-align:left;min-width:118px;font-size:13px;color:var(--mute)}
+.weeks button b{display:block;font-size:14px;color:var(--ink)}
+.weeks button[aria-pressed=true]{border-color:var(--teal);box-shadow:inset 0 0 0 1px var(--teal)}
+.weeks .bar2{height:4px;border-radius:2px;background:var(--teal);margin-top:6px;opacity:.8}
+.pgrid{display:grid;grid-template-columns:minmax(200px,1.1fr) repeat(7,minmax(150px,1fr));gap:10px;overflow-x:auto;scroll-snap-type:x mandatory}
+.pgrid .col{min-height:50vh}
+.pgrid .col.past{opacity:.6}
+.pgrid .col.isToday header{border-color:var(--amber)}
+.pgrid .card .acts{display:none}.pgrid .card:hover .acts,.pgrid .card:focus-within .acts{display:flex}
+@media(max-width:700px){#v-plan{padding:8px 16px 40px}.ptool{gap:6px}.ptool h2{font-size:16px;width:100%;order:9}.ptool label{display:none}.pgrid{display:block}.pgrid .col{display:none;min-height:0;padding:10px}.pgrid .col.active{display:flex}.pgrid .card .acts{display:flex}#v-plan .pick{padding:4px 0 10px}#v-plan>.sample{display:none}}
+</style>
+<main id="v-plan">
+  <div class="ptool">
+    <button id="pprev" aria-label="Previous week">‹</button><button id="pnow">This week</button><button id="pnext" aria-label="Next week">›</button>
+    <h2 id="plabel"></h2>
+    <label class="sample" style="margin-left:auto">Jump to <input type="date" id="pjump"></label>
+  </div>
+  <div class="pick" id="dpick"></div>
+  <div class="pgrid" id="pgrid"></div>
+  <p class="sample">Drag a card onto a day to schedule it. Drop it on Backlog to clear the date.</p>
+</main>
+
+<style>
+.menu{position:fixed;z-index:20;background:var(--card);border:1px solid var(--rule);border-radius:10px;box-shadow:0 8px 24px #0003;padding:6px;display:none;min-width:190px}
+.menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 12px;border-radius:6px;min-height:40px}
+.menu button:hover{background:var(--panel)}
+.menu input{width:100%;font:16px Inter,sans-serif;padding:8px;margin-top:4px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);color:var(--ink)}
+.toast{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));display:none;z-index:30}
+.toast button{width:52px;height:52px;border-radius:50%;border:0;background:#d9822b;color:#fff;box-shadow:0 4px 14px #0005;display:grid;place-items:center;padding:0;animation:pop .15s ease-out}
+.toast button:hover{background:#c0711f}
+.toast svg{width:24px;height:24px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@keyframes pop{from{transform:scale(.6);opacity:0}}
+</style>
+<div class="menu" id="menu" role="menu"></div>
+<section class="set" id="set" aria-label="Settings">
+  <h2>Settings</h2>
+  <div class="row"><span>Text size<small id="zl">100%</small></span><span class="grp"><button id="zminus" aria-label="Smaller text">A−</button><button id="zreset">Reset</button><button id="zplus" aria-label="Larger text">A+</button></span></div>
+  <div class="row"><span>Hide completed tasks</span><button class="tg" id="hidedone" aria-pressed="false" aria-label="Hide completed tasks"></button></div>
+  <div class="row"><span>Theme</span><span class="grp" id="theme"><button data-th="">Auto</button><button data-th="light">Light</button><button data-th="dark">Dark</button></span></div>
+  <div class="row"><span>Joplin<small>joplin:80 · synced every 5 min</small></span><span class="sample">Connected</span></div>
+  <div class="row"><span>Edit access<small>Log in once per device with your key link</small></span><span class="sample">Logged in</span></div>
+  <div class="row"><span>Calendar feed<small>Google iCal · meetings on Today</small></span><span class="sample">OK</span></div>
+  <div class="row"><span>Notebook colors<small>Which notebooks show, and their colors</small></span><button class="chip">Edit</button></div>
+</section>
+<div class="toast" id="toast" role="status"><span id="tmsg" class="sr"></span><button id="undo" aria-label="Undo" title="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.2/Sortable.min.js"></script>
+<script>
+{
+const TODAY=new Date(2026,11,6);
+const iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const parse=s=>{const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d)};
+const add=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+const days=s=>Math.round((parse(s)-TODAY)/864e5);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const NB={OrthoPreserve:'#0c7b7b','Georgia Tech OTL':'#b3271e',Teaching:'#3b82c4','MedHive.ai':'#d9822b','fractional MedTech':'#0f2a43',Antaracore:'#7b6fd0'};
+let T=[
+ {id:1,t:'Conduct chemical characterization testing on PVA hydrogel samples for glass transition temp; consider Legends as a vendor',nb:'OrthoPreserve',sub:'SecureBME',o:'Jason',due:'2026-10-12'},
+ {id:2,t:'Confirm packaging quantity estimates per time point (~100–150 units) once DV testing plan is final',nb:'OrthoPreserve',sub:'Design / Packaging',o:'Jason',due:'2026-11-02'},
+ {id:3,t:'IFU development: competitive IFU benchmarking as a starting point',nb:'OrthoPreserve',sub:'Quality',o:'Jonathan',due:'2026-11-02'},
+ {id:4,t:'Send Dr. Nweke the written follow-up',nb:'fractional MedTech',sub:'Hatch / ChisomTCN',o:'Jason',due:'2026-12-04'},
+ {id:5,t:'Laura to tell Mike Lui about the conversation and set up a follow-up with Jason',nb:'Teaching',sub:'UGA',o:'Laura Williams',due:'2026-12-06'},
+ {id:6,t:'Draft GT OTL portfolio one-pagers for the Yeo disclosures',nb:'Georgia Tech OTL',sub:'Yeo',o:'Jason',due:'2026-12-06'},
+ {id:7,t:'Review MedHive TestStand integration notes before the NI call',nb:'MedHive.ai',sub:'Potentials',o:'Jason',due:'2026-12-07'},
+ {id:8,t:'Review previous testing and determine the characterization methods',nb:'OrthoPreserve',sub:'CatchUp',o:'Jason',due:'2026-12-08'},
+ {id:9,t:'Research MC 001661-FT-BU 54L Friocell EVO 55',nb:'OrthoPreserve',sub:'CatchUp',o:'Jason',due:'2026-12-08'},
+ {id:10,t:'Look back at waiver; add JWS additions and protocol amendments #4 and #5',nb:'OrthoPreserve',sub:'CatchUp',o:'Jason',due:'2026-12-10'},
+ {id:11,t:'Guest speaker: AI or digital health, who and which week',nb:'Teaching',sub:'MSM - MSBT',o:'Dr. Bid',due:'2026-12-13'},
+ {id:12,t:'Antaracore: scope V&V budget for Q1',nb:'Antaracore',sub:'',o:'Jason',due:'2026-12-18'},
+ {id:13,t:'Update medtechcto.com case study page',nb:'fractional MedTech',sub:'Website',o:'Jason',due:''},
+ {id:14,t:'QMSR article draft for the Insights section',nb:'fractional MedTech',sub:'Website',o:'Jason',due:'2026-12-16'},
+ {id:15,t:'OrthoPreserve DV test plan review with Justin',nb:'OrthoPreserve',sub:'Quality',o:'Jason',due:'2026-12-22'},
+ {id:16,t:'GT OTL quarterly portfolio summary',nb:'Georgia Tech OTL',sub:'',o:'Jason',due:'2027-01-05'},
+ {id:17,t:'MSBT spring syllabus final',nb:'Teaching',sub:'MSM - MSBT',o:'Jason',due:'2027-01-08'},
+];
+const MEET=[['8:00','Weekly OrthoPreserve sync','Jonathan, CBR'],['10:30','MedHive product review','Vivek, Vipul'],['13:00','GT OTL inventor call','Yeo lab'],['15:30','Hatch intro: new client','Video']];
+const fmt=(d,o)=>d.toLocaleDateString('en-US',o);
+const COLS=[['overdue','Overdue','Drag right to reschedule'],['today','Today',fmt(TODAY,{weekday:'short',month:'short',day:'numeric'})],['tomorrow','Tomorrow',fmt(add(TODAY,1),{weekday:'short',month:'short',day:'numeric'})],['week','This week',`${fmt(add(TODAY,2),{month:'short',day:'numeric'})} – ${fmt(add(TODAY,6),{day:'numeric'})}`],['later','Later',`From ${fmt(add(TODAY,7),{month:'short',day:'numeric'})}`],['nodate','No date','Drop here to clear the date']];
+const bucket=t=>{if(!t.due)return'nodate';const n=days(t.due);if(n<0)return'overdue';if(n===0)return'today';if(n===1)return'tomorrow';if(n<=6)return'week';return'later'};
+const dueFor={today:()=>iso(TODAY),tomorrow:()=>iso(add(TODAY,1)),week:()=>iso(add(TODAY,3)),later:()=>iso(add(TODAY,14)),nodate:()=>''};
+const ME='Jason';let owner=ME,client=null,last=null,ostyle='A',mbucket=null,mday=null;
+const P=(()=>{try{return JSON.parse(localStorage.getItem('dashPrefs'))||{}}catch(_){return{}}})();
+const saveP=()=>{try{localStorage.setItem('dashPrefs',JSON.stringify(P))}catch(_){}};
+const vis=()=>T.filter(t=>(!owner||t.o===owner)&&(!client||t.nb===client)&&!(P.hide&&t.done));
+
+const cardHTML=t=>{const n=t.due?days(t.due):null;const c=NB[t.nb]||'#888';
+ const when=n===null||n===0||n===1?'':n<0?`<span class="age">${-n}d overdue</span>`:fmt(parse(t.due),n<=6?{weekday:'short'}:{weekday:'short',month:'short',day:'numeric'});
+ return `<article class="card${t.done?' done':''}" data-id="${t.id}">
+ <button class="ck" aria-label="Mark done" data-act="done"></button><div class="tx">${esc(t.t)}</div>
+ <div class="meta"><span class="tag"><span class="dot" style="background:${c}"></span>${esc(t.nb)}${t.sub?' / '+esc(t.sub):''}</span>${t.o!=='Jason'?'· '+esc(t.o):''}${when?' · '+when:''}</div>
+ <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button></div></article>`};
+
+const $=id=>document.getElementById(id);
+function render(){
+ const v=vis();
+ const bc=k=>v.filter(t=>bucket(t)===k).length;
+ if(!mbucket)mbucket='today';
+ const keepB=$('bpick').scrollLeft;
+ const SH={overdue:'Overdue',today:'Today',tomorrow:'Tmrw',week:'Week',later:'Later',nodate:'No date'};
+ $('bpick').innerHTML=COLS.map(([k])=>`<button data-bk="${k}" aria-pressed="${k===mbucket}">${SH[k]}<b class="num">${bc(k)}</b></button>`).join('');
+ centerPick('bpick',keepB);
+ $('bgrid').innerHTML=COLS.map(([k,name,hint])=>{const items=v.filter(t=>bucket(t)===k);
+  const dated=['today','tomorrow','week','later'].includes(k);
+  return `<section class="col ${k}${k===mbucket?' active':''}"><header><h2>${name}${dated?`<small>${hint}</small>`:''}</h2><span class="n num">${items.length}</span></header>${!dated&&hint?`<div class="hint">${hint}</div>`:''}
+  <div class="list" data-col="${k}">${items.map(cardHTML).join('')||''}</div>${k==='overdue'&&items.length>1?`<button class="bulk" data-bulk>Move all ${items.length} to tomorrow</button>`:''}</section>`}).join('');
+ document.querySelectorAll('.list[data-col]').forEach(el=>{if(!el.children.length)el.innerHTML='<div class="empty">Nothing here</div>';
+  new Sortable(el,{group:'b',animation:150,delay:180,delayOnTouchOnly:true,filter:'.empty,button',preventOnFilter:false,ghostClass:'dragging',onEnd:e=>{const t=T.find(x=>x.id==e.item.dataset.id);const to=e.to.dataset.col;if(to==='overdue'||to===bucket(t))return render();setDue(t,dueFor[to](),COLS.find(c=>c[0]===to)[1])}})});
+ const od=v.filter(t=>bucket(t)==='overdue'&&!t.done).length,td=v.filter(t=>bucket(t)==='today'),dn=v.filter(t=>t.done).length;
+ $('sub').innerHTML=`${fmt(TODAY,{weekday:'long',month:'long',day:'numeric'})} · <b>${td.length}</b> due today · <span class="od"><b>${od}</b> overdue</span>`;
+ $('stats').innerHTML=`<div><b>${td.length}</b><span>Due today</span></div><div class="r"><b>${od}</b><span>Overdue</span></div><div><b>${dn}</b><span>Done today</span></div>`;
+ $('todayList').innerHTML=v.filter(t=>['overdue','today'].includes(bucket(t))).map(cardHTML).join('')||'<div class="empty">Clear. Nice.</div>';
+ $('agenda').innerHTML=MEET.map(([h,b,s],i)=>`<li class="${i===1?'now':''}"><time>${h}</time><div class="m"><b>${esc(b)}</b><span>${esc(s)}</span></div></li>`).join('')+td.filter(t=>!t.done).slice(0,2).map(t=>`<li class="t"><time>Any</time><div class="m"><b>${esc(t.t)}</b><span>Task · ${esc(t.nb)}</span></div></li>`).join('');
+ const oc={};T.forEach(t=>oc[t.o]=(oc[t.o]||0)+1);
+ const others=Object.keys(oc).filter(n=>n!==ME).sort((a,b)=>oc[b]-oc[a]);
+ const cnt=n=>` <span class="num" style="opacity:.7">${n}</span>`;
+ if(ostyle==='A')$('owners').innerHTML=`<button class="chip me" data-owner="${ME}" aria-pressed="${owner===ME}">${ME}${cnt(oc[ME]||0)}</button>`+others.map(n=>`<button class="chip" data-owner="${esc(n)}" aria-pressed="${owner===n}">${esc(n)}${cnt(oc[n])}</button>`).join('')+`<button class="chip" data-owner="*" aria-pressed="${!owner}">Everyone${cnt(T.length)}</button>`;
+ if(ostyle==='B'){const o=others.includes(owner);$('owners').innerHTML=`<span class="seg"><button data-owner="${ME}" aria-pressed="${owner===ME}">Me</button><button data-owner="*" aria-pressed="${!owner}">Everyone</button><select id="osel" class="${o?'on':''}" aria-label="Someone else"><option value="">Someone else…</option>${others.map(n=>`<option ${owner===n?'selected':''} value="${esc(n)}">${esc(n)} (${oc[n]})</option>`).join('')}</select></span>`}
+ if(ostyle==='C')$('owners').innerHTML=`<select id="osel" class="osel" aria-label="Whose tasks"><option value="${ME}" ${owner===ME?'selected':''}>My tasks (${oc[ME]||0})</option><option value="*" ${!owner?'selected':''}>Everyone (${T.length})</option><optgroup label="Other people">${others.map(n=>`<option ${owner===n?'selected':''} value="${esc(n)}">${esc(n)} (${oc[n]})</option>`).join('')}</optgroup></select>`;
+ renderPlan();
+ $('mOwner').innerHTML=`<option value="${ME}" ${owner===ME?'selected':''}>${ME} (${oc[ME]||0})</option><option value="*" ${!owner?'selected':''}>Everyone (${T.length})</option>`+others.map(n=>`<option value="${esc(n)}" ${owner===n?'selected':''}>${esc(n)} (${oc[n]})</option>`).join('');
+ $('mNb').innerHTML=`<option value="*">All notebooks</option>`+Object.keys(NB).map(n=>`<option value="${esc(n)}" ${client===n?'selected':''}>${esc(n)}</option>`).join('');
+ $('mNb').style.boxShadow=client?`inset 4px 0 0 ${NB[client]}`:'';
+ const os=$('osel');if(os)os.onchange=e=>{const v=e.target.value;if(v)owner=v==='*'?null:v;render()};
+ $('clients').innerHTML=['All',...Object.keys(NB)].map(n=>`<button class="chip" data-nb="${n}" aria-pressed="${(n==='All'&&!client)||n===client}">${n!=='All'?`<span class="dot" style="background:${NB[n]}"></span>`:''}${esc(n)}</button>`).join('');
+}
+function centerPick(id,keep){const s=$(id);s.scrollLeft=keep;const el=s.querySelector('[aria-pressed=true]');if(!el)return;
+ const left=el.offsetLeft-s.offsetLeft-(s.clientWidth-el.offsetWidth)/2;requestAnimationFrame(()=>s.scrollTo({left:Math.max(0,left),behavior:'smooth'}))}
+const monday=d=>add(d,-((d.getDay()+6)%7));
+let wk=monday(TODAY);
+function renderPlan(){
+ const v=vis();const end=add(wk,6);
+ $('plabel').textContent=`Week of ${fmt(wk,{month:'short',day:'numeric'})} – ${fmt(end,{month:wk.getMonth()===end.getMonth()?undefined:'short',day:'numeric'})}`;
+ const back=v.filter(t=>!t.due||days(t.due)<0);
+ if(mday===null||(mday&&(parse(mday)<wk||parse(mday)>end)))mday=iso(wk<=TODAY&&TODAY<=end?TODAY:wk);
+ const keepD=$('dpick').scrollLeft;
+ $('dpick').innerHTML=`<button data-dk="" aria-pressed="${mday===''}">Backlog<b class="num">${back.length}</b></button>`+[...Array(7)].map((_,i)=>{const d=add(wk,i),k=iso(d),n=v.filter(t=>t.due===k).length;return `<button data-dk="${k}" aria-pressed="${k===mday}">${fmt(d,{weekday:'short'})} ${d.getDate()}<b class="num">${n||'·'}</b></button>`}).join('');
+ centerPick('dpick',keepD);
+ const col=(k,title,sub,items,cls='')=>`<section class="col ${cls}${k===mday?' active':''}"><header><h2>${title}<small>${sub}</small></h2><span class="n num">${items.length}</span></header><div class="list" data-day="${k}">${items.map(cardHTML).join('')}</div></section>`;
+ $('pgrid').innerHTML=col('','Backlog','Overdue + no date',back,'overdue')+[...Array(7)].map((_,i)=>{const d=add(wk,i),k=iso(d),n=days(k);return col(k,fmt(d,{weekday:'short'}),fmt(d,{month:'short',day:'numeric'}),v.filter(t=>t.due===k),n<0?'past':n===0?'isToday':'')}).join('');
+ document.querySelectorAll('#pgrid .list').forEach(el=>{if(!el.children.length)el.innerHTML='<div class="empty">Open</div>';
+  new Sortable(el,{group:'p',animation:150,delay:180,delayOnTouchOnly:true,filter:'.empty,button',preventOnFilter:false,ghostClass:'dragging',onEnd:e=>{const t=T.find(x=>x.id==e.item.dataset.id);const d=e.to.dataset.day;if(d===t.due||(e.from===e.to))return render();setDue(t,d,d?fmt(parse(d),{weekday:'short',month:'short',day:'numeric'}):'Backlog')}})});
+}
+function snap(){return JSON.stringify(T)}
+function toast(msg){$('tmsg').textContent=msg;$('toast').style.display='flex';clearTimeout(toast.h);toast.h=setTimeout(()=>$('toast').style.display='none',4000)}
+function setDue(t,d,label){last=snap();t.due=d;render();toast(`Moved to ${label}`)}
+const nextMon=()=>{const n=(8-TODAY.getDay())%7||7;return add(TODAY,n)};
+const firstNext=()=>new Date(TODAY.getFullYear(),TODAY.getMonth()+1,1);
+const menu=$('menu');
+function openMenu(t,btn){const r=btn.getBoundingClientRect();
+ menu.innerHTML=[['+1 day',add(TODAY,1)],['+2 days',add(TODAY,2)],['Next Monday',nextMon()],['Next month (1st)',firstNext()],['Someday (no date)',null]].map(([l,d],i)=>`<button data-i="${i}">${l}</button>`).join('')+`<label class="sample" style="display:block;padding:6px 12px">Pick a date<input type="date" id="pick"></label>`;
+ menu.style.display='block';menu.style.left=Math.min(r.left,innerWidth-210)+'px';menu.style.top=Math.min(r.bottom+4,innerHeight-320)+'px';
+ const opts=[add(TODAY,1),add(TODAY,2),nextMon(),firstNext(),null];
+ menu.onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=opts[b.dataset.i];menu.style.display='none';setDue(t,d?iso(d):'',b.textContent)};
+ $('pick').onchange=e=>{menu.style.display='none';setDue(t,e.target.value,e.target.value)}}
+document.addEventListener('click',e=>{
+ if(!menu.contains(e.target)&&!e.target.closest('[data-act=more]'))menu.style.display='none';
+ const bk=e.target.closest('[data-bk]');if(bk){mbucket=bk.dataset.bk;return render()}
+ const dk=e.target.closest('[data-dk]');if(dk){mday=dk.dataset.dk;return render()}
+ const wb=e.target.closest('[data-wk]');if(wb){wk=parse(wb.dataset.wk);return render()}
+ const ow=e.target.closest('button[data-owner]');if(ow){owner=ow.dataset.owner==='*'?null:ow.dataset.owner;return render()}
+ const nb=e.target.closest('[data-nb]');if(nb){client=nb.dataset.nb==='All'?null:nb.dataset.nb;return render()}
+ if(e.target.closest('[data-bulk]')){last=snap();vis().filter(t=>bucket(t)==='overdue').forEach(t=>t.due=iso(add(TODAY,1)));render();return toast('Overdue moved to tomorrow')}
+ const a=e.target.closest('[data-act]');if(!a)return;const t=T.find(x=>x.id==a.closest('.card').dataset.id);
+ if(a.dataset.act==='done'){last=snap();t.done=!t.done;render();toast(t.done?'Marked done':'Reopened')}
+ if(a.dataset.act==='d1')setDue(t,iso(add(t.due&&days(t.due)>0?parse(t.due):TODAY,1)),'+1 day');
+ if(a.dataset.act==='mon')setDue(t,iso(nextMon()),'Monday');
+ if(a.dataset.act==='more')openMenu(t,a);
+});
+$('undo').onclick=()=>{if(last){T=JSON.parse(last);last=null;render()}$('toast').style.display='none'};
+const VIEWS=['today','board','plan'];
+const show=v=>{VIEWS.forEach(x=>{$('v-'+x).style.display=x===v?'block':'none';$('t-'+x).setAttribute('aria-selected',x===v)});try{if(location.hash.slice(1)!==v)history.replaceState(null,'','#'+v)}catch(_){}};
+VIEWS.forEach(x=>$('t-'+x).onclick=()=>show(x));
+const applyP=()=>{const z=P.z||1;document.documentElement.style.setProperty('--z',z);$('zl').textContent=Math.round(z*100)+'%';
+ $('hidedone').setAttribute('aria-pressed',!!P.hide);
+ if(P.th)document.documentElement.dataset.theme=P.th;else delete document.documentElement.dataset.theme;
+ document.querySelectorAll('#theme button').forEach(b=>b.setAttribute('aria-pressed',(P.th||'')===b.dataset.th))};
+const setZ=z=>{P.z=Math.min(1.3,Math.max(.8,Math.round(z*100)/100));saveP();applyP()};
+$('zminus').onclick=()=>setZ((P.z||1)-.1);$('zplus').onclick=()=>setZ((P.z||1)+.1);$('zreset').onclick=()=>setZ(1);
+$('hidedone').onclick=()=>{P.hide=!P.hide;saveP();applyP();render()};
+$('theme').onclick=e=>{const b=e.target.closest('[data-th]');if(b){P.th=b.dataset.th;saveP();applyP()}};
+$('gear').onclick=e=>{e.stopPropagation();const s=$('set'),o=s.style.display!=='block';s.style.display=o?'block':'none';$('gear').setAttribute('aria-expanded',o)};
+document.addEventListener('click',e=>{if(!e.target.closest('#set,#gear')){$('set').style.display='none';$('gear').setAttribute('aria-expanded','false')}});
+$('refresh').onclick=()=>{const b=$('refresh');b.classList.remove('spin');void b.offsetWidth;b.classList.add('spin');const n=new Date();$('fetched').textContent=`${n.getHours()}:${String(n.getMinutes()).padStart(2,'0')}`;render()};
+applyP();
+const shiftDay=n=>{if(mday)mday=iso(add(parse(mday),n))};
+$('pprev').onclick=()=>{wk=add(wk,-7);shiftDay(-7);render()};$('pnext').onclick=()=>{wk=add(wk,7);shiftDay(7);render()};$('pnow').onclick=()=>{wk=monday(TODAY);mday=iso(TODAY);render()};
+$('mOwner').onchange=e=>{owner=e.target.value==='*'?null:e.target.value;render()};
+$('mNb').onchange=e=>{client=e.target.value==='*'?null:e.target.value;render()};
+$('pjump').onchange=e=>{if(e.target.value){wk=monday(parse(e.target.value));render()}};
+let cur='today';const show0=show;
+const showV=v=>{cur=v;show0(v)};VIEWS.forEach(x=>$('t-'+x).onclick=()=>{showV(x);if(x==='board'){mbucket='today';render()}if(x==='plan'){wk=monday(TODAY);mday=iso(TODAY);render()}});
+const BK=COLS.map(c=>c[0]);
+function swipe(dir){
+ if(cur==='today'){if(dir>0){mbucket='today';showV('board');render()}return}
+ if(cur==='board'){const i=BK.indexOf(mbucket)+dir;if(i<0)return showV('today');if(i<BK.length){mbucket=BK[i];render()}return}
+ if(cur==='plan'){const order=['',...[...Array(7)].map((_,i)=>iso(add(wk,i)))];let i=order.indexOf(mday)+dir;
+  if(i<0)return;if(i>=order.length){wk=add(wk,7);mday=iso(wk);return render()}mday=order[i];render()}
+}
+let sx=0,sy=0,st=0,ok=false;
+document.addEventListener('touchstart',e=>{const t=e.touches[0];ok=matchMedia('(max-width:700px)').matches&&!e.target.closest('.pick,.menu,.bar,input,select');sx=t.clientX;sy=t.clientY;st=Date.now()},{passive:true});
+document.addEventListener('touchend',e=>{if(!ok||document.querySelector('.sortable-chosen'))return;const t=e.changedTouches[0],dx=t.clientX-sx,dy=t.clientY-sy;
+ if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.6&&Date.now()-st<600)swipe(dx<0?1:-1)},{passive:true});
+const fromHash=()=>{const h=location.hash.slice(1);return VIEWS.includes(h)?h:'today'};
+addEventListener('hashchange',()=>showV(fromHash()));
+render();showV(fromHash());
+}
+</script>
+</body></html>
