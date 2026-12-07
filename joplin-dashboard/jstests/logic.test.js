@@ -313,3 +313,67 @@ test('appearance: accent sets readable ink on it and warns when weak on the them
   assert.equal(weak.warnings.length, 1);
   assert.deepEqual(L.appearance(readTheme('brand-light'), { accent: 'red; x' }).vars, {});
 });
+
+// ── Board columns ───────────────────────────────────────────────────────────
+// 2026-12-07 is a Monday.
+const keys = (day, o) => L.boardColumns(L.parse(day), o).map((c) => c.key);
+
+test('board columns on Monday: Today..Fri, weekend hidden, Later, No date', () => {
+  assert.deepEqual(keys('2026-12-07'), ['overdue', 'today', 'tomorrow', 'd:2026-12-09', 'd:2026-12-10', 'd:2026-12-11', 'later', 'nodate']);
+});
+
+test('board columns on Thursday, Friday, Sunday', () => {
+  assert.deepEqual(keys('2026-12-10'), ['overdue', 'today', 'tomorrow', 'later', 'nodate']);
+  assert.deepEqual(keys('2026-12-11'), ['overdue', 'today', 'later', 'nodate']);
+  assert.deepEqual(keys('2026-12-13'), ['overdue', 'today', 'later', 'nodate']);
+});
+
+test('weekend rule: shown with tasks or with the toggle, never for past days', () => {
+  assert.deepEqual(keys('2026-12-07', { dues: new Set(['2026-12-12']) }).slice(-4), ['d:2026-12-11', 'd:2026-12-12', 'later', 'nodate']);
+  assert.deepEqual(keys('2026-12-07', { weekend: true }).slice(-5), ['d:2026-12-11', 'd:2026-12-12', 'd:2026-12-13', 'later', 'nodate']);
+  assert.deepEqual(keys('2026-12-13', { weekend: true }), ['overdue', 'today', 'later', 'nodate']); // Sunday: Sat is past
+  assert.deepEqual(keys('2026-12-12', { weekend: true }), ['overdue', 'today', 'tomorrow', 'later', 'nodate']); // Saturday: today and Sunday
+  assert.deepEqual(keys('2026-12-12'), ['overdue', 'today', 'later', 'nodate']); // today always shows, empty Sunday does not
+  assert.deepEqual(keys('2026-12-12', { dues: new Set(['2026-12-13']) }), ['overdue', 'today', 'tomorrow', 'later', 'nodate']);
+});
+
+test('Later starts the following Monday, whatever today is', () => {
+  for (const [day, from] of [['2026-12-07', '2026-12-14'], ['2026-12-10', '2026-12-14'], ['2026-12-13', '2026-12-14'], ['2026-12-14', '2026-12-21']]) {
+    assert.equal(L.boardColumns(L.parse(day)).find((c) => c.key === 'later').from, from, day);
+  }
+});
+
+test('hiding Later / No date drops both columns', () => {
+  assert.deepEqual(keys('2026-12-07', { showLater: false }), ['overdue', 'today', 'tomorrow', 'd:2026-12-09', 'd:2026-12-10', 'd:2026-12-11']);
+});
+
+test('boardKey puts every due date in exactly one existing column', () => {
+  const today = L.parse('2026-12-10'); // Thursday
+  assert.equal(L.boardKey(null, today), 'nodate');
+  assert.equal(L.boardKey('2026-12-09', today), 'overdue');
+  assert.equal(L.boardKey('2026-12-10', today), 'today');
+  assert.equal(L.boardKey('2026-12-11', today), 'tomorrow');
+  assert.equal(L.boardKey('2026-12-12', today), 'd:2026-12-12');
+  assert.equal(L.boardKey('2026-12-13', today), 'd:2026-12-13');
+  assert.equal(L.boardKey('2026-12-14', today), 'later');
+  assert.equal(L.boardKey('2027-03-01', today), 'later');
+  // Sunday: tomorrow is Monday, which is Later
+  assert.equal(L.boardKey('2026-12-14', L.parse('2026-12-13')), 'later');
+  // every date for 60 days has a column when weekend is shown
+  for (let i = -5; i < 60; i++) {
+    const d = L.iso(L.add(today, i));
+    const cols = new Set(L.boardColumns(today, { weekend: true }).map((c) => c.key));
+    assert.ok(cols.has(L.boardKey(d, today)), d);
+  }
+});
+
+test('dropping on a column sets its date', () => {
+  const today = L.parse('2026-12-07');
+  const col = (k) => L.boardColumns(today, { weekend: true }).find((c) => c.key === k);
+  assert.equal(L.dueForColumn(col('today'), today), '2026-12-07');
+  assert.equal(L.dueForColumn(col('tomorrow'), today), '2026-12-08');
+  assert.equal(L.dueForColumn(col('d:2026-12-10'), today), '2026-12-10');
+  assert.equal(L.dueForColumn(col('nodate'), today), null);
+  assert.equal(L.dueForColumn(col('overdue'), today), undefined);
+  assert.ok(L.dueForColumn(col('later'), today) >= '2026-12-14');
+});

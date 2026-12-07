@@ -260,5 +260,19 @@ class SidebarCssTests(unittest.TestCase):
         self.assertNotIn("padding-left:var(--side-w)", outside)
 
 
+
+class OpaquePanelsTests(unittest.TestCase):
+    css = (Path(__file__).parent / "static" / "app.css").read_text()
+
+    def test_settings_panel_and_sheets_never_use_glass(self):
+        import re
+        for sel, body in re.findall(r"([^{}]+)\{([^{}]*(?:backdrop-filter|--glass-bg)[^{}]*)\}", self.css):
+            if "backdrop-filter:none" in body:
+                continue
+            self.assertNotRegex(sel, r"\.set\b|\.sheet\b", sel)
+        self.assertRegex(self.css, r"\.set\{[^}]*background:var\(--card\)")
+        self.assertRegex(self.css, r"\.sheet\{background:var\(--card\)")
+
+
 if __name__ == "__main__":
     unittest.main()

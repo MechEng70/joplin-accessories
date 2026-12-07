@@ -22,9 +22,6 @@
 
   const ME = 'Jason';
   const VIEWS = ['today', 'board', 'plan'];
-  const COLS = [['overdue', 'Overdue'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'This week'], ['later', 'Later'], ['nodate', 'No date']];
-  const SHORT = { overdue: 'Overdue', today: 'Today', tomorrow: 'Tmrw', week: 'Week', later: 'Later', nodate: 'No date' };
-  const BK = COLS.map((c) => c[0]);
   const UNDO_MS = 4000;
   const STALE_MS = 5 * 60 * 1000;
   const NB_DEFAULT_COLOR = '#888780'; // allow-color: default for a notebook with no color set (user data)
@@ -212,12 +209,12 @@
     return `<span class="mi">${fmt(parse(t.due), n <= 6 ? { weekday: 'short' } : SHORT_DATE)}</span>`;
   }
 
-  function cardHTML(t) {
+  function cardHTML(t, hideDue) {
     const others = t.owners.includes(ME) ? '' : `<span class="mi">${esc(t.owners.join(', '))}</span>`;
     return `<article class="card${t.done ? ' done' : ''}" data-id="${esc(t.id)}">
       <button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : ''}></button>
       <div class="tx">${mdInline(t.title)}</div>
-      <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${whenHTML(t)}</div>
+      <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${hideDue && t.due ? '' : whenHTML(t)}</div>
       <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button></div>
     </article>`;
   }
@@ -259,34 +256,54 @@
     if (k === 'today') return fmt(t, SHORT_DATE);
     if (k === 'tomorrow') return fmt(add(t, 1), SHORT_DATE);
     if (k === 'week') return `${fmt(add(t, 2), { month: 'short', day: 'numeric' })} – ${fmt(add(t, 6), { day: 'numeric' })}`;
-    if (k === 'later') return `From ${fmt(add(t, 7), { month: 'short', day: 'numeric' })}`;
     return '';
   }
   const COL_NOTE = { overdue: 'Drag right to reschedule', nodate: 'Drop here to clear the date' };
 
+  // Board columns for today, with the per-device toggles applied. Weekend days show
+  // only when they have tasks (in the current filter) or "Show weekend" is on.
+  function boardCols(v) {
+    const dues = new Set((v || filtered()).filter((t) => t.due).map((t) => t.due));
+    return L.boardColumns(S.today, { dues, weekend: !!P.weekend, showLater: P.bdLater !== false });
+  }
+  const colName = (c) => c.kind === 'overdue' ? 'Overdue' : c.kind === 'later' ? 'Later' : c.kind === 'nodate' ? 'No date'
+    : c.key === 'today' ? 'Today' : c.key === 'tomorrow' ? 'Tomorrow' : fmt(parse(c.date), SHORT_DATE);
+  const colHint = (c) => c.kind === 'later' ? 'From ' + fmt(parse(c.from), SHORT_DATE)
+    : c.key === 'today' || c.key === 'tomorrow' ? fmt(parse(c.date), SHORT_DATE) : '';
+  const colShort = (c) => c.kind === 'day' && c.key !== 'today' && c.key !== 'tomorrow' ? fmt(parse(c.date), { weekday: 'short' })
+    : c.key === 'tomorrow' ? 'Tmrw' : colName(c);
+
   function renderBoard() {
     const v = filtered();
-    const by = (k) => v.filter((t) => bucketOf(t) === k);
-    setPills($('bpick'), COLS.map(([k]) =>
-      `<button data-bk="${k}" aria-pressed="${k === S.mbucket}">${SHORT[k]}<b class="num">${by(k).length}</b></button>`).join(''), 'b:' + S.mbucket);
+    const cols = boardCols(v);
+    const by = (k) => v.filter((t) => L.boardKey(t.due, S.today) === k);
+    if (!cols.some((c) => c.key === S.mbucket)) S.mbucket = 'today';
+    $('btool').innerHTML =
+      `<button class="chip" data-bpref="weekend" aria-pressed="${!!P.weekend}">Show weekend</button>` +
+      `<button class="chip" data-bpref="later" aria-pressed="${P.bdLater !== false}">Later / No date</button>`;
+    setPills($('bpick'), cols.map((c) =>
+      `<button data-bk="${c.key}" aria-pressed="${c.key === S.mbucket}">${esc(colShort(c))}<b class="num">${by(c.key).length}</b></button>`).join(''), 'b:' + S.mbucket + ':' + cols.length);
     const grid = $('bgrid');
     const keep = grid.scrollLeft;
-    grid.innerHTML = COLS.map(([k, name]) => {
-      const items = by(k);
-      const dated = ['today', 'tomorrow', 'week', 'later'].includes(k);
+    grid.style.gridTemplateColumns = `repeat(${cols.length},minmax(200px,1fr))`;
+    grid.innerHTML = cols.map((c) => {
+      const items = by(c.key);
       const openN = open(items).length;
-      return `<section class="col ${k}${k === S.mbucket ? ' active' : ''}">
-        <header><h2>${name}${dated ? `<small>${colHeaderHint(k)}</small>` : ''}</h2><span class="n num">${items.length}</span></header>
-        ${!dated ? `<div class="hint">${COL_NOTE[k]}</div>` : ''}
-        <div class="list" data-col="${k}">${items.map(cardHTML).join('')}</div>
-        ${k === 'overdue' && openN > 1 ? `<button class="bulk" data-bulk>Move all ${openN} to tomorrow</button>` : ''}
+      const hint = colHint(c);
+      const day = c.kind === 'day';
+      return `<section class="col ${c.kind} ${c.key === 'today' || c.key === 'tomorrow' ? c.key : ''}${c.key === S.mbucket ? ' active' : ''}">
+        <header><h2>${esc(colName(c))}${hint ? `<small>${esc(hint)}</small>` : ''}</h2><span class="n num">${items.length}</span></header>
+        ${COL_NOTE[c.kind] ? `<div class="hint">${COL_NOTE[c.kind]}</div>` : ''}
+        <div class="list" data-col="${c.key}">${items.map((t) => cardHTML(t, day)).join('')}</div>
+        ${c.kind === 'overdue' && openN > 1 ? `<button class="bulk" data-bulk>Move all ${openN} to tomorrow</button>` : ''}
       </section>`;
     }).join('');
     grid.scrollLeft = keep;
     grid.querySelectorAll('.list[data-col]').forEach((el) => makeSortable(el, 'b', (t, to) => {
-      const k = to.dataset.col;
-      if (k === 'overdue' || k === bucketOf(t)) return false;
-      change([{ task: t, op: 'due', due: L.dueForBucket(k, S.today) }], 'Moved to ' + COLS.find((c) => c[0] === k)[1]);
+      const col = cols.find((c) => c.key === to.dataset.col);
+      const due = col && L.dueForColumn(col, S.today);
+      if (due === undefined || to.dataset.col === L.boardKey(t.due, S.today)) return false;
+      change([{ task: t, op: 'due', due }], 'Moved to ' + colName(col));
       return true;
     }));
   }
@@ -500,6 +517,12 @@
     if (!e.target.closest('#set,#gear')) { $('set').style.display = 'none'; $('gear').setAttribute('aria-expanded', 'false'); }
     const bk = e.target.closest('[data-bk]');
     if (bk) { S.mbucket = bk.dataset.bk; return render(); }
+    const bp = e.target.closest('[data-bpref]');
+    if (bp) {
+      if (bp.dataset.bpref === 'weekend') P.weekend = !P.weekend; else P.bdLater = P.bdLater === false;
+      saveP();
+      return render();
+    }
     const dk = e.target.closest('[data-dk]');
     if (dk) { S.mday = dk.dataset.dk; return render(); }
     const ow = e.target.closest('[data-owner]');
@@ -771,9 +794,10 @@
   function swipe(dir) { // dir > 0: finger moved left, go forward
     if (S.view === 'today') { if (dir > 0) openTab('board'); return; }
     if (S.view === 'board') {
-      const i = BK.indexOf(S.mbucket) + dir;
+      const order = boardCols().map((c) => c.key);
+      const i = order.indexOf(S.mbucket) + dir;
       if (i < 0) return openTab('today');
-      if (i < BK.length) { S.mbucket = BK[i]; render(); }
+      if (i < order.length) { S.mbucket = order[i]; render(); }
       return;
     }
     const order = ['', ...planDays().map(iso)];

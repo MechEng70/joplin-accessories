@@ -36,6 +36,45 @@
     }
   }
 
+  // ── Board columns ──────────────────────────────────────────────────────────
+  // Overdue, one column per remaining day of this week (today through Sunday), then
+  // Later (from the following Monday) and No date. Sat/Sun show only when they have
+  // tasks, or when o.weekend is on; today always shows. o.dues: Set of ISO dates that
+  // have tasks. o.showLater === false drops Later and No date.
+  function boardColumns(today, o) {
+    o = o || {};
+    const dues = o.dues || new Set();
+    const sunday = add(monday(today), 6);
+    const cols = [{ key: 'overdue', kind: 'overdue' }];
+    for (let d = today; diffDays(d, sunday) >= 0; d = add(d, 1)) {
+      const n = diffDays(today, d), dow = d.getDay();
+      if (n > 0 && (dow === 0 || dow === 6) && !o.weekend && !dues.has(iso(d))) continue;
+      cols.push({ key: n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'd:' + iso(d), kind: 'day', date: iso(d), n });
+    }
+    if (o.showLater !== false) {
+      cols.push({ key: 'later', kind: 'later', from: iso(add(sunday, 1)) });
+      cols.push({ key: 'nodate', kind: 'nodate' });
+    }
+    return cols;
+  }
+
+  // Which Board column a due date (ISO or null) belongs to. Every task has exactly one.
+  function boardKey(dueIso, today) {
+    if (!dueIso) return 'nodate';
+    const n = diffDays(today, parse(dueIso));
+    if (n < 0) return 'overdue';
+    if (diffDays(add(monday(today), 6), parse(dueIso)) > 0) return 'later';
+    return n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'd:' + dueIso;
+  }
+
+  // Due date a drop on a Board column sets, or undefined if the column takes no drops.
+  function dueForColumn(col, today) {
+    if (col.kind === 'day') return col.date;
+    if (col.kind === 'later') return iso(add(today, 14));
+    if (col.kind === 'nodate') return null;
+    return undefined;
+  }
+
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // Task title to safe HTML: escape first, then allow bold, italic and code.
@@ -243,7 +282,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
