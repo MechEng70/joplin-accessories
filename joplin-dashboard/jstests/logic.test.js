@@ -609,3 +609,14 @@ test('a second batch is its own undo step', () => {
   assert.deepEqual(h.q.undoLast().map((i) => i.id).sort(), ['b', 'c']);
   assert.equal(h.q.has('a'), true);
 });
+
+test('Assign all shown button is live with unassigned tasks and disabled without', () => {
+  const t = (id, owners, extra) => ({ id, note_id: 'n', owners, done: false, ...extra });
+  const live = L.bulkButton([t('a', ['Unassigned']), t('b', ['Unassigned']), t('c', ['Katie'])]);
+  assert.deepEqual(live, { disabled: false, label: 'Assign all shown to…', count: 2 });
+  for (const list of [[], [t('c', ['Katie'])], [t('d', ['Unassigned'], { done: true })], [t('todo-1', ['Unassigned'])]]) {
+    const b = L.bulkButton(list);
+    assert.equal(b.disabled, true);
+    assert.equal(b.label, 'Nothing to assign');
+  }
+});

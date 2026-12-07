@@ -177,6 +177,11 @@
 
   // New owner list for a task after a change, shown at once while the write is held for undo.
   // Mirrors the server: 'set' replaces all, 'replace' swaps one name, 'add' appends one.
+  // "Assign all shown to…" in the Unassigned view: live when something can be assigned, else disabled.
+  function bulkButton(tasks) {
+    const n = bulkTargets(tasks).tasks.length;
+    return n ? { disabled: false, label: 'Assign all shown to…', count: n } : { disabled: true, label: 'Nothing to assign', count: 0 };
+  }
   function applyOwnerChange(owners, mode, old, name) {
     const key = (n) => String(n).trim().toLowerCase();
     const dedupe = (list) => { const seen = new Set(); return list.filter((n) => !seen.has(key(n)) && seen.add(key(n))); };
@@ -401,7 +406,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, knownPeople, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, knownPeople, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

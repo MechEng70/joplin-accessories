@@ -558,7 +558,7 @@
     const { tasks, native } = L.bulkTargets(filtered());
     return runBulkOwner({ tasks, reassign: [], native, pickTitle: 'Assign all shown to…', verb: 'Assign all shown' });
   }
-  $('bulkAssign').onclick = bulkAssign;
+  $('bulkAssign').onclick = () => bulkAssign().catch((e) => note('Could not start: ' + e.message));
 
   const hiddenOwners = () => (S.data && S.data.hidden_owners) || [];
 
@@ -594,7 +594,10 @@
     el.hidden = !(person || cleanup);
     const sum = S.owner ? L.ownerSummary(filtered(true), S.owner, S.today) : { open: 0, overdue: 0 };
     $('ohtxt').textContent = S.owner ? L.ownerLine(S.owner, sum) + (cleanup ? ' · need an owner' : '') : '';
-    $('bulkAssign').hidden = !(cleanup && canWrite() && L.bulkTargets(filtered()).tasks.length);
+    const bb = L.bulkButton(filtered());
+    $('bulkAssign').hidden = !(cleanup && canWrite());
+    $('bulkAssign').disabled = bb.disabled;
+    $('bulkAssign').textContent = bb.label;
   }
 
   // Never scrolls the page: the scroll position is put back after every redraw.
