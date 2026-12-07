@@ -1,0 +1,21 @@
+# Tasks, round 2
+
+One task at a time. Commit as `T<n>: ...`, run `./check.sh`, stop with a summary and what to click. Test-first for logic. Each task says where to look so a fresh session can start cold. Read `TECH-DESIGN.md` first.
+
+| ID | Item | Task | Done when |
+|---|---|---|---|
+| T11 | 0 | Tokenize CSS. Move every color/font/radius/shadow/border/blur into `:root` tokens; Brand Light and Brand Dark as `static/themes/*.json`; `themes.py` validate + `/api/themes`; `theme.js` applier; no-hard-coded-color check in `check.sh`. Look identical to today. | Visual parity both schemes; theme validation tests pass |
+| T12 | 0 | Orbit theme, vendored Cormorant Garamond (+OFL), glass on major panels, glow borders, `[data-glass]`, reduced-motion fallback | Orbit selectable; blur only on panels; contrast test passes for all 3 |
+| T13 | 0 | Appearance sheet: theme picker w/ live preview, accent, glass, density, background (solid/gradient/image), tint, blur, upload/list/delete endpoints, contrast warning + auto text, custom themes from `/data/themes/` with warnings | All prefs persist per device; bad theme file skipped with warning; upload rejects >3 MB and non-images |
+| T14 | 0 | Desktop sidebar nav (>1000px, setting), tab bar stays on phone | Sidebar toggles; hidden at <=1000px |
+| T15 | 1 | Reproduce owner-count bug with failing test; `Logic.partition`; fix views and counts; Plan "Later" lane | Chip count == tasks visible in Board; tests |
+| T16 | 2, 6, 7-hide | Owner model: split tokens, alias map at read, hidden owners; chip order; person header | Chip order matches; hidden owners only under Everyone |
+| T17 | 3 | `task_edit.set_owner`, `/api/task/owner`, Assign picker (people, New name...), queue + undo + 409; "Assign all shown to..." via bulk flow | Owner written, due/tid kept; bulk confirm lists counts and notes |
+| T18 | 4 | Open in Joplin: desktop link, phone read-only note sheet with highlight and Copy link; `/api/note/<id>` | Works on both widths |
+| T19 | 5 | People tab, `Logic.peopleGroups`, Unassigned first, phone accordion, same card actions | Groups, counts, order as spec |
+| T20 | 7 | Merge: plan/apply/undo endpoints, `owner_changes.jsonl`, preview + progress + skipped list UI, Undo last merge; Settings > People with hide list | Tests: token replace, shared owners, preview counts, 409 skip, undo from log |
+| T21 | 8 | Today: greeting, live clock, KPI strip (clickable), Highest-impact card | KPIs jump to right view/filter |
+| T22 | 9 | Phone pass: card actions + ⋯ menu, sheets for Appearance/People/Assign/confirms, KPI scroller, 4 tabs, 44px targets, glass default off, 390px checks in light and dark | Screenshots in `docs/design/shots/` |
+| T23 | all | README token list + theme how-to, runbook/deploy notes, final check | `./check.sh` green; README updated |
+
+Review order: T11 first because it changes all styling. Stop for your review after T11 and again after T14.
