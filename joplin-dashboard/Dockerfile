@@ -1,0 +1,38 @@
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# OS time zone database, so TZ also applies to the process clock and logs
+# (the app itself uses zoneinfo + the tzdata pip package).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tzdata \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt gunicorn
+
+COPY joplin_dashboard.py task_parser.py dashboard.html ./
+
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
+ && mkdir /data && chown app /data
+USER app
+
+# Container defaults. Secrets (JOPLIN_TOKEN, GCAL_ICAL_URL, DASHBOARD_KEY) are
+# passed at run time with -e / --env-file, never baked into the image.
+ENV TZ=America/New_York \
+    BIND_HOST=0.0.0.0 \
+    PORT=5050 \
+    SETTINGS_FILE=/data/settings.json
+VOLUME /data
+EXPOSE 5050
+
+HEALTHCHECK --interval=60s --timeout=5s --start-period=10s \
+  CMD python -c "import os,urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ[\"PORT\"]}/', timeout=4)"
+
+# One worker so the 5-minute Joplin cache is shared; threads for concurrency.
+# No access log: it would record /login?key=... query strings.
+CMD ["sh", "-c", "exec gunicorn --bind \"$BIND_HOST:$PORT\" --workers 1 --threads 4 --timeout 60 joplin_dashboard:app"]

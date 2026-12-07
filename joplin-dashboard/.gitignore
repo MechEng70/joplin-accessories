@@ -1,0 +1,13 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Caches / local
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+settings.json.bak*
+dashboard.log

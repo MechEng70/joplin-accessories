@@ -1,0 +1,20 @@
+# Secrets and local state — never in the image
+.env
+.env.*
+settings.json
+settings.json.bak*
+# VCS, caches, local-only files
+.git
+.gitignore
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+memory/
+joplin_dashboard_mockup.html
+launch_dashboard.sh
+dashboard.log
+test_dashboard.py
+Dockerfile
+.dockerignore

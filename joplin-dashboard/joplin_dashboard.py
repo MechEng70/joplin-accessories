@@ -1,0 +1,807 @@
+#!/usr/bin/env python3
+"""Joplin Dashboard — Flask server."""
+
+import functools
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import threading
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import requests
+from dotenv import load_dotenv
+from flask import Flask, jsonify, redirect, request, send_from_directory
+
+import task_parser as tp
+
+try:
+    import icalendar
+    import recurring_ical_events
+    HAS_ICAL = True
+except ImportError:
+    HAS_ICAL = False
+
+load_dotenv(Path(__file__).parent / ".env")
+
+# static_folder=None: never expose the project dir (.env, settings.json) over HTTP.
+app = Flask(__name__, static_folder=None)
+
+JOPLIN_TOKEN = os.getenv("JOPLIN_TOKEN", "")
+JOPLIN_BASE = os.getenv("JOPLIN_URL", "http://localhost:41184").rstrip("/")
+GCAL_ICAL_URL = os.getenv("GCAL_ICAL_URL", "")
+TZ_NAME = os.getenv("TZ") or "America/New_York"
+BIND_HOST = os.getenv("BIND_HOST", "127.0.0.1")
+PORT = int(os.getenv("PORT", "5050"))
+TZ = ZoneInfo(TZ_NAME)
+TASK_CACHE_SECONDS = int(os.getenv("TASK_CACHE_SECONDS", "300"))
+# Root notebooks whose tasks are ignored (same default as joplin_task_sync.py).
+EXCLUDED_NOTEBOOKS = {
+    n.strip() for n in
+    os.getenv("EXCLUDED_NOTEBOOKS", ",".join(sorted(tp.EXCLUDED_ROOT_NOTEBOOKS))).split(",")
+    if n.strip()
+}
+
+# Optional. When set, write endpoints need the cookie that /login?key=<key> sets.
+DASHBOARD_KEY = os.getenv("DASHBOARD_KEY", "")
+AUTH_COOKIE = "dashboard_auth"
+AUTH_COOKIE_MAX_AGE = 400 * 24 * 3600  # browsers cap cookie lifetime at 400 days
+
+SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE") or Path(__file__).parent / "settings.json")
+
+DEFAULT_COLORS = [
+    "#1D9E75", "#D85A30", "#378ADD", "#7F77DD", "#BA7517",
+    "#E24B4A", "#4EAB7B", "#5C9BD6", "#A26AB0", "#E8A838",
+]
+
+CAL_DEFAULT_COLOR = "#378ADD"
+
+_META_PAREN_RE = re.compile(r'\s*\([^)]*(?:Owner:|Due:)[^)]*\)\s*$', re.IGNORECASE)
+
+# Notes joplin_task_sync.py generates from the source notes (task lists, kanban
+# and weekly boards). Their checkboxes duplicate source tasks, so skip them.
+GENERATED_NOTE_TITLES = (
+    {tp.TASK_LIST_TITLE, tp.KANBAN_TITLE, tp.WEEKLY_BOARD_TITLE} | tp.EXCLUDED_NOTE_TITLES
+)
+NOTE_FIELDS = "id,title,body,parent_id,updated_time,is_todo,todo_due,todo_completed"
+
+
+# ── Error scrubbing ──────────────────────────────────────────────────────────
+
+_TOKEN_PARAM_RE = re.compile(r'token=[^&\s]+')
+
+
+def safe_err(e):
+    """Exception text safe to send to the browser: no Joplin token, no iCal URL."""
+    msg = _TOKEN_PARAM_RE.sub("token=***", str(e))
+    if JOPLIN_TOKEN:
+        msg = msg.replace(JOPLIN_TOKEN, "***")
+    if GCAL_ICAL_URL:
+        msg = msg.replace(GCAL_ICAL_URL, "<calendar feed>")
+    return msg
+
+
+class _RedactLoginKey(logging.Filter):
+    """Keep /login?key=... out of the request log."""
+    _re = re.compile(r'([?&]key=)[^&\s"]*')
+
+    def filter(self, record):
+        msg = record.getMessage()
+        if "key=" in msg:
+            record.msg, record.args = self._re.sub(r"\1***", msg), ()
+        return True
+
+
+logging.getLogger("werkzeug").addFilter(_RedactLoginKey())
+
+
+# ── Write authorization ──────────────────────────────────────────────────────
+
+def _auth_cookie_value():
+    # Derived from the key, so the cookie never contains the key itself;
+    # changing DASHBOARD_KEY logs every device out.
+    return hmac.new(DASHBOARD_KEY.encode(), b"joplin-dashboard-auth-v1", hashlib.sha256).hexdigest()
+
+
+def can_write():
+    """True if this request may change data. Always true when DASHBOARD_KEY is unset."""
+    if not DASHBOARD_KEY:
+        return True
+    return hmac.compare_digest(request.cookies.get(AUTH_COOKIE, ""), _auth_cookie_value())
+
+
+def _same_origin():
+    origin = request.headers.get("Origin", "")
+    return bool(origin) and urlsplit(origin).netloc == request.host
+
+
+def require_write_auth(view):
+    """Guard for every endpoint that changes data (Joplin notes or settings).
+    With DASHBOARD_KEY set: needs the auth cookie and a same-host Origin header."""
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        if DASHBOARD_KEY and not (can_write() and _same_origin()):
+            return jsonify({"ok": False, "error": "Not authorized (read-only)"}), 403
+        return view(*args, **kwargs)
+    return wrapper
+
+
+# ── Settings ──────────────────────────────────────────────────────────────────
+
+def load_settings():
+    if SETTINGS_FILE.exists():
+        with open(SETTINGS_FILE) as f:
+            return json.load(f)
+    return {"notebooks": {}}
+
+
+def save_settings(data):
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(SETTINGS_FILE, "w") as f:
+        json.dump(data, f, indent=2)
+
+
+# ── Task text helpers ─────────────────────────────────────────────────────────
+
+def clean_task_text(text):
+    """Strip trailing (Owner: X, Due: Y) metadata from task text."""
+    return _META_PAREN_RE.sub('', text).strip() or text.strip()
+
+
+def due_from_text(text):
+    """Due date (a calendar date, no time) from task text, or None."""
+    iso = tp._normalize_date(tp.extract_due(text))
+    return date.fromisoformat(iso) if iso else None
+
+
+def local_today(now=None):
+    """Today's date in TZ (never the server's local zone or UTC)."""
+    return (now or datetime.now(TZ)).astimezone(TZ).date()
+
+
+def ms_to_local_date(ms):
+    """Joplin timestamps are Unix ms; the calendar date they fall on in TZ."""
+    return datetime.fromtimestamp(ms / 1000, TZ).date()
+
+
+# ── Joplin helpers ────────────────────────────────────────────────────────────
+
+RETRY_DELAYS = (0.5, 1, 2)  # seconds between retries while Joplin's DB is locked
+
+
+def _db_locked(text):
+    t = text.lower()
+    return "sqlite_busy" in t or "database is locked" in t
+
+
+def joplin_request(method, path, params=None, json_body=None, timeout=15):
+    """Call the Joplin data API. Retries with short backoff on SQLITE_BUSY /
+    "database is locked" (a headless Joplin CLI's sync briefly locks its DB)."""
+    params = {**(params or {}), "token": JOPLIN_TOKEN}
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            resp = requests.request(method, f"{JOPLIN_BASE}/{path}", params=params,
+                                    json=json_body, timeout=timeout)
+            resp.raise_for_status()
+            return resp.json() if resp.content else None
+        except requests.RequestException as e:
+            detail = f"{e} {getattr(e.response, 'text', '') or ''}"
+            if delay is None or not _db_locked(detail):
+                raise
+            time.sleep(delay)
+
+
+def joplin_check():
+    """Connectivity + token check (/ping is unauthenticated, so it proves less)."""
+    joplin_request("GET", "notes", {"limit": 1, "fields": "id"}, timeout=5)
+
+
+def joplin_paginated(endpoint, extra=None):
+    items, page = [], 1
+    while True:
+        data = joplin_request("GET", endpoint, {**(extra or {}), "limit": 100, "page": page})
+        if isinstance(data, list):
+            items.extend(data)
+            break
+        items.extend(data.get("items", []))
+        if not data.get("has_more", False):
+            break
+        page += 1
+    return items
+
+
+_snapshot = {"at": 0.0, "fetched_at": None, "folders": None, "notes": None}
+_snapshot_lock = threading.Lock()
+
+
+def joplin_snapshot(force=False):
+    """All folders and notes (with bodies), cached for TASK_CACHE_SECONDS."""
+    with _snapshot_lock:
+        fresh = time.monotonic() - _snapshot["at"] < TASK_CACHE_SECONDS
+        if force or _snapshot["notes"] is None or not fresh:
+            joplin_check()
+            folders = joplin_paginated("folders", {"fields": "id,title,parent_id"})
+            notes = joplin_paginated("notes", {"fields": NOTE_FIELDS})
+            _snapshot.update(at=time.monotonic(), fetched_at=datetime.now(TZ),
+                             folders=folders, notes=notes)
+        return dict(_snapshot)
+
+
+def invalidate_snapshot():
+    with _snapshot_lock:
+        _snapshot["notes"] = None
+
+
+def folder_chains(folders):
+    """folder id → list of folders from the root down to that folder."""
+    by_id = {f["id"]: f for f in folders}
+    chains = {}
+
+    def chain(fid, seen):
+        if fid in chains:
+            return chains[fid]
+        f = by_id.get(fid)
+        if f is None or fid in seen:  # missing parent, or a cycle
+            return []
+        seen.add(fid)
+        chains[fid] = chain(f.get("parent_id") or "", seen) + [f]
+        return chains[fid]
+
+    for fid in by_id:
+        chain(fid, set())
+    return chains
+
+
+def extract_tasks(notes, folders):
+    """Checkbox tasks from note bodies, plus native Joplin to-dos (is_todo=1)."""
+    chains = folder_chains(folders)
+    tasks, seen_tids = [], set()
+    for note in notes:
+        if note.get("title") in GENERATED_NOTE_TITLES:
+            continue
+        chain = chains.get(note.get("parent_id") or "", [])
+        if chain and chain[0]["title"] in EXCLUDED_NOTEBOOKS:
+            continue
+        base = {
+            "note_id":    note["id"],
+            "note_title": note.get("title", ""),
+            "root_id":    chain[0]["id"] if chain else "",
+            "path":       " / ".join(f["title"] for f in chain),
+        }
+        if note.get("is_todo"):
+            tasks.append({**base,
+                "tid":     f"todo-{note['id']}",
+                "text":    note.get("title", ""),
+                "checked": bool(note.get("todo_completed")),
+                "due":     ms_to_local_date(note["todo_due"]) if note.get("todo_due") else None,
+            })
+        for t in tp.parse_tasks(note.get("body") or ""):
+            tid = t["tid"]
+            if tid in seen_tids:
+                continue  # same task copied into another note: count once
+            if tid:
+                seen_tids.add(tid)
+            else:  # not yet tagged by joplin_task_sync.py
+                tid = f"line-{note['id']}-{t['line_index']}"
+            tasks.append({**base,
+                "tid":        tid,
+                "text":       t["text"],
+                "checked":    t["checked"],
+                "line_index": t["line_index"],
+                "due":        due_from_text(t["text"]),
+            })
+    return tasks
+
+
+def reconcile_stale_notebooks(settings, live_ids_by_title):
+    """Heal settings after Joplin reassigns notebook IDs (e.g. a reinstall/resync
+    that keeps notebook names but changes their IDs).
+
+    For each settings entry whose ID no longer exists in Joplin but whose label
+    matches a current live notebook, migrate its config (color, enabled, and any
+    calendar_keywords / calendar_domains) onto the live ID, then drop the orphan.
+    The orphan is treated as the pre-change source of truth, so its color wins.
+    Orphans with no live title match (a genuinely deleted notebook) are left
+    untouched. Returns True if anything changed.
+    """
+    nb_settings = settings.setdefault("notebooks", {})
+    live_ids = set(live_ids_by_title.values())
+    changed = False
+
+    for nid in [n for n in nb_settings if n not in live_ids]:
+        conf = nb_settings[nid]
+        live_id = live_ids_by_title.get(conf.get("label"))
+        if not live_id or live_id == nid:
+            continue  # notebook truly deleted, or ambiguous title → leave as-is
+
+        live_conf = nb_settings.setdefault(live_id, {})
+        if "color" in conf:
+            live_conf["color"] = conf["color"]
+        live_conf.setdefault("enabled", conf.get("enabled", True))
+        live_conf["label"] = conf.get("label", live_conf.get("label"))
+
+        for mapname in ("calendar_keywords", "calendar_domains"):
+            m = settings.get(mapname)
+            if m and nid in m:
+                m.setdefault(live_id, m.pop(nid))
+
+        del nb_settings[nid]
+        changed = True
+
+    return changed
+
+
+def get_notebooks(settings, folders_raw):
+    by_id = {f["id"]: f for f in folders_raw}
+
+    # True roots: parent_id empty or not in folder set
+    roots = [f for f in folders_raw if not (f.get("parent_id") or "").strip() or f.get("parent_id") not in by_id]
+
+    nb_settings = settings.setdefault("notebooks", {})
+
+    # Map live titles → IDs, dropping any title held by >1 live root (ambiguous,
+    # unsafe to auto-merge). Then migrate stale settings entries onto live IDs
+    # before we assign default colors, so migrated config isn't overwritten.
+    live_ids_by_title, dup_titles = {}, set()
+    for root in roots:
+        title = root["title"]
+        if title in live_ids_by_title:
+            dup_titles.add(title)
+        live_ids_by_title[title] = root["id"]
+    for title in dup_titles:
+        live_ids_by_title.pop(title, None)
+
+    changed = reconcile_stale_notebooks(settings, live_ids_by_title)
+    color_idx = len([v for v in nb_settings.values() if "color" in v])
+
+    notebooks = {}
+    for root in roots:
+        rid = root["id"]
+        if rid not in nb_settings:
+            nb_settings[rid] = {
+                "enabled": True,
+                "color": DEFAULT_COLORS[color_idx % len(DEFAULT_COLORS)],
+                "label": root["title"],
+            }
+            color_idx += 1
+            changed = True
+
+        conf = nb_settings[rid]
+        if conf.get("label") != root["title"]:
+            conf["label"] = root["title"]
+            changed = True
+
+        notebooks[rid] = {
+            "name":    root["title"],
+            "color":   conf.get("color", DEFAULT_COLORS[0]),
+            "icon":    "",
+            "enabled": conf.get("enabled", True),
+        }
+
+    if changed:
+        save_settings(settings)
+
+    return notebooks
+
+
+# ── Task classification ───────────────────────────────────────────────────────
+
+def classify_tasks(tasks, notebooks, enabled_nb_ids, today):
+    # End of the current calendar week (Sunday); if today is Sunday, show through next Sunday
+    days_to_sunday = (6 - today.weekday()) % 7 or 7
+    w_end = today + timedelta(days=days_to_sunday)
+    nw_start = w_end + timedelta(days=1)   # Next Monday
+    nw_end   = nw_start + timedelta(days=6)  # Next Sunday
+    look_back = today - timedelta(days=today.weekday())  # Monday of current week
+    completed_w_end = w_end  # Sunday of current week
+
+    today_list, overdue_list, week_map, next_week_map, future_map = [], [], {}, {}, {}
+    completed_by_nb: dict[str, int] = {}  # nb_name → completed count
+
+    for task in tasks:
+        root_nb_id = task["root_id"]
+        if root_nb_id not in enabled_nb_ids:
+            continue
+        due_date = task["due"]
+        if not due_date:
+            continue
+
+        nb = notebooks.get(root_nb_id, {"name": "Other", "color": "#888780", "icon": ""})
+
+        if task["checked"]:
+            if look_back <= due_date <= completed_w_end:
+                nb_name = nb.get("name", "Other")
+                completed_by_nb[nb_name] = completed_by_nb.get(nb_name, 0) + 1
+            continue
+
+        raw_text = task["text"]
+        task_obj = {
+            "id":             task["note_id"],
+            "tid":            task["tid"],
+            "title":          clean_task_text(raw_text),
+            "priority":       0,
+            "notebook_id":    root_nb_id,
+            "notebook_name":  nb.get("name", "Other"),
+            "notebook_path":  task["path"] or nb.get("name", "Other"),
+            "notebook_color": nb.get("color", "#888780"),
+            "notebook_icon":  nb.get("icon", ""),
+            "owners":         tp.extract_owners(raw_text),
+            "overdue":        False,
+            "overdue_days":   0,
+        }
+
+        if due_date < today:
+            task_obj["overdue"] = True
+            task_obj["overdue_days"] = (today - due_date).days
+            overdue_list.append(task_obj)
+        elif due_date == today:
+            today_list.append(task_obj)
+        elif today < due_date <= w_end:
+            ds = due_date.strftime("%Y-%m-%d")
+            week_map.setdefault(ds, []).append(task_obj)
+        elif nw_start <= due_date <= nw_end:
+            ds = due_date.strftime("%Y-%m-%d")
+            next_week_map.setdefault(ds, []).append(task_obj)
+        else:  # beyond next Sunday
+            ds = due_date.strftime("%Y-%m-%d")
+            future_map.setdefault(ds, []).append(task_obj)
+
+    overdue_list.sort(key=lambda t: -t["overdue_days"])
+    return today_list, overdue_list, week_map, next_week_map, future_map, 0, completed_by_nb
+
+
+def build_chart(today_list, overdue_list, week_map, completed_by_nb=None, notebooks=None):
+    all_tasks = today_list + overdue_list + [t for tasks in week_map.values() for t in tasks]
+    pending, colors = {}, {}
+    for task in all_tasks:
+        nb = task["notebook_name"]
+        pending[nb] = pending.get(nb, 0) + 1
+        colors[nb] = task["notebook_color"]
+
+    completed = completed_by_nb or {}
+
+    # Fill colors for notebooks that only appear in completed
+    if notebooks:
+        for nb_id, nb in notebooks.items():
+            nb_name = nb.get("name", "Other")
+            if nb_name not in colors:
+                colors[nb_name] = nb.get("color", "#888780")
+
+    all_nbs = set(pending.keys()) | set(completed.keys())
+    ordered = sorted(all_nbs, key=lambda nb: -(pending.get(nb, 0) + completed.get(nb, 0)))
+    return {
+        "labels":    [nb for nb in ordered],
+        "values":    [pending.get(nb, 0) for nb in ordered],
+        "completed": [completed.get(nb, 0) for nb in ordered],
+        "colors":    [colors.get(nb, "#888780") for nb in ordered],
+    }
+
+
+# ── Calendar ─────────────────────────────────────────────────────────────────
+
+def event_email_domains(event):
+    """Return set of lowercase domains from attendees + organizer."""
+    domains = set()
+    addresses = list(event.attendees)
+    org = event.get("ORGANIZER")
+    if org:
+        addresses.append(org)
+    for addr in addresses:
+        s = str(addr).lower()
+        if s.startswith("mailto:"):
+            s = s[7:]
+        if "@" in s:
+            domains.add(s.split("@")[1].split(">")[0].strip())
+    return domains
+
+
+def match_event_color(summary, email_domains, settings, notebooks):
+    s = summary.lower()
+    # Title keyword match (first wins)
+    for nb_id, keywords in settings.get("calendar_keywords", {}).items():
+        for kw in keywords:
+            if kw.lower() in s:
+                color = notebooks.get(nb_id, {}).get("color") or CAL_DEFAULT_COLOR
+                return color, nb_id
+    # Email domain match (first wins)
+    for nb_id, domains in settings.get("calendar_domains", {}).items():
+        for domain in domains:
+            if any(domain.lower() in ed for ed in email_domains):
+                color = notebooks.get(nb_id, {}).get("color") or CAL_DEFAULT_COLOR
+                return color, nb_id
+    return CAL_DEFAULT_COLOR, ""
+
+
+def fetch_calendar(today, settings, notebooks):
+    if not GCAL_ICAL_URL:
+        return {"today": [], "week_counts": {}, "week_events": {}}
+    if not HAS_ICAL:
+        return {"today": [], "week_counts": {}, "week_events": {},
+                "error": "Calendar libraries not installed (icalendar, recurring_ical_events)."}
+    try:
+        resp = requests.get(GCAL_ICAL_URL, timeout=15)
+        resp.raise_for_status()
+        cal = icalendar.Calendar.from_ical(resp.content)
+        window_start = datetime.combine(today, datetime.min.time(), TZ)  # midnight in TZ
+        events = recurring_ical_events.of(cal).between(window_start, window_start + timedelta(days=14))
+
+        week_counts: dict = {}
+        week_events: dict = {}
+
+        for event in events:
+            dtstart_prop = event.get("DTSTART")
+            if not dtstart_prop:
+                continue
+            dtstart = dtstart_prop.dt
+            dtend_prop = event.get("DTEND")
+            summary = str(event.get("SUMMARY", "Untitled"))
+
+            if isinstance(dtstart, datetime):
+                try:
+                    dtstart = dtstart.astimezone(TZ) if dtstart.tzinfo else dtstart
+                except Exception:
+                    pass
+                event_date = dtstart.date()
+                start_h = dtstart.hour + dtstart.minute / 60
+                if dtend_prop:
+                    dtend = dtend_prop.dt
+                    if isinstance(dtend, datetime):
+                        try:
+                            dtend = dtend.astimezone(TZ) if dtend.tzinfo else dtend
+                        except Exception:
+                            pass
+                        end_h = dtend.hour + dtend.minute / 60
+                    else:
+                        end_h = 24.0
+                else:
+                    end_h = min(start_h + 1.0, 24.0)
+            else:
+                event_date = dtstart
+                start_h, end_h = 0.0, 24.0
+
+            ds = event_date.strftime("%Y-%m-%d")
+            week_counts[ds] = week_counts.get(ds, 0) + 1
+            domains = event_email_domains(event)
+            color, color_key = match_event_color(summary, domains, settings, notebooks)
+            week_events.setdefault(ds, []).append({
+                "title":     summary,
+                "start_h":   round(start_h, 4),
+                "end_h":     round(end_h, 4),
+                "color":     color,
+                "color_key": color_key,
+                "all_day":   not isinstance(dtstart, datetime),
+            })
+
+        for ds in week_events:
+            week_events[ds].sort(key=lambda e: e["start_h"])
+
+        today_ds = today.strftime("%Y-%m-%d")
+        return {
+            "today":       week_events.get(today_ds, []),
+            "week_counts": week_counts,
+            "week_events": week_events,
+        }
+
+    except Exception as e:
+        return {"today": [], "week_counts": {}, "week_events": {},
+                "error": f"Calendar feed failed: {safe_err(e)}"}
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+
+@app.route("/")
+def index():
+    return send_from_directory(str(Path(__file__).parent), "dashboard.html")
+
+
+@app.route("/login")
+def login():
+    if not DASHBOARD_KEY:
+        return redirect("/")
+    if not hmac.compare_digest(request.args.get("key", "").encode(), DASHBOARD_KEY.encode()):
+        return "Invalid key", 403, {"Referrer-Policy": "no-referrer"}
+    resp = redirect("/")
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.set_cookie(AUTH_COOKIE, _auth_cookie_value(), max_age=AUTH_COOKIE_MAX_AGE,
+                    httponly=True, samesite="Strict", secure=request.is_secure)
+    return resp
+
+
+@app.route("/api/settings", methods=["GET"])
+def get_settings():
+    settings = load_settings()
+    return jsonify(settings)
+
+
+@app.route("/api/settings", methods=["POST"])
+@require_write_auth
+def post_settings():
+    data = request.get_json(force=True)
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "Invalid JSON"}), 400
+    save_settings(data)
+    return jsonify({"ok": True})
+
+
+def joplin_error_message(e):
+    if isinstance(e, requests.exceptions.ConnectionError):
+        return f"Cannot reach Joplin at {JOPLIN_BASE}. Is it running?"
+    if isinstance(e, requests.exceptions.Timeout):
+        return "Joplin API timed out."
+    if isinstance(e, requests.exceptions.HTTPError) and e.response is not None \
+            and e.response.status_code == 403:
+        return "Joplin rejected the API token (check JOPLIN_TOKEN)."
+    return f"Joplin error: {safe_err(e)}"
+
+
+def build_dashboard(force_refresh=False):
+    """Everything the dashboard shows. Raises if Joplin can't be read."""
+    snap = joplin_snapshot(force=force_refresh)
+    settings = load_settings()
+    notebooks = get_notebooks(settings, snap["folders"])
+
+    tasks = extract_tasks(snap["notes"], snap["folders"])
+    enabled_nb_ids = {nb_id for nb_id, nb in notebooks.items() if nb.get("enabled", True)}
+    today = local_today()
+    today_list, overdue_list, week_map, next_week_map, future_map, completed_today, completed_by_nb = \
+        classify_tasks(tasks, notebooks, enabled_nb_ids, today)
+    cal = fetch_calendar(today, settings, notebooks)
+    chart = build_chart(today_list, overdue_list, week_map, completed_by_nb, notebooks)
+
+    nb_info = {
+        nb_id: {"name": nb["name"], "color": nb["color"], "enabled": nb["enabled"]}
+        for nb_id, nb in notebooks.items()
+    }
+
+    return {
+        "connected":          True,
+        "todos_today":        today_list,
+        "todos_overdue":      overdue_list,
+        "todos_week":         week_map,
+        "todos_next_week":    next_week_map,
+        "todos_future":       future_map,
+        "metrics": {
+            "due_today":       len(today_list),
+            "due_week":        sum(len(v) for v in week_map.values()),
+            "overdue":         len(overdue_list),
+            "completed_today": completed_today,
+        },
+        "notebooks":  nb_info,
+        "calendar":   cal,
+        "chart":      chart,
+        "fetched_at": snap["fetched_at"].isoformat(),
+        "joplin_url": JOPLIN_BASE,
+        "tz":         TZ_NAME,
+        "today":      today.isoformat(),
+    }
+
+
+@app.route("/api/data")
+def api_data():
+    try:
+        data = build_dashboard(force_refresh=request.args.get("refresh") == "1")
+    except Exception as e:
+        return jsonify({"connected": False, "error": joplin_error_message(e)})
+    data["can_write"] = can_write()
+    return jsonify(data)
+
+
+def _plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def summarize(metrics, today_events, calendar_error=None):
+    """Compact counts + one-line summary (for widgets, Home Assistant, etc.)."""
+    timed = sorted((e for e in today_events if not e.get("all_day")), key=lambda e: e["start_h"])
+    first = None
+    if timed:
+        mins = round(timed[0]["start_h"] * 60)
+        first = f"{mins // 60:02d}:{mins % 60:02d}"
+    overdue, due_today, due_week = metrics["overdue"], metrics["due_today"], metrics["due_week"]
+
+    parts = [f"{overdue} overdue", f"{due_today} due today", f"{due_week} more this week"]
+    if calendar_error:
+        meetings = "calendar unavailable"
+    elif today_events:
+        meetings = _plural(len(today_events), "meeting") + (f", first at {first}" if first else "")
+    else:
+        meetings = "no meetings"
+    out = {
+        "overdue":        overdue,
+        "due_today":      due_today,
+        "due_week":       due_week,
+        "meetings_today": None if calendar_error else len(today_events),
+        "first_meeting":  first,
+        "summary":        ", ".join(parts) + "; " + meetings + ".",
+    }
+    if calendar_error:
+        out["calendar_error"] = calendar_error
+    return out
+
+
+@app.route("/api/summary")
+def api_summary():
+    try:
+        data = build_dashboard()
+    except Exception as e:
+        return jsonify({"error": joplin_error_message(e)}), 503
+    cal = data["calendar"]
+    return jsonify(summarize(data["metrics"], cal.get("today", []), cal.get("error")))
+
+
+def check_untagged_line(body, note_id, tid):
+    """Tick a task line that has no <!-- tid --> yet, identified by the line index
+    and text seen in the cached snapshot. Returns the new body, or None."""
+    snap = joplin_snapshot()
+    cached = next((t for t in extract_tasks(snap["notes"], snap["folders"])
+                   if t["note_id"] == note_id and t["tid"] == tid), None)
+    if cached is None:
+        return None
+    candidates = [t for t in tp.parse_tasks(body)
+                  if not t["checked"] and not t["tid"] and t["text"] == cached["text"]]
+    if not candidates:
+        return None
+    # Prefer the line where we saw it; otherwise it moved, so take the only match.
+    hit = next((t for t in candidates if t["line_index"] == cached["line_index"]), None)
+    if hit is None and len(candidates) == 1:
+        hit = candidates[0]
+    if hit is None:
+        return None
+    lines = body.splitlines(keepends=True)
+    lines[hit["line_index"]] = lines[hit["line_index"]].replace("- [ ] ", "- [x] ", 1)
+    return "".join(lines)
+
+
+@app.route("/api/task/complete", methods=["POST"])
+@require_write_auth
+def api_task_complete():
+    data = request.get_json(force=True, silent=True) or {}
+    tid = (data.get("tid") or "").strip()
+    note_id = (data.get("source_note_id") or "").strip()
+    if not tid or not note_id:
+        return jsonify({"ok": False, "error": "Missing tid or source_note_id"}), 400
+
+    if tid.startswith("todo-"):  # native Joplin to-do
+        try:
+            joplin_request("PUT", f"notes/{note_id}",
+                           json_body={"todo_completed": int(time.time() * 1000)})
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+        invalidate_snapshot()
+        return jsonify({"ok": True})
+
+    try:
+        note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,body"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
+
+    body = note.get("body", "")
+    if tid.startswith("line-"):
+        new_body = check_untagged_line(body, note_id, tid) or body
+    else:
+        new_body = re.sub(
+            r'- \[ \] ([^\n]*<!-- tid:' + re.escape(tid) + r' -->)',
+            r'- [x] \1',
+            body,
+        )
+    if new_body == body:
+        return jsonify({"ok": False, "error": "Task line not found in note body"}), 404
+
+    try:
+        joplin_request("PUT", f"notes/{note_id}", json_body={"body": new_body})
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+
+    invalidate_snapshot()
+    return jsonify({"ok": True})
+
+
+if __name__ == "__main__":
+    print(f"Dashboard → http://{BIND_HOST}:{PORT}  (Joplin: {JOPLIN_BASE}, TZ: {TZ_NAME})")
+    app.run(host=BIND_HOST, port=PORT, debug=False)

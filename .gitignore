@@ -36,3 +36,7 @@ desktop.ini
 *.swp
 *.swo
 *_launch.sh
+joplin-dashboard/.env
+joplin-dashboard/settings.json
+joplin-dashboard/*.log
+__pycache__/
