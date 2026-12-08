@@ -690,3 +690,25 @@ test('applyBulkLocal: owners shown at once for written notes, skipped lines unto
   assert.equal(n, 1);
   assert.deepEqual(all.map((t) => t.owners), [['Laura'], ['Unassigned'], ['Unassigned']]);
 });
+
+// ── Settings > People (T20) ─────────────────────────────────────────────────
+test('peopleList: counts every task incl. done, no Unassigned or me, hidden flagged', () => {
+  const t = [mk('1', ['Katie']), mk('2', ['Katie', 'Jason']), mk('3', ['Laura'], null, { done: true }), mk('4', ['Unassigned'])];
+  assert.deepEqual(L.peopleList(t, 'Jason', ['laura']), [
+    { name: 'Katie', count: 2, hidden: false }, { name: 'Laura', count: 1, hidden: true }]);
+});
+
+test('toggleHidden: adds once, removes any casing, keeps the rest', () => {
+  assert.deepEqual(L.toggleHidden(['A'], 'B', true), ['A', 'B']);
+  assert.deepEqual(L.toggleHidden(['A', 'B'], 'b', false), ['A']);
+  assert.deepEqual(L.toggleHidden(['B'], 'b', true), ['b']);
+  assert.deepEqual(L.toggleHidden(undefined, 'B', true), ['B']);
+});
+
+test('mergeReady: needs a valid target and a different source name', () => {
+  assert.equal(L.mergeReady([], 'Katie Pitz').ok, false);
+  assert.equal(L.mergeReady(['Katie'], '').ok, false);
+  assert.match(L.mergeReady(['Katie'], 'A, B').error, /commas/);
+  assert.equal(L.mergeReady(['Katie Pitz'], 'katie pitz').ok, false);
+  assert.deepEqual(L.mergeReady(['Katie', 'katie pitz'], ' Katie Pitz '), { ok: true, from: ['Katie'], to: 'Katie Pitz' });
+});

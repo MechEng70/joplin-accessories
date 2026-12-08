@@ -11,6 +11,7 @@ State at commit `e1669ae` (T19), branch `redesign`. `./check.sh` is green (Pytho
 - **T17 (+ follow-up):** Assign... on Unassigned, Reassign... on owned tasks (shared owner asks which name to replace, or Add a person), single write with undo and 409, bulk "Assign all shown to..." (plan/apply, one note at a time, `owner_changes.jsonl`), Select mode (multi-select, Assign/Reassign/Defer/Done on the selection, one undo for a batch).
 - **T18:** Open in Joplin. Desktop `joplin://x-callback-url/openNote?id=<id>` on title and arrow; phone read-only note sheet from `GET /api/note/<id>` with the task line marked and Copy Joplin link.
 - **T19:** People tab (person > notebook, Unassigned first, shared owners under each person, Jason-only tasks excluded, hidden owners skipped, phone accordion).
+- **T20:** Settings > People sheet. Merge names (`owner_merge.py`; `/api/owners/merge/plan`, shared `/api/owners/apply`, `/api/owners/last-merge`, `/api/owners/undo` one note per call, all logged in `owner_changes.jsonl` as kind `merge`/`undo`), preview with examples, progress, skipped list, Undo last merge, and the hide list (`hidden_owners`).
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
 ## Run locally
@@ -36,18 +37,16 @@ Every write test (manual or e2e) goes against the "ZZ Dashboard test" note in th
 
 ## Remaining plan
 
-1. **T20:** Settings > People: merge names (plan/apply/undo endpoints, preview, progress, skipped list, Undo last merge from `owner_changes.jsonl`) and the hide list. **Stop for review after T20.** Never run a merge on real notes; Jason tests it on the ZZ note first.
+1. **T20: built, awaiting Jason's review.** Never run a merge on real notes; test on the ZZ note first.
 2. **T21:** Today: greeting, live clock, clickable KPI strip, Highest-impact card.
 3. **T22:** Phone pass: card actions plus the ⋯ menu (Mon, Defer..., Assign..., Open in Joplin), full-screen sheets, KPI scroller (`data-noswipe`), 4 equal tabs, 44px targets, 390px checks in light and dark, screenshots in `docs/design/shots/`.
 4. **T23:** README token list and theme how-to, runbook notes, final check.
 5. **Deploy:** `docs/dash-redesign-runbook.md` Step 3 (media server).
 6. **Later:** Step 4, move Joplin Task Sync onto the server and share `task_parser` / `task_edit` with it.
 
-## Open issues (not fixed yet)
+## Open issues
 
-a. **Cards do not refresh after a Select-mode "Assign to..." batch.** Writes succeed (in `owner_changes.jsonl` and in Joplin) but cards stay stale until a manual Refresh. Reload from the server after any batch completes. (`runBulkOwner` calls `exitSelect()` then `load(true)`; find why the view stays stale, likely the server snapshot cache or `overlayPending`/`S.loading` guard.) Add a regression test.
-b. **Owner picker should be scoped to the notebook.** People who already own tasks in that root notebook first (union for a mixed selection), "Everyone else (N)..." collapsed, type-ahead search, hidden owners excluded, phone full-screen with search focused. Tests for scoping, union, search, hidden. (`Logic.knownPeople` and `pickPerson` in `static/app.js`.)
-c. **Normalize free-text due in its own parens on write.** A line like `(No due date specified.) (Owner: Jason)` should become one parenthetical `(Owner: Jason)`: drop placeholder due text, keep real free text as `due: <text>`. Tests in `test_task_edit.py`. (`task_edit.py`: `parse_due` placeholder words, `edit_body`.)
+None open. a (cards stale after Select batch), b (owner picker scoped to notebook) and c (due remark in its own parens) are fixed. For a the cause was not reproduced against a live server: the fix patches the cards at once after a batch, queues a forced reload if one is already running, and clears a stuck drag flag. If cards still go stale on the device, check the browser console and `/api/data?refresh=1` output.
 
 ## Notes
 

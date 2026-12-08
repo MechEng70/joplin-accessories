@@ -172,6 +172,32 @@
     return { near: [me, ...nearNames], rest: [...other].filter((n) => !near[n]).sort((a, b) => a.localeCompare(b)) };
   }
 
+  // Settings > People: every name on a task (not Unassigned, not me) with its task count and hidden flag.
+  function peopleList(tasks, me, hidden) {
+    const hide = new Set((hidden || []).map((n) => String(n).toLowerCase()));
+    const counts = {};
+    tasks.forEach((t) => (t.owners || []).forEach((o) => { if (o !== 'Unassigned' && o !== me) counts[o] = (counts[o] || 0) + 1; }));
+    return Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b))
+      .map((name) => ({ name, count: counts[name], hidden: hide.has(name.toLowerCase()) }));
+  }
+
+  // New hidden list after one toggle: case-insensitive, no duplicates, other entries kept as they are.
+  function toggleHidden(hidden, name, on) {
+    const k = String(name).toLowerCase();
+    const rest = (hidden || []).filter((n) => String(n).toLowerCase() !== k);
+    return on ? [...rest, name] : rest;
+  }
+
+  // Can the merge preview run? Needs at least one other name checked and a valid target.
+  function mergeReady(froms, to) {
+    const t = String(to || '').trim();
+    if (!t) return { ok: false, error: '' };
+    const c = checkOwnerName(t);
+    if (!c.ok) return { ok: false, error: c.error };
+    const src = (froms || []).filter((f) => f.toLowerCase() !== c.name.toLowerCase());
+    return src.length ? { ok: true, from: src, to: c.name } : { ok: false, error: '' };
+  }
+
   // Type-ahead: case-insensitive substring match on a name list.
   const searchNames = (names, q) => { const k = String(q || '').trim().toLowerCase(); return k ? names.filter((n) => n.toLowerCase().includes(k)) : names; };
 
@@ -459,7 +485,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerPeople, searchNames, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerPeople, searchNames, peopleList, toggleHidden, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

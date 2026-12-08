@@ -23,6 +23,7 @@ from flask import Flask, Response, jsonify, redirect, request, send_from_directo
 
 import done_snapshot
 import owner_bulk
+import owner_merge
 import branding
 import task_edit as te
 import themes
@@ -1160,12 +1161,12 @@ def _owner_change_kind(old_line):
     return "assign" if m and tp.extract_owners(m.group("body")) == ["Unassigned"] else "reassign"
 
 
-def _log_owner_changes(merge_id, note_id, pairs, force_kind=None):
+def _log_owner_changes(merge_id, note_id, pairs, force_kind=None, extra=None):
     """Record written lines. A failing log never undoes the write; it is reported in the server log."""
     try:
         owner_bulk.append_log(OWNER_LOG, [
             {"merge_id": merge_id, "kind": force_kind or _owner_change_kind(old), "ts": owner_bulk.now_iso(),
-             "note_id": note_id, "old_line": old, "new_line": new} for old, new in pairs])
+             "note_id": note_id, "old_line": old, "new_line": new, **(extra or {})} for old, new in pairs])
     except OSError as e:
         app.logger.error("could not write %s: %s", OWNER_LOG, e)
 
@@ -1262,6 +1263,8 @@ def api_owners_apply():
     if not plan:
         return jsonify({"ok": False, "error": "This plan expired. Start again."}), 404
     note_id = str(data.get("note_id") or "")
+    if plan.get("kind") == "merge":
+        return _apply_merge_note(data["plan_id"], plan, note_id)
     items = [i for i in plan["items"] if i["note_id"] == note_id]
     if not items:
         return jsonify({"ok": False, "error": "That note is not part of the plan"}), 404
@@ -1293,6 +1296,160 @@ def api_owners_apply():
             _log_owner_changes(data["plan_id"], note_id, pairs)
         plan["applied"].add(note_id)
     return jsonify({"ok": True, "changed": len(pairs), "skipped": skipped})
+
+
+# ── Merge names: same plan/apply flow, plus undo from the log ─────────────────
+
+def _scope_notes(snap):
+    """Notes a merge may touch: the ones the task list reads (same exclusions)."""
+    chains = folder_chains(snap["folders"] or [])
+    out = []
+    for note in snap["notes"] or []:
+        if note.get("title") in GENERATED_NOTE_TITLES:
+            continue
+        chain = chains.get(note.get("parent_id") or "", [])
+        if chain and chain[0]["title"] in EXCLUDED_NOTEBOOKS:
+            continue
+        out.append(note)
+    return out
+
+
+@app.route("/api/owners/merge/plan", methods=["POST"])
+@require_write_auth
+def api_owners_merge_plan():
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        froms, to = owner_merge.clean_names(data.get("from"), data.get("to"))
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    try:
+        snap = joplin_snapshot()
+        notes = _scope_notes(snap)
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
+    aliases = owner_aliases(load_settings())
+    per_note, examples, prefix = {}, [], 0
+    for n in notes:
+        body = n.get("body") or ""
+        hits = owner_merge.matching_lines(body, froms, to, aliases)
+        prefix += owner_merge.prefix_only_count(body, froms)
+        if not hits:
+            continue
+        per_note[n["id"]] = {"note_id": n["id"], "title": n.get("title") or n["id"], "count": len(hits),
+                             "lines": [old for _, old, _ in hits]}
+        for _, old, new in hits:
+            if len(examples) < 3:
+                examples.append({"note": n.get("title") or n["id"], "old": old, "new": new})
+    if not per_note:
+        return jsonify({"ok": False, "error": "No task has any of those names in its Owner field"}), 400
+    pid = owner_bulk.PLANS.put({"kind": "merge", "froms": froms, "to": to,
+                                "per_note": {k: v["lines"] for k, v in per_note.items()}})
+    return jsonify({"ok": True, "plan_id": pid, "from": froms, "owner": to,
+                    "lines": sum(v["count"] for v in per_note.values()), "prefix_only": prefix,
+                    "notes": [{k: v for k, v in x.items() if k != "lines"} for x in per_note.values()],
+                    "examples": examples, "skipped": []})
+
+
+def _apply_merge_note(plan_id, plan, note_id):
+    """Apply a merge plan to one note. Only the lines the plan showed are touched."""
+    planned = plan["per_note"].get(note_id)
+    if not planned:
+        return jsonify({"ok": False, "error": "That note is not part of the plan"}), 404
+    with _write_lock:
+        if note_id in plan["applied"]:
+            return jsonify({"ok": True, "changed": 0, "skipped": [], "already": True})
+        try:
+            note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,title,body"})
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
+        body = note.get("body", "")
+        new_body, pairs, skipped = owner_merge.apply_to_body(
+            body, planned, plan["froms"], plan["to"], owner_aliases(load_settings()))
+        if new_body != body:
+            try:
+                joplin_request("PUT", f"notes/{note_id}", json_body={"body": new_body})
+            except Exception as e:
+                return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+            snapshot_set_body(note_id, new_body)
+            _log_owner_changes(plan_id, note_id, pairs, force_kind="merge",
+                               extra={"label": " & ".join(plan["froms"]) + " -> " + plan["to"]})
+        plan["applied"].add(note_id)
+    return jsonify({"ok": True, "changed": len(pairs),
+                    "skipped": [{"text": x, "reason": "Changed in Joplin since the preview"} for x in skipped]})
+
+
+def _last_merge(rows, merge_id=None):
+    """The newest merge (or the one named) with the lines not yet undone: {merge_id, ts, label, records}."""
+    merges = [r for r in rows if r.get("kind") == "merge"]
+    if merge_id:
+        merges = [r for r in merges if r.get("merge_id") == merge_id]
+    if not merges:
+        return None
+    mid = merges[-1]["merge_id"]
+    handled = {r.get("note_id") for r in rows if r.get("kind") == "undo" and r.get("undoes") == mid}
+    recs = [r for r in merges if r["merge_id"] == mid and r.get("note_id") not in handled]
+    if not recs:
+        return None
+    return {"merge_id": mid, "ts": recs[0].get("ts"), "label": recs[0].get("label", ""), "records": recs}
+
+
+@app.route("/api/owners/last-merge", methods=["GET"])
+def api_owners_last_merge():
+    last = _last_merge(owner_bulk.read_log(OWNER_LOG))
+    if not last:
+        return jsonify({"merge": None})
+    titles = {}
+    try:
+        titles = {n["id"]: n.get("title") for n in (joplin_snapshot()["notes"] or [])}
+    except Exception:
+        pass
+    per = {}
+    for r in last["records"]:
+        e = per.setdefault(r["note_id"], {"note_id": r["note_id"], "title": titles.get(r["note_id"]) or r["note_id"], "count": 0})
+        e["count"] += 1
+    return jsonify({"merge": {"merge_id": last["merge_id"], "ts": last["ts"], "label": last["label"],
+                              "lines": len(last["records"]), "notes": list(per.values())}})
+
+
+@app.route("/api/owners/undo", methods=["POST"])
+@require_write_auth
+def api_owners_undo():
+    data = request.get_json(force=True, silent=True) or {}
+    note_id = str(data.get("note_id") or "")
+    with _write_lock:
+        rows = owner_bulk.read_log(OWNER_LOG)
+        last = _last_merge(rows, str(data.get("merge_id") or "") or None)
+        if not last:
+            return jsonify({"ok": False, "error": "Nothing to undo"}), 404
+        recs = [r for r in last["records"] if r.get("note_id") == note_id]
+        if not recs:
+            return jsonify({"ok": False, "error": "That note is not part of the merge, or is already undone"}), 404
+        try:
+            note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,body"})
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
+        body = note.get("body", "")
+        new_body, done, skipped = owner_merge.undo_body(body, recs)
+        if new_body != body:
+            try:
+                joplin_request("PUT", f"notes/{note_id}", json_body={"body": new_body})
+            except Exception as e:
+                return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+            snapshot_set_body(note_id, new_body)
+        uid = f"undo-{secrets.token_hex(4)}"
+        skipped_set = set(skipped)
+        restored = [r for r in reversed(recs) if r["new_line"] not in skipped_set] if skipped else list(reversed(recs))
+        rows_out = [{"merge_id": uid, "undoes": last["merge_id"], "kind": "undo", "ts": owner_bulk.now_iso(),
+                     "note_id": note_id, "old_line": r["new_line"], "new_line": r["old_line"]} for r in restored]
+        if not rows_out:
+            rows_out = [{"merge_id": uid, "undoes": last["merge_id"], "kind": "undo", "ts": owner_bulk.now_iso(),
+                         "note_id": note_id, "old_line": None, "new_line": None}]
+        try:
+            owner_bulk.append_log(OWNER_LOG, rows_out)
+        except OSError as e:
+            app.logger.error("could not write %s: %s", OWNER_LOG, e)
+    return jsonify({"ok": True, "restored": done,
+                    "skipped": [{"text": x, "reason": "Changed in Joplin since the merge"} for x in skipped]})
 
 
 if __name__ == "__main__":

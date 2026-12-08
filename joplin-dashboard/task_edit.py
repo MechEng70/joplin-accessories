@@ -511,3 +511,10 @@ def bucket_for(due, today):
     if n <= 6:
         return "week"
     return "later"
+
+
+def owner_field_names(line):
+    """Raw names in a task line's Owner field, or None when the line has no Owner field."""
+    m = split_line(line)[2]
+    span = _owner_value_span(m.group("body")) if m else None
+    return [p[1] for p in _owner_parts(span[2])] if span else None

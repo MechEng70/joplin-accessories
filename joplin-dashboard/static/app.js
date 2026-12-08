@@ -934,7 +934,7 @@
   $('nbedit').onclick = openNotebooks;
   $('nbcancel').onclick = closeNotebooks;
   $('nbsheet').addEventListener('click', (e) => { if (e.target === $('nbsheet')) closeNotebooks(); });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeAppearance(); if (!$('asheet').hidden) closePick(null); if (!$('csheet').hidden && !$('ccancel').hidden) closeConfirm(false); menu.style.display = 'none'; } });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeAppearance(); if ($('csheet').hidden && $('asheet').hidden) closePeople(); if (!$('asheet').hidden) closePick(null); if (!$('csheet').hidden && !$('ccancel').hidden) closeConfirm(false); menu.style.display = 'none'; } });
 
   $('nbdone').onclick = async () => {
     if (!draft) return;
@@ -958,6 +958,139 @@
     flushPending();
     load();
   };
+
+  // ── Settings > People: merge names, undo last merge, hide list ─────────────
+  let pplFrom = new Set();
+  const postJson = (url, body) => apiJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const closePeople = () => { $('pplsheet').hidden = true; };
+
+  function paintPeople() {
+    const all = L.peopleList(S.tasks, ME, []);
+    const q = $('pplSearch').value.trim().toLowerCase();
+    $('pplMerge').innerHTML = all.filter((p) => !q || p.name.toLowerCase().includes(q))
+      .map((p) => `<button class="pbtn" data-n="${esc(p.name)}" aria-pressed="${pplFrom.has(p.name)}">${esc(p.name)}<span class="num">${p.count}</span></button>`).join('') || '<p class="sample">No names to show.</p>';
+    $('pplNames').innerHTML = all.map((p) => `<option value="${esc(p.name)}">`).join('');
+    const hid = L.peopleList(S.tasks, ME, hiddenOwners());
+    $('pplHide').innerHTML = hid.map((p) => `<button class="pbtn" data-n="${esc(p.name)}" aria-pressed="${p.hidden}">${esc(p.name)}<span class="num">${p.hidden ? 'hidden' : p.count}</span></button>`).join('') || '<p class="sample">No names yet.</p>';
+    pplReady();
+  }
+  function pplReady() {
+    const r = L.mergeReady([...pplFrom], $('pplTo').value);
+    $('pplPreview').disabled = !r.ok || !canWrite();
+    $('pplErr').textContent = r.error || '';
+  }
+
+  async function paintLastMerge() {
+    let m = null;
+    try { m = (await apiJson('/api/owners/last-merge', { cache: 'no-store' })).merge; } catch (_) { /* leave hidden */ }
+    $('pplUndo').hidden = !m;
+    if (!m) return;
+    const when = new Date(m.ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    $('pplUndoTxt').textContent = `${m.label.replace(' -> ', ' became ')}: ${plural(m.lines, 'task')} in ${plural(m.notes.length, 'note')}, ${when}.`;
+    $('pplUndoBtn').disabled = !canWrite();
+    $('pplUndoBtn').onclick = () => undoMerge(m).catch((e) => note('Could not undo: ' + e.message));
+  }
+
+  async function openPeople() {
+    $('set').style.display = 'none';
+    $('gear').setAttribute('aria-expanded', 'false');
+    $('pplmsg').textContent = canWrite() ? '' : 'Read-only: you can look, but changes will not save.';
+    pplFrom = new Set();
+    $('pplSearch').value = '';
+    $('pplTo').value = '';
+    paintPeople();
+    $('pplsheet').hidden = false;
+    paintLastMerge();
+  }
+  $('pplEdit').onclick = openPeople;
+  $('ppldone').onclick = closePeople;
+  $('pplsheet').addEventListener('click', (e) => { if (e.target === $('pplsheet')) closePeople(); });
+  $('pplSearch').oninput = paintPeople;
+  $('pplTo').oninput = pplReady;
+  $('pplMerge').onclick = (e) => {
+    const b = e.target.closest('.pbtn');
+    if (!b) return;
+    const n = b.dataset.n;
+    if (pplFrom.has(n)) pplFrom.delete(n); else pplFrom.add(n);
+    b.setAttribute('aria-pressed', pplFrom.has(n));
+    pplReady();
+  };
+  $('pplHide').onclick = async (e) => {
+    const b = e.target.closest('.pbtn');
+    if (!b || !canWrite()) return;
+    const name = b.dataset.n, on = b.getAttribute('aria-pressed') !== 'true';
+    try {
+      const cur = await apiJson('/api/settings', { cache: 'no-store' });
+      cur.hidden_owners = L.toggleHidden(cur.hidden_owners, name, on);
+      await postJson('/api/settings', cur);
+      S.data = { ...S.data, hidden_owners: cur.hidden_owners };
+    } catch (err) { return note('Could not save: ' + err.message); }
+    paintPeople();
+    render();
+  };
+  $('pplPreview').onclick = () => runMerge().catch((e) => note('Could not start: ' + e.message));
+
+  // Writes go one note at a time: one request per note, progress in between, skipped lines listed.
+  async function runLoop(url, notes, body, step) {
+    const out = { changed: 0, skipped: [], failed: '' };
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      confirmProgress(`<p>${step} note ${i + 1} of ${notes.length}: ${esc(n.title)}</p><progress max="${notes.length}" value="${i}"></progress>`);
+      try {
+        const r = await postJson(url, body(n));
+        out.changed += r.changed || r.restored || 0;
+        (r.skipped || []).forEach((x) => out.skipped.push({ note: n.title, ...x }));
+      } catch (e) { out.failed = `Stopped at "${n.title}": ${e.message}`; break; }
+    }
+    return out;
+  }
+  const skippedHTML = (list) => list.length ? `<h3 class="sub">Skipped (${list.length})</h3><ul class="nlist">${list.map((x) => `<li>${esc(x.note)}: ${esc(x.text)}<br><span class="sample">${esc(x.reason)}</span></li>`).join('')}</ul>` : '';
+
+  async function runMerge() {
+    if (Q.size()) return note('Wait a few seconds: changes are still saving');
+    const r = L.mergeReady([...pplFrom], $('pplTo').value);
+    if (!r.ok) return;
+    let plan;
+    try { plan = await postJson('/api/owners/merge/plan', { from: r.from, to: r.to }); }
+    catch (e) { return note('Could not prepare: ' + e.message); }
+    const notes = plan.notes.map((n) => `<li>${esc(n.title)} <span class="num">× ${n.count}</span></li>`).join('');
+    const ex = plan.examples.map((x) => `<div class="exl"><del>${esc(x.old)}</del><ins>${esc(x.new)}</ins></div>`).join('');
+    const ok = await openConfirm({
+      title: 'Merge names',
+      okLabel: `Merge ${plural(plan.lines, 'task')}`,
+      bodyHTML: `<p><b>${esc(plan.from.join(', '))}</b> will become <b>${esc(plan.owner)}</b> on <b class="num">${plan.lines}</b> task${plan.lines === 1 ? '' : 's'} in <b class="num">${plan.notes.length}</b> note${plan.notes.length === 1 ? '' : 's'}, open and done. Nothing is written until you confirm.</p>
+        <h3 class="sub">Notes that will change</h3><ul class="nlist">${notes}</ul>
+        ${ex ? `<h3 class="sub">Examples</h3>${ex}` : ''}
+        ${plan.prefix_only ? `<p class="sample">${plural(plan.prefix_only, 'task')} name${plan.prefix_only === 1 ? 's' : ''} them only as a **Name:** prefix. A rewrite cannot change those. Use the alias map in settings.json for them.</p>` : ''}`,
+    });
+    if (!ok) return;
+    const res = await runLoop('/api/owners/apply', plan.notes, (n) => ({ plan_id: plan.plan_id, note_id: n.note_id }), 'Updating');
+    confirmResult(`<p><b class="num">${res.changed}</b> task${res.changed === 1 ? '' : 's'} now owned by <b>${esc(plan.owner)}</b>.</p>
+      ${res.failed ? `<div class="apwarn">${esc(res.failed)}</div>` : ''}${skippedHTML(res.skipped)}`);
+    await new Promise((resolve) => { confirmResolve = resolve; });
+    pplFrom = new Set();
+    $('pplTo').value = '';
+    await load(true);
+    paintPeople();
+    paintLastMerge();
+  }
+
+  async function undoMerge(m) {
+    if (Q.size()) return note('Wait a few seconds: changes are still saving');
+    const ok = await openConfirm({
+      title: 'Undo last merge',
+      okLabel: 'Undo merge',
+      bodyHTML: `<p>Put the old names back on <b class="num">${m.lines}</b> task${m.lines === 1 ? '' : 's'} in <b class="num">${m.notes.length}</b> note${m.notes.length === 1 ? '' : 's'} (${esc(m.label.replace(' -> ', ' became '))}). A task edited in Joplin since the merge is left as it is and listed.</p>`,
+    });
+    if (!ok) return;
+    const res = await runLoop('/api/owners/undo', m.notes, (n) => ({ merge_id: m.merge_id, note_id: n.note_id }), 'Restoring');
+    confirmResult(`<p><b class="num">${res.changed}</b> task${res.changed === 1 ? '' : 's'} restored.</p>
+      ${res.failed ? `<div class="apwarn">${esc(res.failed)}</div>` : ''}${skippedHTML(res.skipped)}`);
+    await new Promise((resolve) => { confirmResolve = resolve; });
+    await load(true);
+    paintPeople();
+    paintLastMerge();
+  }
 
   // ── Appearance sheet ───────────────────────────────────────────────────────
   // Theme, accent, glass, density and background are per device (localStorage) and apply at

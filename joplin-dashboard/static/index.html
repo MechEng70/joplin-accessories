@@ -92,6 +92,7 @@
   <div class="row"><span>Joplin<small id="sJoplin"></small></span><span class="sample" id="sJoplinV"></span></div>
   <div class="row"><span>Edit access<small id="sAccess"></small></span><span class="sample" id="sAccessV"></span></div>
   <div class="row"><span>Calendar feed<small id="sCal"></small></span><span class="sample" id="sCalV"></span></div>
+  <div class="row"><span>People<small>Merge names, hide people from the chips</small></span><button class="chip" id="pplEdit">Edit</button></div>
   <div class="row"><span>Notebook colors<small>Which notebooks show, and their colors</small></span><button class="chip" id="nbedit">Edit</button></div>
 </section>
 
@@ -103,6 +104,32 @@
     </header>
     <p class="sample" id="nbmsg"></p>
     <div id="nblist"></div>
+  </section>
+</div>
+
+<div class="sheetwrap" id="pplsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="pplh">
+    <header>
+      <h2 id="pplh">People</h2>
+      <span class="sheetbtns"><button class="chip primary" id="ppldone">Done</button></span>
+    </header>
+    <p class="sample" id="pplmsg"></p>
+    <h3 class="sub">Merge names</h3>
+    <p class="sample">Tick the names that mean one person, then say who they become. Every task that names them is rewritten in Joplin. You see a preview first, and can undo the last merge.</p>
+    <input type="search" id="pplSearch" class="psearch" maxlength="60" autocomplete="off" placeholder="Search people" aria-label="Search people">
+    <div class="plist pplist" id="pplMerge" role="group" aria-label="Names to merge"></div>
+    <label class="fld">Merge into<input type="text" id="pplTo" maxlength="60" autocomplete="off" list="pplNames" placeholder="Name they become"></label>
+    <datalist id="pplNames"></datalist>
+    <div class="apwarn" id="pplErr" role="alert"></div>
+    <p><button class="chip primary" id="pplPreview" disabled>Preview merge</button></p>
+    <div id="pplUndo" hidden>
+      <h3 class="sub">Last merge</h3>
+      <p class="sample" id="pplUndoTxt"></p>
+      <p><button class="chip" id="pplUndoBtn">Undo last merge</button></p>
+    </div>
+    <h3 class="sub">Hide from the chips</h3>
+    <p class="sample">A hidden person is left off the owner chips and the People tab. Their tasks still show in every other view.</p>
+    <div class="plist pplist" id="pplHide" role="group" aria-label="Hidden people"></div>
   </section>
 </div>
 

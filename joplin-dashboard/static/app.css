@@ -387,6 +387,9 @@ h3.sub small{font-weight:500}
 .pbtn{border:var(--border-w) solid var(--rule);background:var(--card);border-radius:var(--radius-ctl);min-height:44px;padding:0 12px;text-align:left;font-size:15px}
 .psearch{width:100%;min-height:44px;margin:4px 0 8px;padding:0 12px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--card);color:var(--ink);font-size:15px}
 #aMore{margin:8px 0}
+.pplist{max-height:240px;overflow:auto}
+.pplist .pbtn .num{opacity:.7;margin-left:6px}
+#pplUndo,.sheet .sub{margin-top:14px}
 .pbtn[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .nlist{margin:6px 0 12px;padding-left:20px}
 .nlist li{margin:4px 0;overflow-wrap:anywhere}
