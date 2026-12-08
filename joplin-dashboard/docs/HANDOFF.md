@@ -62,6 +62,22 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.0.0, 2026-12-07)
+
+Live at `https://dash.glithero.icu`. Smoke tests passed on desktop and phone (Jason): ZZ done and undo, writes reached Joplin through the headless sync, Firefox without the cookie shows READ-ONLY, Home Assistant `sensor.joplin_dashboard_summary` updating, docker logs clean. No rollback.
+
+- **Git:** `redesign` fast-forwarded into `main`; tag `v2.0.0` on `f3701b1`. Later commits on `main` only change `docs/DEPLOY.md` (rsync filter fixes). `redesign` branch kept.
+- **Images (server):** running `joplin-dashboard:local` = `d7df136a3ea3`. Rollback image `joplin-dashboard:prev` = `3ae6aad782e6` (the pre-redesign build, 4 weeks old).
+- **Container:** same as before: network `joplin`, `--env-file /home/plex/media/configs/joplin-dashboard.env`, `-v /home/plex/media/configs/joplin-dashboard:/data`, `-p 5050:5050`, `unless-stopped`.
+- **Backups (server), keep until 2026-12-21:**
+  - `/home/plex/media/configs/joplin-dashboard.bak-20261207-214607/` (settings.json)
+  - `/home/plex/media/configs/joplin-headless/data/database.sqlite.bak-20261207-214607` (23,113,728 bytes, integrity ok, 555 notes; made with Python's sqlite3 backup API because the host has no `sqlite3` CLI)
+  - Image `joplin-dashboard:prev`.
+  - On or after 2026-12-21: `docker rmi joplin-dashboard:prev`, delete the two backups above, and `rm -r /home/plex/apps/JoplinDashboard/_old-20261207` if nothing was missed.
+- **Old files moved aside (not deleted):** `/home/plex/apps/JoplinDashboard/_old-20261207/` holds `dashboard.html`, `settings.json`, `settings.json.bak-20260723`, `memory/`. The container mounts only `/data` and has none of them in `/app`; live settings are `/data/settings.json`.
+- **Deploy lessons (already in `docs/DEPLOY.md`):** `rsync --files-from` ignores `--exclude` and `--delete`, so the file list is filtered with `grep -v` using exact names; the first attempt dropped `done_snapshot.py` because the pattern was too loose, and the build failed before the swap.
+- The server's `/data` now also has `done_snapshot.json` (written by the app).
+
 ## Test on your phone over the LAN
 
 The default bind stays 127.0.0.1. For a phone test on the same Wi-Fi, run the server in the foreground with an explicit bind (stop the normal one first so the port is free):
