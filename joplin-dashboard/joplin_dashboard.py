@@ -905,6 +905,22 @@ def owner_stats(tasks, aliases):
     return out
 
 
+def owner_stats_by_notebook(tasks, aliases):
+    """{root notebook id: {display name: {open, total}}}, done tasks included, Unassigned left out."""
+    out = {}
+    for t in tasks:
+        if t.get("native"):
+            continue
+        for name in te.apply_aliases(te.normalize_owners(tp.extract_owners(t["text"])), aliases):
+            if name == "Unassigned":
+                continue
+            e = out.setdefault(t.get("root_id") or "", {}).setdefault(name, {"open": 0, "total": 0})
+            e["total"] += 1
+            if not t["checked"]:
+                e["open"] += 1
+    return out
+
+
 def build_dashboard(force_refresh=False):
     """Everything the dashboard shows. Raises if Joplin can't be read."""
     today = local_today()
@@ -950,6 +966,7 @@ def build_dashboard(force_refresh=False):
         "tasks":      flat_tasks,
         "hidden_owners": hidden_owners(settings),
         "owner_stats": owner_stats(tasks, owner_aliases(settings)),
+        "owner_stats_nb": owner_stats_by_notebook(tasks, owner_aliases(settings)),
         "joplin_host":         urlsplit(JOPLIN_BASE).netloc,
         "calendar_configured": bool(GCAL_ICAL_URL),
         "notebooks":  nb_info,

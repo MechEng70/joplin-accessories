@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Glass Theme Options</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: the same work tool, three ways to dress it in glass, side by side.
+   IDEA: a real slice of the board behind each theme, so glass is judged on actual cards.
+   PICTURE: the board itself, sitting on a lit background that the glass can blur.
+   COLOUR+TYPE: medtechcto navy #0f2a43, teal #0c7b7b, amber #d9822b; Inter + JetBrains Mono.
+   LAYOUT: theme picker and glass level on top, one live board below, notes on why each works. */
+:root{color-scheme:light dark;--page:light-dark(#f4f6f8,#0b1622);--ink:light-dark(#0f2a43,#e8eef3);--mute:light-dark(#5b6b7a,#a9b6c2);--rule:light-dark(#dde3e8,#24486a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{margin:0;line-height:1.15;text-wrap:balance}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #0c7b7b;outline-offset:2px}
+.num{font-family:"JetBrains Mono",monospace;font-weight:500}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+.top{padding:24px max(4vw,16px) 12px;display:flex;flex-wrap:wrap;gap:14px 24px;align-items:end;justify-content:space-between}
+.top h1{font-size:clamp(26px,3.4vw,36px)}
+.top p{margin:4px 0 0;color:var(--mute);max-width:62ch;font-size:15px}
+.ctl{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:999px;overflow:hidden;background:light-dark(#fff,#13263a)}
+.seg button{border:0;background:none;padding:8px 16px;min-height:42px;font-size:14px;font-weight:600;color:var(--mute)}
+.seg button[aria-pressed=true]{background:#0c7b7b;color:#fff}
+.lbl{font-size:13px;color:var(--mute);margin-right:2px}
+</style>
+<header class="top">
+  <div><h1>Glass theme options</h1><p>Three glass looks on a slice of your real board. Switch the glass level to see what each does; glass only shows when there is something colorful behind it to blur.</p></div>
+  <div class="ctl">
+    <span class="lbl">Theme</span>
+    <span class="seg" id="themes"><button data-t="frost" aria-pressed="true">Frost</button><button data-t="harbor">Harbor Night</button><button data-t="aurora">Aurora</button></span>
+    <span class="lbl">Glass</span>
+    <span class="seg" id="levels"><button data-g="off">Off</button><button data-g="low">Low</button><button data-g="high" aria-pressed="true">High</button></span>
+  </div>
+</header>
+
+<style>
+.stage{margin:8px max(4vw,16px) 0;border-radius:22px;overflow:hidden;position:relative;isolation:isolate;min-height:560px;transition:background .4s}
+.stage::before,.stage::after{content:"";position:absolute;border-radius:50%;filter:blur(60px);z-index:-1;transition:background .4s,opacity .4s}
+.stage::before{width:46%;height:70%;left:-8%;top:-12%}
+.stage::after{width:42%;height:64%;right:-6%;bottom:-14%}
+.blob{position:absolute;width:30%;height:44%;left:42%;top:30%;border-radius:50%;filter:blur(70px);z-index:-1;transition:background .4s}
+/* Frost: bright, airy, pastel brand light */
+.frost{background:#eef3f6}
+.frost::before{background:#7fd1cf}.frost::after{background:#f3c08e}.frost .blob{background:#a9c4e6}
+/* Harbor Night: brand navy with teal + amber glows */
+.harbor{background:#0b1d30}
+.harbor::before{background:#0c7b7b}.harbor::after{background:#d9822b;opacity:.75}.harbor .blob{background:#1f4f86}
+/* Aurora: deep ink with soft green-violet light */
+.aurora{background:#0c1424}
+.aurora::before{background:#2fb5a0}.aurora::after{background:#7b5cd6}.aurora .blob{background:#2a6fb0}
+
+.sbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:16px 18px;margin:16px;border-radius:16px}
+.chip{border-radius:999px;padding:6px 13px;font-size:14px;min-height:36px;display:inline-flex;gap:6px;align-items:center;border:1px solid var(--gb)}
+.chip.on{background:#0c7b7b;border-color:#0c7b7b;color:#fff}
+.dot{width:8px;height:8px;border-radius:50%}
+.sp{flex:1}
+.cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:0 16px 18px}
+.col{border-radius:18px;padding:12px;min-height:360px}
+.col h3{font-size:16px;display:flex;justify-content:space-between;padding:2px 4px 10px;margin-bottom:10px;border-bottom:2px solid var(--line)}
+.col h3 small{display:block;font-size:12.5px;font-weight:500;color:var(--m)}
+.card{border-radius:14px;padding:11px 12px;margin-bottom:10px;display:grid;grid-template-columns:auto 1fr;gap:4px 10px}
+.ck{width:22px;height:22px;border-radius:50%;border:2px solid var(--gb);margin-top:2px}
+.tx{font-size:14.5px;line-height:1.35}
+.meta{grid-column:2;font-size:12.5px;color:var(--m);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.od{color:#e2554b;font-weight:600}
+@media(max-width:760px){.cols{grid-template-columns:1fr}.col{min-height:0}.stage{min-height:0}}
+</style>
+<main class="stage frost" id="stage">
+  <div class="blob"></div>
+  <div class="sbar glass" id="bar"></div>
+  <div class="cols" id="cols"></div>
+</main>
+<p style="margin:10px max(4vw,16px) 0;font-size:13px;color:var(--mute)">Sample tasks from your Dec 7 board.</p>
+
+<style>
+.notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;padding:22px max(4vw,16px) 48px}
+.notes section{border-top:3px solid var(--c);padding-top:10px}
+.notes h2{font-size:18px;margin-bottom:6px}
+.notes p{margin:0;color:var(--mute);font-size:15px}
+.why{padding:0 max(4vw,16px) 48px;max-width:900px}
+.why h2{font-size:20px;margin-bottom:8px}
+.why ul{margin:0;padding-left:20px;color:var(--mute)}
+.why li{margin:4px 0}
+@media(max-width:760px){.notes{grid-template-columns:1fr}}
+</style>
+<div class="notes">
+  <section style="--c:#7fd1cf"><h2>Frost</h2><p>Light frosted cards on a soft teal and amber wash. Closest to your current Brand Light, just with depth. Best for daytime and the laptop.</p></section>
+  <section style="--c:#0c7b7b"><h2>Harbor Night</h2><p>Your brand navy with teal and amber glowing behind smoked-glass panels. The dark mode of the brand, more polished than Orbit.</p></section>
+  <section style="--c:#7b5cd6"><h2>Aurora</h2><p>Deep ink with soft green and violet light. The most "futuristic" of the three, still calmer than Orbit.</p></section>
+</div>
+<div class="why">
+  <h2>Why the glass setting looked like it did nothing</h2>
+  <ul>
+    <li>Glass blurs what is behind a panel. On a flat solid background there is nothing to blur, so Low and High look the same as Off.</li>
+    <li>It was only applied to the filter bar and menus, not the columns and cards you actually look at.</li>
+    <li>The fix: each glass theme brings its own soft glow background, and the glass level changes three things at once, how see-through the panels are, how much they blur, and how strong the bright edge is.</li>
+  </ul>
+</div>
+
+<script>
+{
+const T=[
+ {c:'Overdue',s:'',items:[['Conduct chemical characterization testing on PVA hydrogel samples','OrthoPreserve','#0c7b7b','58d overdue',1]]},
+ {c:'Today',s:'Mon, Dec 7',items:[['Revise the concept deck to match the updated architecture','fractional MedTech','#c026d3','',0]]},
+ {c:'Tomorrow',s:'Tue, Dec 8',items:[['Look back at waiver and add JWS amendments #4 and #5','OrthoPreserve','#0c7b7b','',0],['Research MC 001661-FT-BU Friocell EVO 55','OrthoPreserve','#0c7b7b','',0]]},
+ {c:'Wed, Dec 9',s:'',items:[['Access Causality sandbox and upload sample intake forms','Georgia Tech OTL','#e2554b','',0]]},
+];
+const NB=[['All',0],['OrthoPreserve','#0c7b7b'],['Georgia Tech OTL','#e2554b'],['MedHive.ai','#d9822b'],['Teaching','#3b82c4']];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+$('bar').innerHTML=['Everyone','Jason'].map((n,i)=>`<span class="chip ${i==1?'on':''}">${n}</span>`).join('')+'<span class="sp"></span>'+NB.map(([n,c],i)=>`<span class="chip ${i==0?'on':''}">${c?`<span class="dot" style="background:${c}"></span>`:''}${esc(n)}</span>`).join('');
+$('cols').innerHTML=T.map(col=>`<section class="col glass"><h3><span>${esc(col.c)}${col.s?`<small>${esc(col.s)}</small>`:''}</span><span class="num">${col.items.length}</span></h3>${col.items.map(([t,nb,c,od])=>`<article class="card glass2"><span class="ck"></span><div class="tx">${esc(t)}</div><div class="meta"><span><span class="dot" style="background:${c};display:inline-block;margin-right:5px"></span>${esc(nb)}</span>${od?`<span class="od">${od}</span>`:''}</div></article>`).join('')}</section>`).join('');
+
+const THEMES={
+ frost:{ink:'#0f2a43',m:'#4b5d6d',line:'#0c7b7b',gb:'rgba(15,42,67,.14)',
+   panel:[[255,255,255],{off:1,low:.62,high:.42}],card:[[255,255,255],{off:1,low:.78,high:.6}],edge:'rgba(255,255,255,.9)',shadow:'0 8px 28px rgba(15,42,67,.10)'},
+ harbor:{ink:'#eef4f8',m:'#a9b6c2',line:'#2fb5b5',gb:'rgba(255,255,255,.16)',
+   panel:[[19,40,62],{off:1,low:.66,high:.42}],card:[[30,58,88],{off:1,low:.72,high:.5}],edge:'rgba(255,255,255,.18)',shadow:'0 10px 30px rgba(0,0,0,.35)'},
+ aurora:{ink:'#eef1fb',m:'#aab3cc',line:'#5fd3c1',gb:'rgba(255,255,255,.16)',
+   panel:[[22,28,48],{off:1,low:.64,high:.4}],card:[[34,42,70],{off:1,low:.7,high:.48}],edge:'rgba(190,210,255,.22)',shadow:'0 10px 30px rgba(0,0,0,.4)'}
+};
+const BLUR={off:0,low:10,high:22};
+let theme='frost',lvl='high';
+function apply(){
+ const t=THEMES[theme],st=$('stage');
+ st.className='stage '+theme;
+ st.style.color=t.ink;st.style.setProperty('--m',t.m);st.style.setProperty('--line',t.line);st.style.setProperty('--gb',t.gb);
+ const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+ const b=reduce?0:BLUR[lvl];
+ const rgba=([c,a])=>`rgba(${c.join(',')},${a[lvl]})`;
+ document.querySelectorAll('#stage .glass').forEach(el=>{el.style.background=rgba(t.panel);el.style.backdropFilter=el.style.webkitBackdropFilter=b?`blur(${b}px) saturate(${lvl=='high'?1.5:1.2})`:'none';el.style.border=`1px solid ${lvl=='off'?t.gb:t.edge}`;el.style.boxShadow=lvl=='off'?'none':t.shadow+(lvl=='high'?`, inset 0 1px 0 ${t.edge}`:'')});
+ document.querySelectorAll('#stage .glass2').forEach(el=>{el.style.background=rgba(t.card);el.style.border=`1px solid ${lvl=='off'?t.gb:t.edge}`;el.style.boxShadow=lvl=='high'?`inset 0 1px 0 ${t.edge}`:'none'});
+ document.querySelectorAll('#themes button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.t==theme));
+ document.querySelectorAll('#levels button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.g==lvl));
+}
+$('themes').onclick=e=>{const b=e.target.closest('[data-t]');if(b){theme=b.dataset.t;apply()}};
+$('levels').onclick=e=>{const b=e.target.closest('[data-g]');if(b){lvl=b.dataset.g;apply()}};
+apply();
+}
+</script>
+</body></html>

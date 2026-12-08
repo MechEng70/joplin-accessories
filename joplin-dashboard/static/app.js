@@ -467,13 +467,23 @@
   // pickPerson resolves to a name, or null when cancelled. Used by Assign… and Assign all.
   let pickDone = null, pickSel = '';
   const ADD = '\u0001add';
-  // Shared by the picker, Merge and Hide: order, rows with "open · total", A to Z jump bar.
+  // Shared by the picker, Merge and Hide: pills, letter headers, A to Z jump bar, order, search.
   const nameSort = () => P.nsort || 'az';
-  const letterAttr = (n) => L.letterOf(n);
-  const nameRow = (n, pressed) => `<button class="pbtn" data-n="${esc(n.name)}" data-l="${letterAttr(n.name)}" aria-pressed="${pressed}"><span class="pn">${esc(n.name)}</span>${n.noStats ? '' : `<span class="num">${n.hidden ? 'Hidden · ' : ''}${n.open} · ${n.total}</span>`}</button>`;
+  const IC_CHECK = '<svg class="ic ic-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
+  const IC_EYE_OFF = '<svg class="ic ic-eyeoff" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.9 17.9A10 10 0 0 1 12 20C5 20 1 12 1 12a18 18 0 0 1 5.1-5.9M9.9 4.2A9 9 0 0 1 12 4c7 0 11 8 11 8a18 18 0 0 1-2.2 3.2M1 1l22 22"/></svg>';
+  const nameRow = (n, pressed) => `<button class="pbtn" type="button" data-n="${esc(n.name)}" data-l="${L.letterOf(n.name)}" aria-pressed="${pressed}"${n.hidden ? ' data-hidden="true"' : ''} title="${esc(n.name)}">${IC_CHECK}${n.hidden ? IC_EYE_OFF : ''}<span class="pn">${esc(n.name)}</span>${n.noStats ? '' : `<span class="num">${n.open} · ${n.total}</span>`}</button>`;
+  // Pills in order; in A-Z mode a letter header before each new letter.
+  function nameListHTML(items, pressedOf, rowFn) {
+    const sorted = L.sortNames(items, nameSort());
+    const row = rowFn || ((n) => nameRow(n, pressedOf(n)));
+    if (nameSort() !== 'az') return sorted.map(row).join('');
+    let last = '';
+    return sorted.map((n) => { const l = L.letterOf(n.name); const h = l !== last ? `<div class="lh" data-l="${l}" aria-hidden="true">${l}</div>` : ''; last = l; return h + row(n); }).join('');
+  }
   const filterNames = (items, q) => { const k = String(q || '').trim().toLowerCase(); return k ? items.filter((i) => i.name.toLowerCase().includes(k)) : items; };
   function paintJump(nav, items) {
     nav.innerHTML = L.jumpBar(items).map((j) => `<button type="button" data-j="${j.letter}" aria-label="Jump to ${j.letter}"${j.has ? '' : ' disabled'}>${j.letter}</button>`).join('');
+    nav.hidden = nameSort() !== 'az';
   }
   document.addEventListener('click', (e) => {
     const b = e.target.closest('.jump button[data-j]');
@@ -491,29 +501,46 @@
     if (!$('pplsheet').hidden) paintPeople();
   });
 
-  // Owner stats for every name, me included.
-  const ownerStats = () => L.peopleList(S.tasks, null, [], [], ownerStatsRaw());
+  // Owner stats for every name, me included (only used for the "looks like" check and merge lists).
   const ownerStatsRaw = () => (S.data && S.data.owner_stats) || null;
+  const ownerStats = () => L.peopleList(S.tasks, null, [], [], ownerStatsRaw());
+  const statsByNb = () => (S.data && S.data.owner_stats_nb) || {};
 
-  let pickLists = { near: [], rest: [] }, pickExpanded = false, pickNames = false, pickSim = null;
+  let pickLists = { near: [], restCount: 0, nbs: [] }, pickNames = false, pickSim = null;
+  let pickBrowse = { open: false, nb: '' }, pickRoots = [];
   function pickDraw() {
     const q = $('aSearch').value;
-    const sortIt = (a) => L.sortNames(a, nameSort());
-    const nearAll = pickLists.near, me = nearAll.filter((i) => i.name === ME), others = sortIt(nearAll.filter((i) => i.name !== ME));
-    const near = filterNames(pickNames ? nearAll : [...me, ...others], q), rest = filterNames(sortIt(pickLists.rest), q);
-    const showRest = (pickExpanded || !!q.trim()) && rest.length > 0;
-    const row = (n) => n.name === ADD ? `<button class="pbtn" data-n="${esc(n.name)}" aria-pressed="${n.name === pickSel}"><span class="pn">Add a person</span></button>` : nameRow(n, n.name === pickSel);
-    $('aList').innerHTML = near.map(row).join('') || (q.trim() && !rest.length ? '<p class="sample">No match. Type a new name below.</p>' : '');
-    $('aRest').innerHTML = rest.map(row).join('');
-    $('aRest').hidden = !showRest;
-    $('aMore').hidden = !pickLists.rest.length || !!q.trim();
-    $('aMore').textContent = `Everyone else (${pickLists.rest.length})…`;
-    $('aMore').setAttribute('aria-expanded', pickExpanded);
+    const nearAll = pickLists.near;
+    const me = nearAll.filter((i) => i.name === ME), others = nearAll.filter((i) => i.name !== ME);
+    const row = (n) => n.name === ADD ? `<button class="pbtn add" type="button" data-n="${esc(n.name)}" aria-pressed="false"><span class="pn">Add a person</span></button>` : nameRow(n, n.name === pickSel);
+    const nearItems = filterNames(others, q);
+    let html;
+    if (pickNames) html = nearAll.map(row).join('');
+    else html = filterNames(me, q).map(row).join('') + nameListHTML(nearItems, (n) => n.name === pickSel);
+    $('aList').innerHTML = html || (q.trim() ? '<p class="sample">No match here. Try Everyone else, or type a new name below.</p>' : '');
+    // Everyone else: browse by notebook. A search with the browser closed also looks across everyone outside.
+    const total = pickLists.restCount;
+    $('aMore').hidden = pickNames || total === 0;
+    $('aMore').textContent = `Everyone else (${total})…`;
+    $('aMore').setAttribute('aria-expanded', pickBrowse.open);
+    const showBrowse = !pickNames && pickBrowse.open && total > 0;
+    $('aBrowse').hidden = !showBrowse;
+    let restItems = [];
+    if (showBrowse) {
+      const nbRow = `<button class="chip" type="button" data-nb="" aria-pressed="${pickBrowse.nb === ''}">All notebooks</button>` +
+        pickLists.nbs.map((n) => `<button class="chip" type="button" data-nb="${esc(n.id)}" aria-pressed="${pickBrowse.nb === n.id}"><span class="dot" style="background:${esc(n.color)}"></span>${esc(n.name)}</button>`).join('');
+      $('aNbPills').innerHTML = nbRow;
+      restItems = filterNames(L.nbOwners(statsByNb(), pickBrowse.nb, hiddenOwners()), q);
+    } else if (!pickNames && q.trim()) {
+      restItems = filterNames(pickLists.rest, q);
+    }
+    $('aRest').innerHTML = restItems.length ? nameListHTML(restItems, (n) => n.name === pickSel) : (showBrowse ? '<p class="sample">No names here.</p>' : '');
+    $('aRest').hidden = !restItems.length && !showBrowse;
     $('aJump').hidden = pickNames;
-    if (!pickNames) paintJump($('aJump'), [...near, ...(showRest ? rest : [])]);
+    if (!pickNames) paintJump($('aJump'), [...me, ...nearItems, ...restItems]);
   }
   // names: an exact list (no search, no scoping). scope: the tasks being assigned, to put their notebook's people first.
-  function pickPerson({ title, sub, names, noNew, scope }) {
+  function pickPerson({ title, sub, names, noNew, scope, focusNew }) {
     $('ah').textContent = title;
     $('asub').textContent = sub || '';
     $('aNew').value = '';
@@ -521,52 +548,65 @@
     $('aErr').textContent = '';
     $('aSim').hidden = true;
     pickSel = '';
-    pickExpanded = false;
+    pickBrowse = { open: false, nb: '' };
     pickNames = !!names;
     $('aNew').parentElement.hidden = !!noNew;
     $('aSearch').hidden = pickNames;
     $('aTools').hidden = pickNames;
-    if (names) pickLists = { near: names.map((name) => ({ name, noStats: true })), rest: [] };
+    if (names) pickLists = { near: names.map((name) => ({ name, noStats: true })), restCount: 0, nbs: [], rest: [] };
     else {
-      const st = new Map(ownerStats().map((x) => [x.name, x]));
-      const item = (name) => st.get(name) || { name, open: 0, total: 0 };
-      const r = L.pickerPeople(S.tasks, scope || [], ME, hiddenOwners());
-      pickLists = { near: r.near.map(item), rest: r.rest.map(item) };
+      pickRoots = [...new Set((scope || []).map((t) => t.notebook_id))];
+      const g = L.pickerGroups(statsByNb(), pickRoots, ME, hiddenOwners());
+      pickLists = { near: g.near, rest: g.rest, restCount: g.restCount, nbs: L.browseNotebooks(statsByNb(), (S.data && S.data.notebooks) || {}, pickRoots, hiddenOwners()) };
     }
     paintSortTools();
     pickDraw();
     $('adone').disabled = true;
     $('asheet').hidden = false;
     $('aNew').blur();
-    if (!names && matchMedia('(max-width: 700px)').matches) $('aSearch').focus();
+    if (focusNew) $('aNew').focus();
+    else if (!names && isPhone()) $('aSearch').focus();
     return new Promise((resolve) => { pickDone = resolve; });
   }
   function closePick(v) { $('asheet').hidden = true; const r = pickDone; pickDone = null; if (r) r(v); }
   const pickChoice = () => ($('aNew').value.trim() ? $('aNew').value : pickSel);
+  // Typing a new name: say what is wrong only when it is wrong, and warn about look-alikes as it is typed.
   function pickRefresh() {
     $('asheet').querySelectorAll('.pbtn').forEach((b) => b.setAttribute('aria-pressed', !$('aNew').value.trim() && b.dataset.n === pickSel));
+    const typed = $('aNew').value.trim();
     $('adone').disabled = !pickChoice().trim();
     $('aErr').textContent = '';
     $('aSim').hidden = true;
+    if (!typed) return;
+    const c = L.checkOwnerName(typed);
+    if (!c.ok) { $('aErr').textContent = c.error; $('adone').disabled = true; return; }
+    if (!pickNames) { const sims = L.similarOwners(c.name, ownerStats()); if (sims.length) showSimilar(c.name, sims); }
   }
   $('asheet').addEventListener('click', (e) => {
     const b = e.target.closest('#aList .pbtn, #aRest .pbtn');
-    if (b) { pickSel = b.dataset.n; $('aNew').value = ''; pickRefresh(); }
+    if (b) {
+      if (b.dataset.n === ADD) return closePick(ADD);
+      pickSel = b.dataset.n; $('aNew').value = ''; pickRefresh();
+      $('asheet').querySelectorAll('.pbtn').forEach((x) => x.setAttribute('aria-pressed', x.dataset.n === pickSel));
+    }
+    const nb = e.target.closest('#aNbPills [data-nb]');
+    if (nb) { pickBrowse.nb = nb.dataset.nb; pickDraw(); }
     if (e.target === $('asheet')) closePick(null);
   });
-  $('aMore').onclick = () => { pickExpanded = !pickExpanded; pickDraw(); };
+  $('aMore').onclick = () => { pickBrowse.open = !pickBrowse.open; pickDraw(); };
   $('aSearch').oninput = pickDraw;
   $('aNew').oninput = pickRefresh;
+  $('aNew').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!$('adone').disabled) $('adone').click(); } });
   $('acancel').onclick = () => closePick(null);
 
-  // A typed name that looks like someone we already have: ask before creating a near-duplicate.
+  // A typed name that looks like someone we already have: a warning with choices, never a block.
   function showSimilar(name, sims) {
     const tasks = (n) => plural(n.total, 'task');
     pickSim = { name, sims };
     $('aSim').innerHTML = `<p><b>${esc(name)}</b> looks like ${sims.slice(0, 3).map((x) => `<b>${esc(x.name)}</b> (${tasks(x)})`).join(', ')}.</p>
-      ${sims.slice(0, 3).map((x, i) => `<button class="chip" data-sim="use" data-i="${i}">Use ${esc(x.name)}</button>`).join('')}
-      <button class="chip" data-sim="anyway">Use ${esc(name)} anyway</button>
-      ${canWrite() ? '<button class="chip" data-sim="merge">Merge…</button>' : ''}`;
+      ${sims.slice(0, 3).map((x, i) => `<button class="chip" type="button" data-sim="use" data-i="${i}">Use ${esc(x.name)}</button>`).join('')}
+      <button class="chip" type="button" data-sim="anyway">Use ${esc(name)} anyway</button>
+      ${canWrite() ? '<button class="chip" type="button" data-sim="merge">Merge…</button>' : ''}`;
     $('aSim').hidden = false;
   }
   $('aSim').onclick = (e) => {
@@ -580,10 +620,6 @@
   $('adone').onclick = () => {
     const c = L.checkOwnerName(pickChoice());
     if (!c.ok) { $('aErr').textContent = c.error; return; }
-    if ($('aNew').value.trim() && !pickNames) {
-      const sims = L.similarOwners(c.name, ownerStats());
-      if (sims.length) return showSimilar(c.name, sims);
-    }
     closePick(c.name);
   };
 
@@ -598,7 +634,7 @@
       if (c === ADD) mode = 'add'; else { mode = 'replace'; old = c; }
     }
     const title = kind === 'assign' ? 'Assign to…' : mode === 'add' ? 'Add a person' : mode === 'replace' ? `Replace ${old} with…` : 'Reassign to…';
-    const name = await pickPerson({ title, sub: t.title, scope: [t] });
+    const name = await pickPerson({ title, sub: t.title, scope: [t], focusNew: mode === 'add' });
     if (!name) return;
     change([{ task: t, op: 'owner', owner: name, mode, old }], mode === 'add' ? 'Added ' + name : (kind === 'assign' ? 'Assigned to ' : 'Reassigned to ') + name);
   }
@@ -1047,14 +1083,14 @@
     const merge = L.peopleList(S.tasks, ME, [], ex, ownerStatsRaw());
     const byName = new Map(merge.map((p) => [p.name, p]));
     const sorted = filterNames(L.sortNames(merge, nameSort()), $('pplSearch').value);
-    $('pplMerge').innerHTML = sorted.map((p) => nameRow(p, pplTicked.includes(p.name))).join('') || '<p class="sample">No names to show.</p>';
+    $('pplMerge').innerHTML = nameListHTML(sorted, (p) => pplTicked.includes(p.name)) || '<p class="sample">No names to show.</p>';
     paintJump($('pplMergeJ'), sorted);
     $('pplTicked').innerHTML = pplTicked.map((n) => { const p = byName.get(n) || { open: 0, total: 0 }; return `<button class="chip" data-n="${esc(n)}" aria-label="Untick ${esc(n)}">${esc(n)} <span class="num">${p.open} · ${p.total}</span> ×</button>`; }).join('');
     const n = pplTicked.length;
     $('pplGo').textContent = n >= 2 ? `Merge ${n} names…` : 'Merge names…';
     $('pplGo').disabled = n < 2 || !canWrite();
     const hid = filterNames(L.sortNames(L.peopleList(S.tasks, ME, hiddenOwners(), [], ownerStatsRaw()), nameSort()), $('pplHideSearch').value);
-    $('pplHide').innerHTML = hid.map((p) => nameRow(p, p.hidden)).join('') || '<p class="sample">No names to show.</p>';
+    $('pplHide').innerHTML = nameListHTML(hid, () => false) || '<p class="sample">No names to show.</p>';
     paintJump($('pplHideJ'), hid);
     paintSortTools();
   }
@@ -1105,7 +1141,7 @@
   $('pplHide').onclick = async (e) => {
     const b = e.target.closest('.pbtn');
     if (!b || !canWrite()) return;
-    const name = b.dataset.n, on = b.getAttribute('aria-pressed') !== 'true';
+    const name = b.dataset.n, on = b.dataset.hidden !== 'true';
     try {
       const cur = await apiJson('/api/settings', { cache: 'no-store' });
       cur.hidden_owners = L.toggleHidden(cur.hidden_owners, name, on);
@@ -1136,11 +1172,13 @@
   const mgTarget = () => (mg.to === OTHER ? mg.other : mg.to);
   function paintMergeDialog() {
     const st = new Map(L.peopleList(S.tasks, ME, [], mg.ticked, ownerStatsRaw()).map((p) => [p.name, p]));
-    $('mgTargets').innerHTML = L.mergeTargets(mg.ticked).map((n) => { const p = st.get(n) || { open: 0, total: 0 }; return `<label class="rd"><input type="radio" name="mgto" value="${esc(n)}"${mg.to === n ? ' checked' : ''}> ${esc(n)} <span class="num">${p.open} · ${p.total}</span></label>`; }).join('') +
-      `<label class="rd"><input type="radio" name="mgto" value="${OTHER}"${mg.to === OTHER ? ' checked' : ''}> Other: <input type="text" id="mgOther" maxlength="60" autocomplete="off" aria-label="Other name" value="${esc(mg.other)}"></label>`;
-    document.querySelectorAll('input[name=mgscope]').forEach((r) => { r.checked = r.value === mg.scope; });
+    const tpill = (n) => { const p = st.get(n) || { open: 0, total: 0 }; return `<button class="pbtn" type="button" role="radio" aria-checked="${mg.to === n}" aria-pressed="${mg.to === n}" data-to="${esc(n)}" title="${esc(n)}">${IC_CHECK}<span class="pn">${esc(n)}</span><span class="num">${p.open} · ${p.total}</span></button>`; };
+    $('mgTargets').innerHTML = L.mergeTargets(mg.ticked).map(tpill).join('') +
+      `<span class="pbtn other" role="radio" aria-checked="${mg.to === OTHER}" aria-pressed="${mg.to === OTHER}" data-to="${OTHER}">${IC_CHECK}<span>Other:</span><input type="text" id="mgOther" maxlength="60" autocomplete="off" aria-label="Other name" placeholder="Type a name" value="${esc(mg.other)}"></span>`;
+    document.querySelectorAll('#mgScope button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === mg.scope));
     $('mgNbs').hidden = mg.scope !== 'nb';
-    $('mgNbs').innerHTML = notebooksSeen().map((n) => `<button class="pbtn" data-id="${esc(n.id)}" aria-pressed="${mg.nbs.has(n.id)}"><span class="pn">${esc(n.name)}</span></button>`).join('');
+    const nbInfo = (S.data && S.data.notebooks) || {};
+    $('mgNbs').innerHTML = notebooksSeen().map((n) => `<button class="chip" type="button" data-id="${esc(n.id)}" aria-pressed="${mg.nbs.has(n.id)}"><span class="dot" style="background:${esc((nbInfo[n.id] || {}).color || NB_DEFAULT_COLOR)}"></span>${esc(n.name)}</button>`).join('');
     mgReady();
   }
   function mgReady() {
@@ -1149,10 +1187,22 @@
     $('mgpreview').disabled = !r.ok || !scopeOk;
     $('mgErr').textContent = r.error || (!scopeOk ? 'Pick at least one notebook' : '');
   }
-  $('mgTargets').addEventListener('change', (e) => { if (e.target.name === 'mgto') { mg.to = e.target.value; mgReady(); } });
-  $('mgTargets').addEventListener('input', (e) => { if (e.target.id === 'mgOther') { mg.other = e.target.value; mg.to = OTHER; const r = $('mgTargets').querySelector(`input[value="${OTHER}"]`); if (r) r.checked = true; mgReady(); } });
-  document.querySelectorAll('input[name=mgscope]').forEach((r) => r.addEventListener('change', () => { mg.scope = r.value; $('mgNbs').hidden = mg.scope !== 'nb'; mgReady(); }));
-  $('mgNbs').onclick = (e) => { const b = e.target.closest('.pbtn'); if (!b) return; if (mg.nbs.has(b.dataset.id)) mg.nbs.delete(b.dataset.id); else mg.nbs.add(b.dataset.id); b.setAttribute('aria-pressed', mg.nbs.has(b.dataset.id)); mgReady(); };
+  $('mgTargets').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-to]');
+    if (!b) return;
+    mg.to = b.dataset.to;
+    $('mgTargets').querySelectorAll('[data-to]').forEach((x) => { const on = x.dataset.to === mg.to; x.setAttribute('aria-pressed', on); x.setAttribute('aria-checked', on); });
+    if (mg.to === OTHER) $('mgOther').focus();
+    mgReady();
+  });
+  $('mgTargets').addEventListener('input', (e) => {
+    if (e.target.id !== 'mgOther') return;
+    mg.other = e.target.value; mg.to = OTHER;
+    $('mgTargets').querySelectorAll('[data-to]').forEach((x) => { const on = x.dataset.to === OTHER; x.setAttribute('aria-pressed', on); x.setAttribute('aria-checked', on); });
+    mgReady();
+  });
+  $('mgScope').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; mg.scope = b.dataset.v; paintMergeDialog(); };
+  $('mgNbs').onclick = (e) => { const b = e.target.closest('[data-id]'); if (!b) return; if (mg.nbs.has(b.dataset.id)) mg.nbs.delete(b.dataset.id); else mg.nbs.add(b.dataset.id); b.setAttribute('aria-pressed', mg.nbs.has(b.dataset.id)); mgReady(); };
   $('mgcancel').onclick = closeMerge;
   $('mgsheet').addEventListener('click', (e) => { if (e.target === $('mgsheet')) closeMerge(); });
   $('mgpreview').onclick = () => runMerge().catch((e) => note('Could not start: ' + e.message));

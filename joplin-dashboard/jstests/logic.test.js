@@ -646,32 +646,50 @@ test('peopleGroups: person > notebook, Unassigned first, shared under each perso
 });
 
 // ── Scoped owner picker (issue b) and bulk local update (issue a) ───────────
-const inNb = (id, owners, nb, o) => ({ ...mk(id, owners, null, o), notebook_id: nb });
+const BYNB = {
+  zz: { Katie: { open: 1, total: 1 }, 'Katie Pitz': { open: 2, total: 5 }, Jason: { open: 3, total: 3 }, Lexi: { open: 0, total: 32 } },
+  ortho: { Eduardo: { open: 4, total: 6 }, Lexi: { open: 1, total: 2 }, Katie: { open: 1, total: 8 } },
+  other: { Zed: { open: 1, total: 1 }, Unassigned: { open: 9, total: 9 }, Hid: { open: 1, total: 1 } },
+};
 
-test('pickerPeople: notebook people first by count, me first, everyone else apart', () => {
-  const all = [inNb('1', ['Katie'], 'A'), inNb('2', ['Katie'], 'A'), inNb('3', ['Laura'], 'A'), inNb('4', ['Zed'], 'B'), inNb('5', ['Amy'], 'B'), inNb('6', ['Unassigned'], 'A')];
-  const r = L.pickerPeople(all, [inNb('x', ['Unassigned'], 'A')], 'Jason', []);
-  assert.deepEqual(r.near, ['Jason', 'Katie', 'Laura']);
-  assert.deepEqual(r.rest, ['Amy', 'Zed']);
+test('pickerGroups: Katie and Katie Pitz in scope are both listed, me first (nothing folded away)', () => {
+  const r = L.pickerGroups(BYNB, ['zz'], 'Jason', []);
+  assert.deepEqual(r.near.map((x) => x.name), ['Jason', 'Katie', 'Katie Pitz', 'Lexi']);
+  assert.deepEqual(r.near.find((x) => x.name === 'Lexi'), { name: 'Lexi', open: 0, total: 32 });   // done-only owner shows
 });
 
-test('pickerPeople: a mixed selection takes the union of its notebooks', () => {
-  const all = [inNb('1', ['Katie'], 'A'), inNb('2', ['Zed'], 'B'), inNb('3', ['Amy'], 'C')];
-  const r = L.pickerPeople(all, [inNb('x', [], 'A'), inNb('y', [], 'B')], 'Jason', []);
-  assert.deepEqual(r.near, ['Jason', 'Katie', 'Zed']);
-  assert.deepEqual(r.rest, ['Amy']);
+test('pickerGroups: rest is everyone outside scope, counted outside; count matches the list', () => {
+  const r = L.pickerGroups(BYNB, ['zz'], 'Jason', ['hid']);
+  assert.deepEqual(r.rest.map((x) => x.name).sort(), ['Eduardo', 'Zed']);
+  assert.equal(r.restCount, r.rest.length);
+  assert.equal(r.restCount, 2);
 });
 
-test('pickerPeople: hidden owners are in neither list, case-insensitive', () => {
-  const all = [inNb('1', ['Katie'], 'A'), inNb('2', ['Zed'], 'B')];
-  const r = L.pickerPeople(all, [inNb('x', [], 'A')], 'Jason', ['katie', 'ZED']);
-  assert.deepEqual(r, { near: ['Jason'], rest: [] });
+test('pickerGroups: mixed selection takes the union; hidden and Unassigned never appear', () => {
+  const r = L.pickerGroups(BYNB, ['zz', 'ortho'], 'Jason', ['HID']);
+  assert.deepEqual(r.near.map((x) => x.name).sort(), ['Eduardo', 'Jason', 'Katie', 'Katie Pitz', 'Lexi']);
+  assert.deepEqual(r.rest.map((x) => x.name), ['Zed']);
+  assert.deepEqual(r.near.find((x) => x.name === 'Katie'), { name: 'Katie', open: 2, total: 9 });
 });
 
-test('pickerPeople: a person who owns in both scope and elsewhere is listed once, in near', () => {
-  const all = [inNb('1', ['Katie'], 'A'), inNb('2', ['Katie'], 'B')];
-  const r = L.pickerPeople(all, [inNb('x', [], 'A')], 'Jason', []);
-  assert.deepEqual(r, { near: ['Jason', 'Katie'], rest: [] });
+test('pickerGroups: no scope notebook still gives everyone as rest, count above 0', () => {
+  const r = L.pickerGroups(BYNB, [], 'Jason', []);
+  assert.ok(r.restCount > 0);
+});
+
+test('nbOwners: all notebooks has every known owner; one notebook only its own; a person in two shows in both', () => {
+  const all = L.nbOwners(BYNB, '', ['hid']).map((x) => x.name);
+  ['Lexi', 'Eduardo', 'Katie', 'Zed'].forEach((n) => assert.ok(all.includes(n), n));
+  assert.ok(!all.includes('Hid') && !all.includes('Unassigned'));
+  assert.deepEqual(L.nbOwners(BYNB, 'ortho', []).map((x) => x.name).sort(), ['Eduardo', 'Katie', 'Lexi']);
+  assert.ok(L.nbOwners(BYNB, 'zz', []).some((x) => x.name === 'Lexi') && L.nbOwners(BYNB, 'ortho', []).some((x) => x.name === 'Lexi'));
+  assert.deepEqual(L.nbOwners(BYNB, 'all', []), []);
+});
+
+test('browseNotebooks: current notebook omitted, A to Z, empty ones skipped', () => {
+  const nbs = { zz: { name: 'ZZ Test', color: 'c1' }, ortho: { name: 'OrthoPreserve', color: 'c2' }, other: { name: 'Another', color: 'c3' }, empty: { name: 'Empty', color: 'c4' } };
+  assert.deepEqual(L.browseNotebooks(BYNB, nbs, ['zz'], []).map((x) => x.name), ['Another', 'OrthoPreserve']);
+  assert.deepEqual(L.browseNotebooks({ zz: BYNB.zz }, nbs, ['zz'], []), []);
 });
 
 test('searchNames: case-insensitive substring, empty query keeps all', () => {

@@ -157,19 +157,43 @@
     return [me, ...names];
   }
 
-  // Picker lists. near: me, then people who own tasks in the root notebooks of `scope` (union for a
-  // mixed selection), by count. rest: everyone else known, A to Z. Hidden owners and Unassigned never appear.
-  function pickerPeople(all, scope, me, hidden) {
-    const hide = new Set((hidden || []).map((n) => String(n).toLowerCase()));
-    const ok = (n) => n !== 'Unassigned' && n !== me && !hide.has(n.toLowerCase());
-    const roots = new Set((scope || []).map((t) => t.notebook_id));
-    const near = {}, other = new Set();
-    all.forEach((t) => (t.owners || []).forEach((o) => {
-      if (!ok(o)) return;
-      if (roots.has(t.notebook_id)) near[o] = (near[o] || 0) + 1; else other.add(o);
-    }));
-    const nearNames = Object.keys(near).sort((a, b) => near[b] - near[a] || a.localeCompare(b));
-    return { near: [me, ...nearNames], rest: [...other].filter((n) => !near[n]).sort((a, b) => a.localeCompare(b)) };
+  // Owner pickers. byNb: the server's {notebook id: {name: {open, total}}} (done tasks included).
+  const addStat = (map, name, st) => { const e = map[name] || (map[name] = { open: 0, total: 0 }); e.open += st.open; e.total += st.total; };
+  const statItems = (map) => Object.keys(map).map((name) => ({ name, open: map[name].open, total: map[name].total }));
+  const hiddenSet = (hidden) => new Set((hidden || []).map((n) => String(n).toLowerCase()));
+
+  // near: me, then every owner in the root notebooks of `scopeRoots` (union), counts inside those notebooks.
+  // rest: every other owner, counts outside them. A name is never dropped for looking like another name.
+  function pickerGroups(byNb, scopeRoots, me, hidden) {
+    const hide = hiddenSet(hidden), roots = new Set(scopeRoots || []);
+    const near = {}, rest = {};
+    Object.keys(byNb || {}).forEach((nb) => {
+      Object.keys(byNb[nb]).forEach((name) => {
+        if (name === 'Unassigned' || name === me || hide.has(name.toLowerCase())) return;
+        addStat(roots.has(nb) ? near : rest, name, byNb[nb][name]);
+      });
+    });
+    Object.keys(near).forEach((n) => delete rest[n]);
+    const mine = { name: me, open: 0, total: 0 };
+    roots.forEach((nb) => { const st = byNb && byNb[nb] && byNb[nb][me]; if (st) { mine.open += st.open; mine.total += st.total; } });
+    return { near: [mine, ...statItems(near)], rest: statItems(rest), restCount: Object.keys(rest).length };
+  }
+
+  // Owners to browse: one notebook, or all notebooks when nbId is empty. Hidden owners left out.
+  function nbOwners(byNb, nbId, hidden) {
+    const hide = hiddenSet(hidden), m = {};
+    Object.keys(byNb || {}).forEach((nb) => {
+      if (nbId && nb !== nbId) return;
+      Object.keys(byNb[nb]).forEach((name) => { if (name !== 'Unassigned' && !hide.has(name.toLowerCase())) addStat(m, name, byNb[nb][name]); });
+    });
+    return statItems(m);
+  }
+
+  // Notebook ids to offer under Everyone else: not the current ones, with at least one visible owner, A to Z by name.
+  function browseNotebooks(byNb, notebooks, scopeRoots, hidden) {
+    const skip = new Set(scopeRoots || []);
+    return Object.keys(notebooks || {}).filter((id) => !skip.has(id) && nbOwners(byNb, id, hidden).length)
+      .sort((a, b) => notebooks[a].name.localeCompare(notebooks[b].name)).map((id) => ({ id, ...notebooks[id] }));
   }
 
   // Every name on a task (not Unassigned, not `me` unless asked) with open and total counts and a hidden flag.
@@ -550,7 +574,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerPeople, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
