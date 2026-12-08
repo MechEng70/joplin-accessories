@@ -45,7 +45,7 @@
     o = o || {};
     const dues = o.dues || new Set();
     const sunday = add(monday(today), 6);
-    const cols = [{ key: 'overdue', kind: 'overdue' }];
+    const cols = o.showOverdue === false ? [] : [{ key: 'overdue', kind: 'overdue' }];
     for (let d = today; diffDays(d, sunday) >= 0; d = add(d, 1)) {
       const n = diffDays(today, d), dow = d.getDay();
       if (n > 0 && (dow === 0 || dow === 6) && !o.weekend && !dues.has(iso(d))) continue;
@@ -57,6 +57,21 @@
     }
     return cols;
   }
+
+  // Board layout rules. A day with no tasks collapses to a slim rail (unless the user opened it);
+  // Overdue, Later and No date never collapse. counts: {column key: task count}. expanded: Set of keys.
+  const RAIL_PX = 56, COL_MIN_PX = 200, NARROW_COL_PX = 240, BOARD_NARROW_BELOW = 900;
+  function boardTracks(cols, counts, expanded) {
+    return cols.map((c) => ({ key: c.key, collapsed: c.kind === 'day' && !(counts[c.key] > 0) && !(expanded && expanded.has(c.key)) }));
+  }
+  // grid-template-columns for the tracks. overKey: a rail a card is being dragged over opens for the drop.
+  function trackTemplate(tracks, overKey) {
+    return tracks.map((t) => (t.collapsed && t.key !== overKey ? RAIL_PX + 'px' : `minmax(${COL_MIN_PX}px,1fr)`)).join(' ');
+  }
+  // 'narrow' (phone layout: one bucket at a time) below 900px, else 'wide' (all columns).
+  const boardMode = (width) => (width < BOARD_NARROW_BELOW ? 'narrow' : 'wide');
+  // Card actions move into a ... menu when a column is this narrow.
+  const actionsCollapsed = (colWidth) => colWidth < NARROW_COL_PX;
 
   // Which Board column a due date (ISO or null) belongs to. Every task has exactly one.
   function boardKey(dueIso, today) {
@@ -574,7 +589,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -229,6 +229,7 @@
       <div class="tx" data-act="open" title="Open in Joplin">${mdInline(t.title)}<button class="opn" data-act="open" aria-label="Open in Joplin" title="Open in Joplin">↗</button></div>
       <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${hideDue && t.due ? '' : whenHTML(t)}</div>
       <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button>${oa ? `<button data-act="owner">${oa === 'assign' ? 'Assign…' : 'Reassign…'}</button>` : ''}</div>
+      <button class="dots" data-act="dots" aria-label="More actions" title="More actions">⋯</button>
     </article>`;
   }
 
@@ -247,15 +248,16 @@
   }
 
   // ── Sortable ───────────────────────────────────────────────────────────────
-  function makeSortable(el, group, onDrop) {
-    if (!el.children.length) el.innerHTML = `<div class="empty">${el.dataset.empty || 'Nothing here'}</div>`;
+  function makeSortable(el, group, onDrop, onMove) {
+    if (!el.children.length && !el.closest('.rail')) el.innerHTML = `<div class="empty">${el.dataset.empty || 'Nothing here'}</div>`;
     new Sortable(el, {
       group, animation: 150, delay: 180, delayOnTouchOnly: true,
       disabled: isPhone() || !canWrite() || S.selecting,
       filter: '.empty,button,.done', preventOnFilter: false, ghostClass: 'dragging',
-      onStart: () => { S.dragging = true; },
+      onStart: () => { S.dragging = true; document.body.classList.add('dragging-card'); },
+      onMove: onMove ? (e) => { onMove(e); } : undefined,
       onEnd: (e) => {
-        S.dragging = false;
+        S.dragging = false; S.over = null; document.body.classList.remove('dragging-card');
         const t = S.tasks.find((x) => x.id === e.item.dataset.id);
         if (!t || e.from === e.to || !onDrop(t, e.to)) render();
         else if (S.dirty) render();
@@ -277,7 +279,7 @@
   // only when they have tasks (in the current filter) or "Show weekend" is on.
   function boardCols(v) {
     const dues = new Set((v || filtered()).filter((t) => t.due).map((t) => t.due));
-    return L.boardColumns(S.today, { dues, weekend: !!P.weekend, showLater: P.bdLater !== false });
+    return L.boardColumns(S.today, { dues, weekend: !!P.weekend, showLater: P.bdLater !== false, showOverdue: P.bdOverdue !== false });
   }
   const colName = (c) => c.kind === 'overdue' ? 'Overdue' : c.kind === 'later' ? 'Later' : c.kind === 'nodate' ? 'No date'
     : c.key === 'today' ? 'Today' : c.key === 'tomorrow' ? 'Tomorrow' : fmt(parse(c.date), SHORT_DATE);
@@ -286,25 +288,41 @@
   const colShort = (c) => c.kind === 'day' && c.key !== 'today' && c.key !== 'tomorrow' ? fmt(parse(c.date), { weekday: 'short' })
     : c.key === 'tomorrow' ? 'Tmrw' : colName(c);
 
+  const boardNarrow = () => matchMedia(`(max-width:${L.BOARD_NARROW_BELOW - 1}px)`).matches;
+  S.expanded = new Set();   // empty day columns the user opened
+  S.over = null;            // a rail a card is being dragged over
   function renderBoard() {
     const v = filtered();
     const cols = boardCols(v);
     const by = (k) => v.filter((t) => L.boardKey(t.due, S.today) === k);
     if (!cols.some((c) => c.key === S.mbucket)) S.mbucket = 'today';
     $('btool').innerHTML =
+      `<button class="chip first" data-bpref="overdue" aria-pressed="${P.bdOverdue !== false}">Overdue</button>` +
       `<button class="chip" data-bpref="weekend" aria-pressed="${!!P.weekend}">Show weekend</button>` +
       `<button class="chip" data-bpref="later" aria-pressed="${P.bdLater !== false}">Later / No date</button>`;
     setPills($('bpick'), cols.map((c) =>
       `<button data-bk="${c.key}" aria-pressed="${c.key === S.mbucket}">${esc(colShort(c))}<b class="num">${by(c.key).length}</b></button>`).join(''), 'b:' + S.mbucket + ':' + cols.length);
     const grid = $('bgrid');
     const keep = grid.scrollLeft;
-    grid.style.gridTemplateColumns = `repeat(${cols.length},minmax(200px,1fr))`;
+    const narrow = boardNarrow();
+    const counts = {};
+    cols.forEach((c) => { counts[c.key] = by(c.key).length; });
+    const tracks = narrow ? cols.map((c) => ({ key: c.key, collapsed: false })) : L.boardTracks(cols, counts, S.expanded);
+    const rail = new Set(tracks.filter((t) => t.collapsed).map((t) => t.key));
+    grid.style.gridTemplateColumns = narrow ? '' : L.trackTemplate(tracks);
     grid.innerHTML = cols.map((c) => {
       const items = by(c.key);
       const openN = open(items).length;
       const hint = colHint(c);
       const day = c.kind === 'day';
-      return `<section class="col ${c.kind} ${c.key === 'today' || c.key === 'tomorrow' ? c.key : ''}${c.key === S.mbucket ? ' active' : ''}">
+      if (rail.has(c.key)) {
+        const d = parse(c.date);
+        return `<section class="col day rail" data-key="${c.key}">
+          <button class="railbtn" data-rail="${c.key}" aria-expanded="false" aria-label="Open ${esc(colName(c))}, no tasks"><span class="rw">${esc(fmt(d, { weekday: 'short' }))}</span><span class="rd">${esc(fmt(d, { month: 'short', day: 'numeric' }))}</span><span class="rn num">0</span></button>
+          <div class="list" data-col="${c.key}"></div>
+        </section>`;
+      }
+      return `<section class="col ${c.kind} ${c.key === 'today' || c.key === 'tomorrow' ? c.key : ''}${c.key === S.mbucket ? ' active' : ''}" data-key="${c.key}">
         <header><h2>${esc(colName(c))}${hint ? `<small>${esc(hint)}</small>` : ''}</h2><span class="n num">${items.length}</span></header>
         ${COL_NOTE[c.kind] ? `<div class="hint">${COL_NOTE[c.kind]}</div>` : ''}
         <div class="list" data-col="${c.key}">${items.map((t) => cardHTML(t, day)).join('')}</div>
@@ -312,14 +330,26 @@
       </section>`;
     }).join('');
     grid.scrollLeft = keep;
+    markNarrowCols();
     grid.querySelectorAll('.list[data-col]').forEach((el) => makeSortable(el, 'b', (t, to) => {
       const col = cols.find((c) => c.key === to.dataset.col);
       const due = col && L.dueForColumn(col, S.today);
       if (due === undefined || to.dataset.col === L.boardKey(t.due, S.today)) return false;
       change([{ task: t, op: 'due', due }], 'Moved to ' + colName(col));
       return true;
+    }, (evt) => {
+      // A rail a card is dragged over opens so the drop target is plain to see.
+      const key = evt.to && evt.to.dataset.col;
+      if (!key || S.over === key) return;
+      S.over = rail.has(key) ? key : null;
+      grid.style.gridTemplateColumns = L.trackTemplate(tracks, S.over);
     }));
   }
+  // Columns under 240px show a ... menu instead of the action row (Done stays on the card).
+  function markNarrowCols() {
+    document.querySelectorAll('#bgrid .col').forEach((c) => c.classList.toggle('narrow', !boardNarrow() && L.actionsCollapsed(c.clientWidth)));
+  }
+  if (window.ResizeObserver) new ResizeObserver(() => { if (S.view === 'board') markNarrowCols(); }).observe($('bgrid'));
 
   function clock12(h) {
     const hh = Math.floor(h), mm = Math.round((h - hh) * 60);
@@ -924,9 +954,31 @@
     };
   }
 
+  // The ... menu on a narrow column: the same actions as the card row.
+  function openActions(t, btn) {
+    const kind = L.ownerAction(t);
+    const items = [['d1', '+1 day'], ['mon', 'Next Monday'], ['more', 'Defer…']].concat(kind ? [['owner', kind === 'assign' ? 'Assign…' : 'Reassign…']] : []).concat([['open', 'Open in Joplin']]);
+    menu.innerHTML = items.map(([k, l]) => `<button data-k="${k}" role="menuitem">${l}</button>`).join('');
+    menu.style.display = 'block';
+    const r = btn.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 84)) + 'px';
+    menu.onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      menu.style.display = 'none';
+      const k = b.dataset.k;
+      if (k === 'd1') { const from = t.due && diffDays(S.today, parse(t.due)) > 0 ? parse(t.due) : S.today; change([{ task: t, op: 'due', due: iso(add(from, 1)) }], '+1 day'); }
+      else if (k === 'mon') change([{ task: t, op: 'due', due: iso(L.nextMonday(S.today)) }], 'Monday');
+      else if (k === 'more') openMenu([t], btn);
+      else if (k === 'owner') ownerOne(t);
+      else openInJoplin(t);
+    };
+  }
+
   // ── Clicks ─────────────────────────────────────────────────────────────────
   document.addEventListener('click', (e) => {
-    if (!menu.contains(e.target) && !e.target.closest('[data-act=more],#selDefer')) menu.style.display = 'none';
+    if (!menu.contains(e.target) && !e.target.closest('[data-act=more],[data-act=dots],#selDefer')) menu.style.display = 'none';
     if (S.selecting) {
       const c = e.target.closest('.card');
       if (c && !e.target.closest('a') && c.closest('#v-' + S.view)) {
@@ -938,13 +990,15 @@
     if (!e.target.closest('#set,#gear')) { $('set').style.display = 'none'; $('gear').setAttribute('aria-expanded', 'false'); }
     const pg = e.target.closest('[data-pg]');
     if (pg) { const n = pg.dataset.pg; if (S.openPeople.has(n)) S.openPeople.delete(n); else S.openPeople.add(n); return render(); }
+    const rl = e.target.closest('[data-rail]');
+    if (rl) { S.expanded.add(rl.dataset.rail); return render(); }
     const bk = e.target.closest('[data-bk]');
     if (bk) { S.mbucket = bk.dataset.bk; return render(); }
     const gt = e.target.closest('[data-goto]');
     if (gt) return openTab(gt.dataset.goto);
     const bp = e.target.closest('[data-bpref]');
     if (bp) {
-      if (bp.dataset.bpref === 'weekend') P.weekend = !P.weekend; else P.bdLater = P.bdLater === false;
+      if (bp.dataset.bpref === 'weekend') P.weekend = !P.weekend; else if (bp.dataset.bpref === 'overdue') P.bdOverdue = P.bdOverdue === false; else P.bdLater = P.bdLater === false;
       saveP();
       return render();
     }
@@ -970,6 +1024,7 @@
     }
     if (act === 'mon') change([{ task: t, op: 'due', due: iso(L.nextMonday(S.today)) }], 'Monday');
     if (act === 'more') openMenu([t], a);
+    if (act === 'dots') openActions(t, a);
     if (act === 'owner') ownerOne(t);
     if (act === 'open') openInJoplin(t);
   });
@@ -1468,8 +1523,8 @@
   }, { passive: true });
 
   // ── Start ──────────────────────────────────────────────────────────────────
-  let wasPhone = isPhone();
-  addEventListener('resize', () => { if (wasPhone !== isPhone()) { wasPhone = isPhone(); render(); } });
+  let wasPhone = isPhone(), wasNarrow = boardNarrow();
+  addEventListener('resize', () => { if (wasPhone !== isPhone() || wasNarrow !== boardNarrow()) { wasPhone = isPhone(); wasNarrow = boardNarrow(); render(); } });
   applyPrefs();
   window.Theme.load();
   applyBrand(BR);

@@ -783,3 +783,52 @@ test('mergeReady: needs 2 ticked names and a valid target', () => {
   assert.deepEqual(L.mergeReady(['Katie', 'Katie Pitz', 'Kate P'], ' Katie Pitz '), { ok: true, from: ['Katie', 'Kate P'], to: 'Katie Pitz' });
   assert.deepEqual(L.mergeReady(['Katie', 'Kate P'], 'K Pitz'), { ok: true, from: ['Katie', 'Kate P'], to: 'K Pitz' });
 });
+
+// ── Board fits the window (item 7) ──────────────────────────────────────────
+const BT = new Date(2026, 11, 7); // Monday
+test('boardTracks: empty day columns collapse; Overdue, Later and No date never do', () => {
+  const cols = L.boardColumns(BT, { dues: new Set(), weekend: false, showLater: true });
+  const tr = L.boardTracks(cols, { overdue: 0, today: 2, later: 0, nodate: 0 }, new Set());
+  const c = Object.fromEntries(tr.map((t) => [t.key, t.collapsed]));
+  assert.equal(c.overdue, false);
+  assert.equal(c.today, false);
+  assert.equal(c.tomorrow, true);
+  assert.equal(c.later, false);
+  assert.equal(c.nodate, false);
+});
+
+test('boardTracks: a column the user opened stays open; a column with a task is open', () => {
+  const cols = L.boardColumns(BT, { dues: new Set(), showLater: false });
+  const tr = L.boardTracks(cols, { today: 0, tomorrow: 0, 'd:2026-12-09': 1 }, new Set(['tomorrow']));
+  const c = Object.fromEntries(tr.map((t) => [t.key, t.collapsed]));
+  assert.equal(c.today, true);
+  assert.equal(c.tomorrow, false);
+  assert.equal(c['d:2026-12-09'], false);
+});
+
+test('trackTemplate: rails are 56px, others share the width, a rail dragged over opens', () => {
+  const tr = [{ key: 'a', collapsed: false }, { key: 'b', collapsed: true }, { key: 'c', collapsed: true }];
+  assert.equal(L.trackTemplate(tr), 'minmax(200px,1fr) 56px 56px');
+  assert.equal(L.trackTemplate(tr, 'c'), 'minmax(200px,1fr) 56px minmax(200px,1fr)');
+});
+
+test('a drop on a collapsed rail sets that day (the rail is a normal day column)', () => {
+  const cols = L.boardColumns(BT, { showLater: false });
+  const tomorrow = cols.find((c) => c.key === 'tomorrow');
+  assert.equal(L.boardTracks(cols, {}, new Set()).find((t) => t.key === 'tomorrow').collapsed, true);
+  assert.equal(L.dueForColumn(tomorrow, BT), '2026-12-08');
+});
+
+test('boardColumns: Overdue can be switched off, default on', () => {
+  assert.equal(L.boardColumns(BT, {})[0].key, 'overdue');
+  assert.equal(L.boardColumns(BT, { showOverdue: true })[0].key, 'overdue');
+  assert.ok(!L.boardColumns(BT, { showOverdue: false }).some((c) => c.key === 'overdue'));
+});
+
+test('boardMode: phone layout below 900px; actions collapse under 240px columns', () => {
+  assert.equal(L.boardMode(899), 'narrow');
+  assert.equal(L.boardMode(900), 'wide');
+  assert.equal(L.boardMode(390), 'narrow');
+  assert.equal(L.actionsCollapsed(239), true);
+  assert.equal(L.actionsCollapsed(240), false);
+});
