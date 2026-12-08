@@ -35,13 +35,13 @@ ssh plex@172.16.5.250 'cp -a /home/plex/media/configs/joplin-dashboard /home/ple
 
 ## 1. Copy the code (laptop)
 
-The runbook's exclude list is not enough for this folder. Besides `.env` and `settings.json`, the laptop folder also holds
-`settings.json.bak-*`, `owner_changes.jsonl`, `done_snapshot.json` and `dashboard.log` (real data, git-ignored), plus `memory/`, `docs/` and tests that the server does not need.
-Use this list. Do a dry run first and read the file list:
+Send only git-tracked files. The exclude patterns stay as a second guard, in case a local data file is ever tracked by mistake
+(the laptop folder holds `settings.json*`, `owner_changes.jsonl`, `done_snapshot.json`, `dashboard.log`, all git-ignored real data).
+Run from the `joplin-dashboard` folder on the commit you tagged. Dry run first and read the file list:
 
 ```bash
 cd ~/Documents/git/joplin-accessories/joplin-dashboard
-rsync -avn --delete \
+rsync -avn --files-from=<(git ls-files) \
   --exclude '.env' --exclude '.env.*' --exclude '.git' --exclude '.gitignore' \
   --exclude '__pycache__' --exclude '.venv' --exclude 'venv' \
   --exclude 'settings.json*' --exclude 'owner_changes.jsonl' --exclude 'done_snapshot.json*' \
@@ -50,10 +50,12 @@ rsync -avn --delete \
   ./ plex@172.16.5.250:/home/plex/apps/JoplinDashboard/
 ```
 
-The list must show only: `Dockerfile`, `.dockerignore`, `README.md`, `requirements.txt`, `check.sh`, `launch_dashboard.sh`, the `.py` files, `joplin_dashboard_mockup.html` and `static/`.
+The list must show only code, `Dockerfile`, `.dockerignore`, `README.md`, `requirements.txt`, `check.sh`, `launch_dashboard.sh`, the mockup and `static/`.
 It must not show `.env`, `settings.json*`, `owner_changes.jsonl`, `done_snapshot.json` or any `.jsonl`. If it does, stop. Then run it for real: the same command without `-n`.
 
-`--delete` removes files on the server that are not here. Excluded files are protected from that. The server's own `.env`, if any, is left alone.
+`--files-from` cannot be combined with `--delete` (rsync ignores it), so files removed from the repo stay on the server. The image only
+copies named modules and `static/`, so a stale `.py` is harmless; remove stale files in `static/` by hand if the dry run of
+`ssh plex@172.16.5.250 'ls -R /home/plex/apps/JoplinDashboard/static'` shows files that are not in `git ls-files static`.
 
 ## 2. Keep the current image for rollback (server)
 
