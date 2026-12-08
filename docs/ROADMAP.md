@@ -1,0 +1,145 @@
+# Joplin accessories roadmap
+
+Owner: Jason. Last updated 2026-12-07, after the dashboard v2.0.0 deploy.
+
+This file lives at the root of `~/Documents/git/joplin-accessories/docs/` because it spans more than one project (dashboard, Task Sync, email agent). Each project keeps its own HANDOFF.md for build details; this file holds the order of work, the reasons, and the Claude Code prompts.
+
+Working rules that carry over from the redesign:
+
+- Plan, prompt and review here; Claude Code builds in the repo and stops for review after each round.
+- Writes to real notes are tested on the "ZZ Dashboard test" note first.
+- Every deploy: `rsync --dry-run` from git-tracked files, back up the server first, tag the old image `:prev`, smoke-test, then clean up after two weeks.
+- No tokens, keys or settings in git. Secret check before every push and deploy.
+
+## Where things stand
+
+| Piece | Where it runs | State |
+|---|---|---|
+| Headless Joplin | media server, Docker, syncs to Nextcloud every 5 min | Running |
+| Dashboard v2.0.0 | media server, `dash.glithero.icu`, reads/writes headless Joplin | Live since 2026-12-07 |
+| Home Assistant 07:00 summary | HA REST sensor on `/api/summary` | Working |
+| Joplin Task Sync | laptop, systemd user timer every 15 min, desktop Joplin API | Running, to be moved |
+| Email to Joplin | old Python Gmail script, not assistant-like | To be replaced |
+
+---
+
+## Phase 1: Move Task Sync to the server
+
+**Why.** Conflict copies happen when the same note changes in two Joplin clients before they sync. Today the laptop's Task Sync writes through desktop Joplin while the dashboard writes through headless Joplin. Running both against the same headless Joplin makes them one client with one database, so they can't conflict with each other. Task Sync also keeps running when the laptop is asleep.
+
+**What changes.**
+
+1. **Shared parser.** The dashboard's `task_parser.py` (owner splitting on `&`, `+`, `/`, commas and " and "; embedded and placeholder due dates; tid markers) becomes the one parser both tools import, so the per-notebook lists and the dashboard always agree. Move it (and `task_edit.py` if Task Sync writes lines) into a small shared module in the repo, with one test suite.
+2. **Fix Task Sync's due-date comma bug** found during the redesign (details in the dashboard's `memory/project_task_architecture.md` and HANDOFF). The shared parser should fix it by construction; keep a regression test.
+3. **Container.** Task Sync runs headless in Docker on the `joplin` network, talking to `http://joplin:80`, looping every 15 minutes, with the same SQLITE_BUSY retry as the dashboard. State, config and logs in a `/data` bind mount.
+4. **Conflict rule.** When a source note's checkbox or due date changed since the last run, the source wins and the generated lists are rebuilt from it. Generated notes never write back over a newer source edit. Only rewrite a generated note when its content actually changed, to cut sync churn.
+5. **Cutover.** Stop the laptop timer before the server copy's first run, so the two never overlap.
+
+**Claude Code prompt** (run in `~/Documents/git/joplin-accessories`):
+
+```
+Plan first, then build, then stop for my review. Phase 1 of
+docs/ROADMAP.md: move Joplin Task Sync to the media server.
+
+1. Read joplin-task-sync and joplin-dashboard first. Report how Task
+   Sync parses checkbox lines today vs the dashboard's task_parser.py,
+   and describe the due-date comma bug with a failing test.
+2. Shared parser: move the dashboard's task_parser.py (and task_edit.py
+   if Task Sync needs it) into one shared module in this repo that both
+   tools import. Keep the dashboard's existing tests passing; add Task
+   Sync tests on the same fixtures, including the comma bug regression.
+   Update the dashboard Dockerfile and DEPLOY.md so the shared module is
+   in the image (build context and COPY lines), and prove it with a
+   local docker build + import check.
+3. Package Task Sync for Docker:
+   - JOPLIN_URL / JOPLIN_TOKEN from env (server: http://joplin:80 on
+     the "joplin" Docker network); state, config and log under /data.
+   - Loop every 15 min inside the container (no systemd, no GTK), with
+     the dashboard's SQLITE_BUSY retry.
+   - Conflict rule: if a source note's checkbox or due date changed
+     since the last run, the source wins and generated lists are
+     rebuilt from it; generated notes never overwrite a newer source
+     edit. Only write a generated note when its content changed.
+     Tests for both.
+   - A --once --dry-run mode that prints what it would write without
+     writing.
+4. Write docs/TASK-SYNC-DEPLOY.md in the same style as the dashboard's
+   DEPLOY.md: back up the headless Joplin DB first, copy state.json and
+   config.json from ~/.local/share/joplin-task-sync/ into the server
+   /data before the first run, rsync from git-tracked files with a
+   dry run, build, run --once --dry-run on the server, then start the
+   loop. Rollback = stop the container and re-enable the laptop timer.
+5. Secret check, ./check.sh green, commit. Do NOT deploy and do NOT
+   disable the laptop timer; stop for my review.
+```
+
+**Cutover checklist** (after review, with Claude Code running each step and stopping before the loop starts):
+
+1. Back up the headless Joplin database (dated `.backup`).
+2. `systemctl --user disable --now joplin-task-sync.timer` on the laptop.
+3. Copy state and config to the server `/data`.
+4. Run `--once --dry-run` on the server and read the output.
+5. Start the container. Watch one full cycle, then check one notebook's task list in Joplin and on the dashboard.
+6. Leave the laptop timer disabled. Rollback is re-enabling it and stopping the container.
+
+**Done when** the per-notebook task lists update with the laptop asleep, the dashboard and the lists show the same tasks, and a week goes by with no new conflict copies.
+
+---
+
+## Phase 2: Cleanup on or after 2026-12-21
+
+From the dashboard's HANDOFF.md, if nothing has looked wrong since the deploy:
+
+- Remove the `joplin-dashboard:prev` image (3ae6aad782e6).
+- Remove `/home/plex/media/configs/joplin-dashboard.bak-20261207-214607/` and `database.sqlite.bak-20261207-214607`.
+- Remove `/home/plex/apps/JoplinDashboard/_old-20261207/`.
+- Same two-week rule for Phase 1's backups after its cutover.
+
+---
+
+## Phase 3: Email-to-Joplin triage agent
+
+**Goal.** Each morning, the previous day's email across the three mailboxes becomes short per-thread summaries, each with a suggested Joplin notebook, that Jason can file ("park") or ignore from the dashboard. It replaces the old Python Gmail script.
+
+**Requirements already set:**
+
+- Mailboxes: fractional MedTech (jason@medtechcto.com), OrthoPreserve (Gmail), MedHive.
+- Per-thread summary written like an assistant's note, not a raw dump.
+- Notebook routing is suggested and learns from what Jason picks.
+- "Park" files the thread note into the chosen notebook. Later mail on a parked thread sometimes appends to the existing note instead of making a new one.
+- Same-named documents stay apart across clients (two DRTMs, one per company), so routing keys on client plus document, not on name alone.
+- Action items found in email become checkbox lines in Jason's format: `(Owner: Name, due: YYYY-MM-DD)`, so the dashboard and Task Sync pick them up.
+
+**Shape, in build order:**
+
+1. **Read-only digest.** Fetch yesterday's mail with read-only OAuth scopes, summarize per thread, and write one "Email digest YYYY-MM-DD" note into an inbox notebook. No routing yet. This proves access, cost and summary quality.
+2. **Park from the dashboard.** A fourth view or a Today section lists digest items with a notebook dropdown (suggested notebook preselected) and Park / Append / Dismiss. Same delayed-commit undo as other writes.
+3. **Learning.** Store each park decision (sender, domain, thread subject terms, chosen notebook and note) and use it to rank suggestions. Start with simple rules plus history before reaching for embeddings.
+4. **Action items.** Extract proposed tasks into the parked note as checkbox lines, marked for review rather than trusted blindly.
+
+**Decisions needed before building:**
+
+- **MedHive mail.** It's a Microsoft 365 tenant. Pulling company mail into a home server may need MedHive's OK and an app registration in their tenant. Decide whether MedHive is in scope or stays out.
+- **Which model summarizes.** Local (Ollama on the laptop or server) keeps client mail off third-party APIs; a hosted model summarizes better. OrthoPreserve and other client mail argue for local or for a provider covered by your agreements. Bedrock stays reserved for Georgia Tech work.
+- **Where it runs.** On the media server next to the dashboard, as a scheduled container, with OAuth refresh tokens in a 600-mode env or secrets file outside git.
+- **Retention.** Whether digest notes are deleted after parking or kept as a log.
+
+**First prompt** comes after those decisions; it starts with a written plan in docs/design/EMAIL-AGENT.md and a read-only spike against one mailbox.
+
+---
+
+## Phase 4: Housekeeping
+
+- Planning docs: replace WireGuard with Tailscale wherever remote access is described.
+- Delete the stray `joplin-task-sync/systemctl timers.txt`.
+- Separate session: tidy `~/Applications`, GitHub repos (joplin-accessories had lapsed) and disk usage.
+
+---
+
+## Backlog (not scheduled)
+
+- Board history: show recently done tasks, so going back a week is useful.
+- Sync Appearance prefs across devices through settings.json.
+- Conflict-copy detector: flag new Joplin conflict copies on the dashboard.
+- Due-date picker in Defer that understands "next month" and "after the board call".
+- Health check on `/api/summary` in Home Assistant, so a broken contract alerts instead of failing quietly.
