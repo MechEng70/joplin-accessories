@@ -11,7 +11,7 @@
 <script src="/static/theme.js"></script>
 </head>
 <body>
-<div id="bgLayer" aria-hidden="true"><div class="bgimg"></div><div class="bgtint"></div></div>
+<div id="bgLayer" aria-hidden="true"><div class="bgimg"></div><div class="bgtint"></div><div class="blob"></div></div>
 
 <nav class="side" id="side" aria-label="Views">
   <button id="s-today" data-view="today" aria-selected="false">Today</button>
@@ -216,8 +216,9 @@
     </section>
 
     <section class="apsec"><h3>Background</h3>
-      <div class="aprow"><span class="seg" id="apBgMode"><button data-v="solid">Solid</button><button data-v="gradient">Gradient</button><button data-v="image">Image</button></span></div>
+      <div class="aprow"><span class="seg" id="apBgMode"><button data-v="solid">Solid</button><button data-v="gradient">Gradient</button><button data-v="glow">Glow</button><button data-v="image">Image</button></span></div>
       <div id="apSolid" class="aprow"><label for="apSolidC">Color</label><input type="color" id="apSolidC"><button class="chip" id="apSolidReset">Theme default</button></div>
+      <div id="apGlow" class="aprow glowrow"><label for="apGlowBase">Base</label><input type="color" id="apGlowBase"><label for="apGlow1">Top left</label><input type="color" id="apGlow1"><label for="apGlow2">Bottom right</label><input type="color" id="apGlow2"><label for="apGlow3">Center</label><input type="color" id="apGlow3"><button class="chip" id="apGlowReset">Reset to theme colors</button></div>
       <div id="apGrad" class="aprow"><label for="apGradA">Top</label><input type="color" id="apGradA"><label for="apGradB">Bottom</label><input type="color" id="apGradB"><button class="chip" id="apGradReset">Theme default</button></div>
       <div id="apImg">
         <div class="aprow"><input type="file" id="apFile" accept="image/*" aria-label="Choose a background image"></div>

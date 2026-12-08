@@ -135,26 +135,56 @@ class GlassCssTests(unittest.TestCase):
     """Glass is limited to major panels, and off / reduced motion remove the blur."""
     css = (Path(__file__).parent / "static" / "app.css").read_text()
 
-    def test_backdrop_filter_only_on_major_panels(self):
+    def test_backdrop_filter_not_on_text_rows_or_chips(self):
+        # Glass now covers columns and cards as well (items in the glass rule), but never text rows, lists or chips.
         import re
         for sel, body in re.findall(r"([^{}]+)\{([^{}]*backdrop-filter:[^{}]*)\}", self.css):
             if "none" in body:
                 continue
-            for name in ("card", "col", "tx", "list", "pick", "chip"):
+            for name in ("tx", "list", "pick", "chip"):
+                self.assertNotRegex(sel, rf"\.{name}\b", sel)
+
+    def test_settings_panel_and_sheets_stay_opaque(self):
+        import re
+        for sel, body in re.findall(r"([^{}]+)\{([^{}]*backdrop-filter:[^{}]*)\}", self.css):
+            if "none" in body:
+                continue
+            for name in ("set", "sheet", "sheetwrap"):
                 self.assertNotRegex(sel, rf"\.{name}\b", sel)
 
     def test_off_and_reduced_motion_disable_blur(self):
         self.assertIn(":root[data-glass=off]", self.css)
-        reduced = self.css.split("prefers-reduced-motion:reduce){", 2)[-1]
-        self.assertIn("backdrop-filter:none", reduced)
+        import re
+        m = re.search(r"prefers-reduced-motion:reduce\)\{:root\{([^}]*)\}", self.css)
+        self.assertIsNotNone(m)
+        self.assertIn("--g-blur:0px!important", m.group(1))
+        self.assertIn("--ga-panel:100%!important", m.group(1))
 
-    def test_orbit_is_dark_with_serif_display_font(self):
-        t = json.loads((BUILTIN / "orbit.json").read_text())
-        self.assertEqual(t["scheme"], "dark")
-        self.assertIn("Cormorant Garamond", t["tokens"]["font-display"])
-        self.assertTrue((Path(__file__).parent / "static/fonts/cormorant-garamond-latin-wght-normal.woff2").exists())
-        self.assertTrue((Path(__file__).parent / "static/fonts/Cormorant.LICENSE").exists())
+    def test_frost_and_aurora_are_glow_glass_themes(self):
+        for tid, scheme, glows in (("frost", "light", ("#9fe0d8", "#b9c8f2", "#e6d3f5")),
+                                   ("aurora", "dark", ("#2fb5a0", "#7b5cd6", "#2a6fb0"))):
+            raw = json.loads((BUILTIN / f"{tid}.json").read_text())
+            theme, warns = themes.validate_theme(raw)
+            self.assertIsNotNone(theme, warns)
+            self.assertEqual(warns, [])
+            self.assertEqual(theme["scheme"], scheme)
+            tk = theme["tokens"]
+            self.assertEqual(tk["bg-mode"], "glow")
+            self.assertEqual((tk["glow-1"], tk["glow-2"], tk["glow-3"]), glows)
+        self.assertEqual(json.loads((BUILTIN / "frost.json").read_text())["tokens"]["glow-base"], "#eef3f6")
+        self.assertEqual(json.loads((BUILTIN / "aurora.json").read_text())["tokens"]["glow-base"], "#0c1424")
+        self.assertFalse((BUILTIN / "orbit.json").exists())
 
+    def test_optional_tokens_validated_and_not_required(self):
+        t = good()
+        self.assertEqual(themes.validate_theme(t)[1], [])
+        t["tokens"]["bg-mode"] = "glow"
+        self.assertIsNotNone(themes.validate_theme(t)[0])
+        t["tokens"]["bg-mode"] = "url(x)"
+        self.assertIsNone(themes.validate_theme(t)[0])
+        t["tokens"]["bg-mode"] = "solid"
+        t["tokens"]["glow-1"] = "red; background:url(x)"
+        self.assertIsNone(themes.validate_theme(t)[0])
 
 
 JPG = b"\xff\xd8\xff\xe0" + b"\0" * 20

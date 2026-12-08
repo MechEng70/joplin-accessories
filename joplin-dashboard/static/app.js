@@ -1379,8 +1379,11 @@
     seg('apGlass', effGlass());
     seg('apNav', P.nav === 'sidebar' ? 'sidebar' : 'tabs');
     seg('apDens', P.density === 'compact' ? 'compact' : 'comfortable');
-    const mode = P.bgMode || 'solid';
+    const mode = P.bgMode || tokenOr('bg-mode', 'solid');
     seg('apBgMode', mode);
+    $('apGlow').hidden = mode !== 'glow';
+    $('apGlowBase').value = P.glowBase || tokenOr('glow-base', tokenOr('bg-solid', BLACK));
+    ['1', '2', '3'].forEach((n) => { $('apGlow' + n).value = P['glow' + n] || tokenOr('glow-' + n, tokenOr('accent', BLACK)); });
     $('apSolid').hidden = mode !== 'solid';
     $('apGrad').hidden = mode !== 'gradient';
     $('apImg').hidden = mode !== 'image';
@@ -1431,6 +1434,9 @@
   $('apBgMode').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b) setP({ bgMode: b.dataset.v }); };
   $('apSolidC').oninput = (e) => setP({ bgSolid: e.target.value });
   $('apSolidReset').onclick = () => setP({ bgSolid: undefined });
+  $('apGlowBase').oninput = (e) => setP({ glowBase: e.target.value });
+  ['1', '2', '3'].forEach((n) => { $('apGlow' + n).oninput = (e) => setP({ ['glow' + n]: e.target.value }); });
+  $('apGlowReset').onclick = () => setP({ glowBase: undefined, glow1: undefined, glow2: undefined, glow3: undefined });
   $('apGradA').oninput = (e) => setP({ bgGradA: e.target.value });
   $('apGradB').oninput = (e) => setP({ bgGradB: e.target.value });
   $('apGradReset').onclick = () => setP({ bgGradA: undefined, bgGradB: undefined });

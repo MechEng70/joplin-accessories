@@ -228,27 +228,29 @@ test('text on a glass panel is checked against the panel over the page', () => {
   assert.ok(L.failingPairs(t).some((x) => x.bg === 'glass-bg'));
 });
 
-test('orbit ships and passes', () => {
-  assert.ok(fs.existsSync(path.join(THEME_DIR, 'orbit.json')));
+test('frost and aurora ship, orbit is gone', () => {
+  assert.ok(fs.existsSync(path.join(THEME_DIR, 'frost.json')));
+  assert.ok(fs.existsSync(path.join(THEME_DIR, 'aurora.json')));
+  assert.ok(!fs.existsSync(path.join(THEME_DIR, 'orbit.json')));
 });
 
 // ── Appearance ──────────────────────────────────────────────────────────────
 const readTheme = (n) => JSON.parse(fs.readFileSync(path.join(THEME_DIR, n + '.json'), 'utf8'));
 
 test('appearance: defaults change nothing', () => {
-  for (const n of ['brand-light', 'brand-dark', 'orbit']) {
+  for (const n of ['brand-light', 'brand-dark', 'frost', 'aurora']) {
     const a = L.appearance(readTheme(n), {});
-    assert.deepEqual(a.vars, {});
+    assert.deepEqual(Object.keys(a.vars).filter((k) => !k.startsWith('ga-')), []);
     assert.deepEqual(a.warnings, []);
-    assert.equal(a.layer.mode, 'solid');
+    assert.equal(a.layer.mode, readTheme(n).tokens['bg-mode'] || 'solid');
     assert.equal(a.layer.background, readTheme(n).tokens['bg-solid']);
     assert.equal(a.layer.image, null);
   }
 });
 
 test('appearance: a hard-to-read solid color switches page text and warns', () => {
-  const orbit = readTheme('orbit'); // light text
-  const a = L.appearance(orbit, { bgMode: 'solid', bgSolid: '#ffffff' });
+  const orbit = readTheme('aurora'); // light text
+  const a = L.appearance(orbit, { bgMode: 'solid', bgSolid: '#ffffff', glass: 'off' });
   assert.ok(a.vars['on-bg']);
   assert.ok(L.contrast(a.vars['on-bg'], '#ffffff') >= 4.5);
   assert.equal(a.warnings.length, 1);
@@ -263,7 +265,7 @@ test('appearance: a readable color keeps the theme text', () => {
 });
 
 test('appearance: whatever color is picked, page text ends up at AA (200 colors, all themes)', () => {
-  for (const n of ['brand-light', 'brand-dark', 'orbit']) {
+  for (const n of ['brand-light', 'brand-dark', 'frost', 'aurora']) {
     const th = readTheme(n);
     for (let i = 0; i < 200; i++) {
       const hex = '#' + ((i * 2654435761) >>> 8 & 0xffffff).toString(16).padStart(6, '0');
@@ -285,7 +287,7 @@ test('appearance: gradient is checked at both ends', () => {
 });
 
 test('appearance: image uses tint (default 70) and blur; low tint warns; bad names ignored', () => {
-  const th = readTheme('orbit');
+  const th = readTheme('aurora');
   const name = 'bg-0123456789abcdef.jpg';
   let a = L.appearance(th, { bgMode: 'image', bgImage: name });
   assert.equal(a.layer.image, name);
@@ -311,7 +313,7 @@ test('appearance: accent sets readable ink on it and warns when weak on the them
   assert.deepEqual(a.warnings, []);
   const weak = L.appearance(readTheme('brand-light'), { accent: '#ffe066' }); // pale on white
   assert.equal(weak.warnings.length, 1);
-  assert.deepEqual(L.appearance(readTheme('brand-light'), { accent: 'red; x' }).vars, {});
+  assert.equal(L.appearance(readTheme('brand-light'), { accent: 'red; x' }).vars.accent, undefined);
 });
 
 // ── Board columns ───────────────────────────────────────────────────────────
@@ -831,4 +833,111 @@ test('boardMode: phone layout below 900px; actions collapse under 240px columns'
   assert.equal(L.boardMode(390), 'narrow');
   assert.equal(L.actionsCollapsed(239), true);
   assert.equal(L.actionsCollapsed(240), false);
+});
+
+// ── Glass themes (item 8) ───────────────────────────────────────────────────
+const CSS = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
+const cssBlock = (sel) => { const m = CSS.match(new RegExp(sel.replace(/[[\]=.]/g, '\\$&') + '\\{([^}]*)\\}')); return m ? m[1] : ''; };
+const cssVar = (block, name) => { const m = block.match(new RegExp('--' + name + ':([^;]+)')); return m ? m[1].trim() : null; };
+
+test('glass levels: app.css carries the numbers Logic.GLASS says (alpha, blur, saturation)', () => {
+  const off = (CSS.match(/:root\{(--ga-panel[^}]*)\}/) || [, ''])[1], low = cssBlock(':root[data-glass=low]'), high = cssBlock(':root[data-glass=high]');
+  assert.equal(cssVar(off, 'ga-panel'), '100%');
+  assert.equal(cssVar(off, 'g-blur'), '0px');
+  assert.equal(cssVar(low, 'ga-panel'), '65%');
+  assert.equal(cssVar(low, 'g-blur'), '10px');
+  assert.equal(cssVar(high, 'ga-panel'), '42%');
+  assert.equal(cssVar(high, 'g-blur'), '22px');
+  assert.equal(cssVar(high, 'g-sat'), '1.5');
+  for (const lv of ['low', 'high']) {
+    const b = lv === 'low' ? low : high;
+    assert.equal(cssVar(b, 'ga-panel'), Math.round(L.GLASS[lv].panel * 100) + '%');
+    assert.equal(cssVar(b, 'ga-card'), Math.round(L.GLASS[lv].card * 100) + '%');
+    assert.equal(cssVar(b, 'g-blur'), L.GLASS[lv].blur + 'px');
+    assert.equal(cssVar(b, 'g-sat'), String(L.GLASS[lv].sat));
+  }
+  assert.match(cssVar(high, 'g-hi'), /inset 0 1px 0/);       // bright top edge
+  assert.ok(cssVar(high, 'g-shadow'));                         // soft shadow
+  assert.equal(cssVar(low, 'g-hi'), null);                     // Low: edge only, no highlight
+  assert.match(CSS, /max-width:700px\)\{:root\[data-glass=high\]\{--g-blur:12px\}/);   // phone cap
+  assert.ok(L.GLASS_PHONE_BLUR_MAX <= 12 && L.GLASS.low.blur <= 12);
+});
+
+test('glass: applies to columns, cards, filter bar, header, menus; not to the settings panel or sheets', () => {
+  const rule = (CSS.match(/\.col,\.bar[^{]*\{[^}]*\}/) || [''])[0];
+  for (const sel of ['.col', '.bar', '.menu', '.top', '.card']) assert.ok(rule.includes(sel), sel);
+  assert.ok(rule.includes('backdrop-filter:blur(var(--g-blur))'));
+  assert.ok(!/\.set\b[^{]*\{[^}]*backdrop-filter/.test(CSS) && !/\.sheet\b[^{]*\{[^}]*backdrop-filter/.test(CSS));
+});
+
+test('glass level choice: unset is Low on desktop and Off on a phone', () => {
+  assert.equal(L.glassLevel(undefined, false), 'low');
+  assert.equal(L.glassLevel(undefined, true), 'off');
+  assert.equal(L.glassLevel('high', true), 'high');
+  assert.equal(L.glassLevel('junk', false), 'low');
+});
+
+test('Frost and Aurora default to Glow with the reference colors', () => {
+  const f = L.appearance(readTheme('frost'), {}), a = L.appearance(readTheme('aurora'), {});
+  assert.equal(f.layer.mode, 'glow');
+  assert.deepEqual(f.layer.glow, { base: '#eef3f6', g1: '#9fe0d8', g2: '#b9c8f2', g3: '#e6d3f5' });
+  assert.equal(f.layer.background, '#eef3f6');
+  assert.deepEqual(a.layer.glow, { base: '#0c1424', g1: '#2fb5a0', g2: '#7b5cd6', g3: '#2a6fb0' });
+  assert.equal(L.appearance(readTheme('brand-light'), {}).layer.mode, 'solid');
+});
+
+test('Glow mode: every color can be changed; unset ones fall back to the theme; bad values ignored', () => {
+  const th = readTheme('frost');
+  const a = L.appearance(th, { bgMode: 'glow', glowBase: '#ffffff', glow1: '#ff0000', glow3: 'red; x' });
+  assert.deepEqual(a.layer.glow, { base: '#ffffff', g1: '#ff0000', g2: '#b9c8f2', g3: '#e6d3f5' });
+  const solid = L.appearance(th, { bgMode: 'solid' });
+  assert.equal(solid.layer.mode, 'solid');
+  assert.equal(solid.layer.glow, null);
+  const reset = L.appearance(th, { bgMode: 'glow', glowBase: undefined, glow1: undefined });
+  assert.deepEqual(reset.layer.glow, L.appearance(th, {}).layer.glow);
+});
+
+test('Glow settings round-trip through the stored prefs JSON', () => {
+  const prefs = { bgMode: 'glow', glowBase: '#101010', glow1: '#123456', glow2: '#abcdef', glow3: '#fedcba', glass: 'high' };
+  const back = JSON.parse(JSON.stringify(prefs));
+  assert.deepEqual(L.appearance(readTheme('aurora'), back).layer.glow, { base: '#101010', g1: '#123456', g2: '#abcdef', g3: '#fedcba' });
+});
+
+test('gradient mode keeps two colors (Top and Bottom)', () => {
+  const a = L.appearance(readTheme('frost'), { bgMode: 'gradient', bgGradA: '#ffffff', bgGradB: '#cccccc' });
+  assert.match(a.layer.background, /linear-gradient\(180deg, #ffffff, #cccccc\)/);
+});
+
+test('contrast guard: worst case (lightest glow, most see-through panel) stays AA at every glass level, all themes', () => {
+  const glows = ['#ffffff', '#fff2a0', '#9fe0d8', '#2fb5a0', '#7b5cd6', '#000000', '#ff00ff', '#00ffff'];
+  for (const n of ['brand-light', 'brand-dark', 'frost', 'aurora']) {
+    const th = readTheme(n), t = th.tokens;
+    for (const lv of ['low', 'high']) {
+      for (const g of glows) {
+        const a = L.appearance(th, { bgMode: 'glow', glowBase: g, glow1: g, glow2: g, glow3: g, glass: lv });
+        const alpha = (v, d) => (v ? parseInt(v, 10) / 100 : d);
+        const panel = alpha(a.vars['ga-panel'], L.GLASS[lv].panel), card = alpha(a.vars['ga-card'], L.GLASS[lv].card), head = alpha(a.vars['ga-head'], panel);
+        const check = (fill, a_, texts, label) => {
+          const f = L.flatten(`rgba(${parseInt(fill.slice(1, 3), 16)},${parseInt(fill.slice(3, 5), 16)},${parseInt(fill.slice(5, 7), 16)},${a_})`, g);
+          for (const c of texts) assert.ok(L.contrast(c, f) >= 4.49, `${n} ${lv} ${g} ${label} ${c} ${L.contrast(c, f).toFixed(2)}`);
+        };
+        check(t['glass-panel'] || t.panel, panel, [t.ink, t.body, t.mute], 'panel');
+        check(t['glass-card'] || t.card, card, [t.ink, t.body, t.mute], 'card');
+        check(t['header-bg'], Math.max(head, 0), [t['header-ink'], t['header-mute']], 'header');
+      }
+    }
+  }
+});
+
+test('contrast guard: a picked glow that breaks contrast raises opacity and warns; the shipped colors do not', () => {
+  const th = readTheme('aurora');
+  const bad = L.appearance(th, { bgMode: 'glow', glowBase: '#ffffff', glow1: '#ffffff', glow2: '#ffffff', glow3: '#ffffff', glass: 'high' });
+  assert.ok(bad.vars['ga-panel'] && parseInt(bad.vars['ga-panel'], 10) > 42);
+  assert.ok(bad.warnings.some((w) => /more opaque/.test(w)));
+  const fine = L.appearance(th, { glass: 'high' });
+  assert.equal(fine.vars['ga-panel'], undefined);
+  assert.deepEqual(fine.warnings, []);
+  const off = L.appearance(th, { bgMode: 'glow', glowBase: '#ffffff', glass: 'off' });
+  assert.equal(off.vars['ga-panel'], undefined);   // Off is already opaque
+  assert.equal(L.glassOpacity('#000000', ['#ffffff'], ['#ffffff'], 0.4) >= 0.4, true);
 });

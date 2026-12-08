@@ -43,8 +43,12 @@ def _shadow(v):
     return bool(_SHADOW.match(v)) and "url" not in v.lower() and "image" not in v.lower()
 
 
+def _bgmode(v):
+    return v in ("solid", "gradient", "glow")
+
+
 KINDS = {
-    "color": _color, "length": _length, "weight": _weight, "font": _font, "shadow": _shadow,
+    "color": _color, "length": _length, "weight": _weight, "font": _font, "shadow": _shadow, "bgmode": _bgmode,
 }
 
 _COLORS = (
@@ -67,6 +71,14 @@ REQUIRED_TOKENS = {
 }
 
 
+# Optional tokens: glass and glow themes set them, other themes leave them out (the app has fallbacks).
+OPTIONAL_TOKENS = {
+    "glass-panel": "color", "glass-card": "color", "glass-edge": "color", "glass-shadow": "shadow",
+    "glow-base": "color", "glow-1": "color", "glow-2": "color", "glow-3": "color",
+    "bg-mode": "bgmode",
+}
+
+
 def validate_theme(obj):
     """Return (theme, warnings). theme is None when the file must be skipped.
     Warnings are plain strings; a skipped theme always has at least one."""
@@ -85,7 +97,7 @@ def validate_theme(obj):
         return None, problems
     clean, extra = {}, []
     for key, val in tokens.items():
-        kind = REQUIRED_TOKENS.get(key)
+        kind = REQUIRED_TOKENS.get(key) or OPTIONAL_TOKENS.get(key)
         if kind is None:
             extra.append(f"unknown token ignored: {key}")
         elif not isinstance(val, str) or not KINDS[kind](val.strip()):

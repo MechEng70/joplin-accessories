@@ -42,13 +42,15 @@
     box.style.background = layer.background;
     box.classList.toggle('image', !!layer.image);
     box.classList.toggle('blur', !!layer.blur);
+    box.classList.toggle('glow', !!layer.glow);
+    ['glow-1', 'glow-2', 'glow-3'].forEach((k, i) => { if (layer.glow) box.style.setProperty('--' + k, layer.glow['g' + (i + 1)]); else box.style.removeProperty('--' + k); });
     box.querySelector('.bgimg').style.backgroundImage = layer.image ? `url("/api/themes/bg/${layer.image}")` : '';
     box.querySelector('.bgtint').style.opacity = String(layer.tint);
   }
   function applyAppearance() {
     if (!current) return [];
     const p = prefs();
-    const a = root.Logic.appearance(current, p);
+    const a = root.Logic.appearance(current, { ...p, phone: phone.matches });
     appKeys.forEach((k) => { if (!(k in a.vars)) el.style.removeProperty('--' + k); });
     appKeys = Object.keys(a.vars);
     appKeys.forEach((k) => el.style.setProperty('--' + k, a.vars[k]));

@@ -544,6 +544,27 @@
     return TEXT_CANDIDATES.find(ok) || TEXT_CANDIDATES[0];
   }
 
+  // Glass levels: panel and card fill opacity, blur (px) and saturation. app.css carries the same numbers.
+  const GLASS = { off: { panel: 1, card: 1, blur: 0, sat: 1 }, low: { panel: 0.65, card: 0.78, blur: 10, sat: 1.2 }, high: { panel: 0.42, card: 0.6, blur: 22, sat: 1.5 } };
+  const GLASS_PHONE_BLUR_MAX = 12;
+  const glassLevel = (pref, phone) => (pref === 'off' || pref === 'low' || pref === 'high' ? pref : (phone ? 'off' : 'low'));
+
+  // Lowest fill opacity (from `start`, in 5% steps) at which every text color stays AA on the fill laid
+  // over every backdrop color. Worst case = lightest glow behind the most see-through panel, and the
+  // darkest one for dark text. Returns 1 when even a solid fill fails (the theme itself is the problem).
+  function glassOpacity(fillColor, texts, backdrops, start) {
+    const bds = (backdrops || []).filter(isHex);
+    if (!isHex(fillColor) || !bds.length) return start;
+    for (let a = start; a < 1 + 1e-9; a = Math.round((a + 0.05) * 100) / 100) {
+      const ok = bds.every((bd) => {
+        const f = flatten(`rgba(${rgbOf(fillColor).join(',')},${a})`, bd);
+        return texts.every((c) => { const r = contrast(c, f); return r == null || r >= AA; });
+      });
+      if (ok) return a;
+    }
+    return 1;
+  }
+
   // What to apply for a theme and the user's prefs. Pure.
   // vars: CSS custom properties to set on :root. layer: how to paint the background.
   function appearance(theme, p) {
@@ -556,8 +577,16 @@
       const worst = Math.min(contrast(p.accent, t.bg) || 21, contrast(p.accent, t.card) || 21);
       if (worst < AA) warnings.push(`This accent is hard to read as text on ${theme.name} (${worst.toFixed(1)}:1, 4.5:1 is the goal).`);
     }
-    const mode = p.bgMode === 'gradient' || p.bgMode === 'image' ? p.bgMode : 'solid';
-    const layer = { mode, background: t['bg-solid'], image: null, tint: 0, blur: false };
+    const modes = ['solid', 'gradient', 'glow', 'image'];
+    const dflt = modes.includes(t['bg-mode']) ? t['bg-mode'] : 'solid';
+    const mode = modes.includes(p.bgMode) ? p.bgMode : dflt;
+    const glow = {
+      base: isHex(p.glowBase) ? p.glowBase : (t['glow-base'] || t['bg-solid']),
+      g1: isHex(p.glow1) ? p.glow1 : (t['glow-1'] || t.accent),
+      g2: isHex(p.glow2) ? p.glow2 : (t['glow-2'] || t.accent),
+      g3: isHex(p.glow3) ? p.glow3 : (t['glow-3'] || t.accent),
+    };
+    const layer = { mode, background: t['bg-solid'], image: null, tint: 0, blur: false, glow: null };
     let checked = [t['bg-solid']];
     if (mode === 'solid') {
       const c = isHex(p.bgSolid) ? p.bgSolid : t['bg-solid'];
@@ -565,6 +594,9 @@
     } else if (mode === 'gradient') {
       const a = isHex(p.bgGradA) ? p.bgGradA : t['bg-grad-a'], b = isHex(p.bgGradB) ? p.bgGradB : t['bg-grad-b'];
       layer.background = `linear-gradient(180deg, ${a}, ${b})`; checked = [a, b];
+    } else if (mode === 'glow') {
+      layer.background = glow.base; layer.glow = glow;
+      checked = [glow.base, glow.g1, glow.g2, glow.g3];
     } else {
       layer.image = typeof p.bgImage === 'string' && /^bg-[0-9a-f]{16}\.(jpg|png|webp)$/.test(p.bgImage) ? p.bgImage : null;
       const tint = p.tint == null ? 70 : Math.min(100, Math.max(0, Number(p.tint) || 0));
@@ -572,10 +604,25 @@
       layer.blur = !!p.blurImg;
       if (layer.image && tint < 40) warnings.push('A low tint can make text hard to read on a busy photo.');
     }
-    const onBg = textOnBackgrounds(t, checked.filter(isHex));
+    // Page text sits on the visible part of a glow, which fades into the base: check it at about half strength.
+    const pageBd = mode === 'glow' ? [glow.base, ...[glow.g1, glow.g2, glow.g3].map((g) => flatten(`rgba(${(rgbOf(g) || [0, 0, 0]).join(',')},0.5)`, glow.base))] : checked;
+    const onBg = textOnBackgrounds(t, pageBd.filter(isHex));
     if (onBg) {
       vars['on-bg'] = onBg; vars['on-bg-mute'] = onBg;
       warnings.push(`That background is hard to read with ${theme.name} text, so text on the page switched to ${onBg === '#ffffff' ? 'light' : 'dark'}.`);
+    }
+    // Glass: if the backdrop colors would make text on a see-through panel hard to read, panels get more opaque.
+    const lv = GLASS[glassLevel(p.glass, p.phone)];
+    if (lv.panel < 1 && mode !== 'image') {
+      const texts = [t.ink, t.body, t.mute];
+      const need = glassOpacity(t['glass-panel'] || t.panel, texts, checked, lv.panel);
+      const needHead = glassOpacity(t['header-bg'], [t['header-ink'], t['header-mute']], checked, lv.panel);
+      const needCard = glassOpacity(t['glass-card'] || t.card, texts, checked, lv.card);
+      if (need > lv.panel + 1e-9) vars['ga-panel'] = Math.round(need * 100) + '%';
+      if (needHead > lv.panel + 1e-9) vars['ga-head'] = Math.round(needHead * 100) + '%';
+      if (needCard > lv.card + 1e-9) vars['ga-card'] = Math.round(needCard * 100) + '%';
+      const picked = ['bgSolid', 'bgGradA', 'bgGradB', 'glowBase', 'glow1', 'glow2', 'glow3'].some((k) => isHex(p[k]));
+      if (picked && (vars['ga-panel'] || vars['ga-head'] || vars['ga-card'])) warnings.push('Those colors made text hard to read through the glass panels, so the panels are more opaque.');
     }
     return { vars, layer, warnings };
   }
@@ -589,7 +636,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

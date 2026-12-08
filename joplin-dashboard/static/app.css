@@ -3,7 +3,6 @@
    on :root. The block below is only the first-paint fallback (Brand look), so the page
    is usable before the theme loads. Components use var(--token) only. */
 @font-face{font-family:Inter;src:url(/static/fonts/inter-latin-wght-normal.woff2) format("woff2");font-weight:100 900;font-display:swap}
-@font-face{font-family:"Cormorant Garamond";src:url(/static/fonts/cormorant-garamond-latin-wght-normal.woff2) format("woff2");font-weight:300 700;font-display:swap}
 @font-face{font-family:"JetBrains Mono";src:url(/static/fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2");font-weight:100 800;font-display:swap}
 
 /* tokens:fallback */
@@ -73,6 +72,11 @@
 #bgLayer .bgtint{position:absolute;inset:0;background:var(--bg-solid);opacity:0;display:none}
 #bgLayer.image .bgimg,#bgLayer.image .bgtint{display:block}
 #bgLayer.blur .bgimg{filter:blur(12px);transform:scale(1.06)}
+#bgLayer .blob{position:absolute;width:30%;height:44%;left:42%;top:30%;border-radius:50%;filter:blur(70px);background:var(--glow-3);display:none}
+#bgLayer.glow::before,#bgLayer.glow::after{content:"";position:absolute;border-radius:50%;filter:blur(60px)}
+#bgLayer.glow::before{width:46%;height:70%;left:-8%;top:-12%;background:var(--glow-1)}
+#bgLayer.glow::after{width:42%;height:64%;right:-6%;bottom:-14%;background:var(--glow-2)}
+#bgLayer.glow .blob{display:block}
 html{background:var(--bg)}
 body{margin:0;background:none;color:var(--ink);font:16px/1.5 var(--font-text);overflow-x:clip}
 h1,h2{font-family:var(--font-display);font-weight:var(--display-weight);margin:0;line-height:1.15;text-wrap:balance;letter-spacing:-.2px;color:var(--ink)}
@@ -314,21 +318,24 @@ h3.sub small{font-weight:500}
 .logorow img{height:40px;max-width:160px;object-fit:contain;background:var(--header-bg);padding:6px;border-radius:var(--radius-ctl)}
 .logorow img[hidden],.logorow button[hidden]{display:none}
 
-/* Glass: frosted fill and blur on the major floating panels only (filter bar, menus), never on cards or columns. --blur is the effective radius:
-   off = none, low = half the theme's glass-blur, high = all of it. Off, and
-   prefers-reduced-motion, fall back to the opaque panel color, so text contrast
-   never depends on what is behind the panel. */
-:root{--blur:0px}
-:root[data-glass=low]{--blur:calc(var(--glass-blur) * .5)}
-:root[data-glass=high]{--blur:var(--glass-blur)}
-.bar,.menu{background:var(--glass-bg);border-color:var(--glass-border);-webkit-backdrop-filter:blur(var(--blur)) saturate(1.3);backdrop-filter:blur(var(--blur)) saturate(1.3)}
-.bar{border-bottom:var(--border-w) solid var(--glass-border)}
-:root[data-glass=off] .menu{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
-:root[data-glass=off] .bar{background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none}
-@media (prefers-reduced-motion:reduce){
-  .menu{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
-  .bar{background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none}
-}
+/* Glass. One level (off, low, high) sets how see-through the panels are, how much they blur and how
+   bright the edge is. Applies to board columns, cards, the filter bar, the header, the sidebar and menus.
+   The Settings panel and sheets stay opaque. Off and prefers-reduced-motion are fully opaque, so text
+   contrast never depends on what is behind a panel. --ga-panel and --ga-card can be raised by theme.js
+   when a chosen background would make text hard to read.
+   Values here match Logic.GLASS (a test keeps them equal). */
+:root{--ga-panel:100%;--ga-card:100%;--g-blur:0px;--g-sat:1;--g-edge:var(--rule);--g-hi:none;--g-shadow:none}
+:root[data-glass=low]{--ga-panel:65%;--ga-card:78%;--g-blur:10px;--g-sat:1.2;--g-edge:var(--glass-edge,var(--glass-border))}
+:root[data-glass=high]{--ga-panel:42%;--ga-card:60%;--g-blur:22px;--g-sat:1.5;--g-edge:var(--glass-edge,var(--glass-border));--g-hi:inset 0 1px 0 var(--glass-edge,var(--glass-border));--g-shadow:var(--glass-shadow,var(--shadow-panel))}
+@media(max-width:700px){:root[data-glass=high]{--g-blur:12px}}
+@media (prefers-reduced-motion:reduce){:root{--ga-panel:100%!important;--ga-card:100%!important;--g-blur:0px!important;--g-sat:1!important;--g-hi:none!important;--g-shadow:none!important}}
+.col,.bar,.menu,.side,.top,.card{border-color:var(--g-edge);-webkit-backdrop-filter:blur(var(--g-blur)) saturate(var(--g-sat));backdrop-filter:blur(var(--g-blur)) saturate(var(--g-sat))}
+.col{background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-panel),transparent);box-shadow:var(--glow),var(--g-hi),var(--g-shadow)}
+.card{background:color-mix(in srgb,var(--glass-card,var(--card)) var(--ga-card),transparent);box-shadow:var(--g-hi)}
+.bar{background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-panel),transparent);border-bottom:var(--border-w) solid var(--g-edge)}
+.menu{background:color-mix(in srgb,var(--glass-card,var(--card)) var(--ga-card),transparent);box-shadow:var(--shadow-float)}
+.top{background:color-mix(in srgb,var(--header-bg) var(--ga-head,var(--ga-panel)),transparent)}
+:root[data-glass=off] .menu{background:var(--card)}
 
 /* Text on the page background */
 .tgrid h2,.ptool h2,.coming h3.sub,.agenda time,.agenda .m b{color:var(--on-bg)}
@@ -365,8 +372,8 @@ h3.sub small{font-weight:500}
 /* Left sidebar: desktop only (wider than 1000px), chosen in Appearance. Hidden everywhere else. */
 .side{display:none}
 @media (min-width:1001px){
-  :root[data-nav=sidebar] .side{display:flex;flex-direction:column;gap:6px;position:fixed;z-index:15;left:0;top:0;bottom:0;width:var(--side-w);padding:20px 12px;background:var(--glass-bg);border-right:var(--border-w) solid var(--glass-border);box-shadow:var(--glow);-webkit-backdrop-filter:blur(var(--blur)) saturate(1.3);backdrop-filter:blur(var(--blur)) saturate(1.3)}
-  :root[data-nav=sidebar][data-glass=off] .side{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}
+  :root[data-nav=sidebar] .side{display:flex;flex-direction:column;gap:6px;position:fixed;z-index:15;left:0;top:0;bottom:0;width:var(--side-w);padding:20px 12px;background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-panel),transparent);border-right:var(--border-w) solid var(--g-edge);box-shadow:var(--glow)}
+
   :root[data-nav=sidebar] body{padding-left:var(--side-w)}
   :root[data-nav=sidebar] .tabs{display:none}
   :root[data-nav=sidebar] .note{left:calc(var(--side-w) + 16px)}
