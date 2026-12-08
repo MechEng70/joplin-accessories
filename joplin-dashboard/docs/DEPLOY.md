@@ -41,7 +41,7 @@ Run from the `joplin-dashboard` folder on the commit you tagged. Dry run first a
 
 ```bash
 cd ~/Documents/git/joplin-accessories/joplin-dashboard
-rsync -avn --files-from=<(git ls-files | grep -vE '^(docs|jstests|memory|scratchpad)/|^\.gitignore$|^\.env|settings\.json|owner_changes|done_snapshot|dashboard\.log') \
+rsync -avn --files-from=<(git ls-files | grep -vE '^(docs|jstests|memory|scratchpad)/|^\.gitignore$|^\.env|settings\.json|owner_changes\.jsonl|done_snapshot\.json|dashboard\.log') \
   --exclude '.env' --exclude '.env.*' --exclude '.git' --exclude '.gitignore' \
   --exclude '__pycache__' --exclude '.venv' --exclude 'venv' \
   --exclude 'settings.json*' --exclude 'owner_changes.jsonl' --exclude 'done_snapshot.json*' \
