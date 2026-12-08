@@ -35,13 +35,13 @@ ssh plex@172.16.5.250 'cp -a /home/plex/media/configs/joplin-dashboard /home/ple
 
 ## 1. Copy the code (laptop)
 
-Send only git-tracked files. The exclude patterns stay as a second guard, in case a local data file is ever tracked by mistake
+Send only git-tracked files, minus things the server does not need. rsync ignores `--exclude` for names listed by `--files-from`, so the filter is the `grep -v` on the list; the `--exclude` options are kept as a harmless second guard, in case a local data file is ever tracked by mistake
 (the laptop folder holds `settings.json*`, `owner_changes.jsonl`, `done_snapshot.json`, `dashboard.log`, all git-ignored real data).
 Run from the `joplin-dashboard` folder on the commit you tagged. Dry run first and read the file list:
 
 ```bash
 cd ~/Documents/git/joplin-accessories/joplin-dashboard
-rsync -avn --files-from=<(git ls-files) \
+rsync -avn --files-from=<(git ls-files | grep -vE '^(docs|jstests|memory|scratchpad)/|^\.gitignore$|^\.env|settings\.json|owner_changes|done_snapshot|dashboard\.log') \
   --exclude '.env' --exclude '.env.*' --exclude '.git' --exclude '.gitignore' \
   --exclude '__pycache__' --exclude '.venv' --exclude 'venv' \
   --exclude 'settings.json*' --exclude 'owner_changes.jsonl' --exclude 'done_snapshot.json*' \
