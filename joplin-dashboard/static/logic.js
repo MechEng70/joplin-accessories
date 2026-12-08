@@ -157,6 +157,24 @@
     return [me, ...names];
   }
 
+  // Picker lists. near: me, then people who own tasks in the root notebooks of `scope` (union for a
+  // mixed selection), by count. rest: everyone else known, A to Z. Hidden owners and Unassigned never appear.
+  function pickerPeople(all, scope, me, hidden) {
+    const hide = new Set((hidden || []).map((n) => String(n).toLowerCase()));
+    const ok = (n) => n !== 'Unassigned' && n !== me && !hide.has(n.toLowerCase());
+    const roots = new Set((scope || []).map((t) => t.notebook_id));
+    const near = {}, other = new Set();
+    all.forEach((t) => (t.owners || []).forEach((o) => {
+      if (!ok(o)) return;
+      if (roots.has(t.notebook_id)) near[o] = (near[o] || 0) + 1; else other.add(o);
+    }));
+    const nearNames = Object.keys(near).sort((a, b) => near[b] - near[a] || a.localeCompare(b));
+    return { near: [me, ...nearNames], rest: [...other].filter((n) => !near[n]).sort((a, b) => a.localeCompare(b)) };
+  }
+
+  // Type-ahead: case-insensitive substring match on a name list.
+  const searchNames = (names, q) => { const k = String(q || '').trim().toLowerCase(); return k ? names.filter((n) => n.toLowerCase().includes(k)) : names; };
+
   // Open Unassigned tasks a bulk assign can change. Native Joplin to-dos have no owner field.
   function bulkTargets(tasks) {
     const open = tasks.filter((t) => !t.done && (t.owners || []).includes('Unassigned'));
@@ -171,6 +189,13 @@
     if (/[,;()<>\u0000-\u001f]/.test(n)) return { ok: false, error: 'Name cannot contain commas, semicolons, brackets or line breaks' };
     if (n.toLowerCase() === 'unassigned') return { ok: false, error: 'Pick a person, not Unassigned' };
     return { ok: true, name: n };
+  }
+
+  // After a bulk write, show the new owner at once on every task whose note was written and not skipped.
+  function applyBulkLocal(all, tasks, doneNotes, skippedTexts, name) {
+    const ids = new Set(tasks.filter((t) => doneNotes.has(t.note_id) && !skippedTexts.has(t.text)).map((t) => t.id));
+    all.forEach((t) => { if (ids.has(t.id)) t.owners = applyOwnerChange(t.owners, 'set', undefined, name); });
+    return ids.size;
   }
 
   const bulkPayload = (tasks, name) => ({ assign_to: name, tasks: tasks.map((t) => ({ id: t.id, note_id: t.note_id, text: t.text })) });
@@ -434,7 +459,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, knownPeople, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerPeople, searchNames, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

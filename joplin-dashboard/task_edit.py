@@ -428,6 +428,43 @@ def locate_line(body, tid, text=None):
     raise TaskLineError("line not found")
 
 
+# A due remark in its own parentheses, e.g. "(No due date specified.)" or "(Due before the meeting)".
+_NO_DUE_PHRASE_RE = re.compile(r'^(?:no\s+due(?:\s+date)?(?:\s+(?:specified|mentioned|identified|given|set))?|due(?:\s+date)?\s+(?:not\s+(?:specified|mentioned|identified)|tbd|unknown|n/a|none))$', re.I)
+
+
+def normalize_due_paren(line):
+    """Fold a due remark that sits in its own parentheses into the metadata parenthetical.
+    A placeholder ("No due date specified.") is dropped. Real text ("Due before the meeting")
+    becomes 'due: before the meeting' inside '(Owner: ...)'. No metadata parenthetical, or one
+    that already has a due: leaves the line alone."""
+    content, eol, m = split_line(line)
+    if not m:
+        return line
+    body = m.group("body")
+    g = _meta_group(body)
+    if not g:
+        return line
+    for lm in re.finditer(r'\(([^()]*)\)', body):
+        if lm.start() == g.start():
+            continue
+        inner = lm.group(1).strip()
+        core = inner.rstrip(".!").strip()
+        if _NO_DUE_PHRASE_RE.match(core) or core.lower() in NO_DUE_WORDS:
+            rest = body[:lm.start()].rstrip() + (" " if body[lm.end():].strip() else "") + body[lm.end():].lstrip()
+            return _rebuild(m, m.group("mark"), rest, eol)
+        dm = re.match(r'due(?:\s+date)?\s+(?!:)(.+)$', core, re.I)
+        if dm and not _DUE_KEY_RE.search(g.group(0)):
+            text = dm.group(1).strip()
+            gi = g.group(0)[1:-1].rstrip()
+            merged = f"({gi}, due: {text})"
+            if lm.end() <= g.start():
+                new = body[:lm.start()].rstrip() + " " + merged + body[g.end():]
+            else:
+                new = body[:g.start()] + merged + body[g.end():lm.start()].rstrip() + body[lm.end():]
+            return _rebuild(m, m.group("mark"), new, eol)
+    return line
+
+
 def edit_body(body, tid, text, op, iso=None, owner=None, old=None, aliases=None):
     """Apply op ('due', 'clear', 'done', 'owner', 'owner_replace', 'owner_add') to one task line of a note body.
     Returns (new_body, new_line_text). Every other line is untouched.
@@ -449,6 +486,8 @@ def edit_body(body, tid, text, op, iso=None, owner=None, old=None, aliases=None)
         new = add_owner_line(old_line, owner)
     else:
         raise ValueError(op)
+    if op != "done":
+        new = normalize_due_paren(new)
     lines[idx] = new
     _, _, m = split_line(new)
     return "".join(lines), m.group("body").strip()

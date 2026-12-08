@@ -179,7 +179,7 @@
 
   // ── Loading ────────────────────────────────────────────────────────────────
   async function load(refresh) {
-    if (S.loading) return;
+    if (S.loading) { if (refresh) S.again = true; return; }
     S.loading = true;
     $('refresh').classList.add('spin');
     try {
@@ -202,8 +202,10 @@
       S.lastLoad = Date.now();
       $('refresh').classList.remove('spin');
     }
+    if (S.dragging && !document.querySelector('.sortable-chosen')) S.dragging = false;
     overlayPending();
     render();
+    if (S.again) { S.again = false; load(true); }
   }
 
   // ── Cards ──────────────────────────────────────────────────────────────────
@@ -465,27 +467,48 @@
   // pickPerson resolves to a name, or null when cancelled. Used by Assign… and Assign all.
   let pickDone = null, pickSel = '';
   const ADD = '\u0001add';
-  function pickPerson({ title, sub, names, noNew }) {
+  let pickLists = { near: [], rest: [] }, pickExpanded = false;
+  const pbtn = (n) => `<button class="pbtn" data-p="${esc(n)}" aria-pressed="${n === pickSel}">${n === ADD ? 'Add a person' : esc(n)}</button>`;
+  function pickDraw() {
+    const q = $('aSearch').value.trim();
+    const near = L.searchNames(pickLists.near, q), rest = L.searchNames(pickLists.rest, q);
+    const showRest = (pickExpanded || !!q) && rest.length > 0;
+    $('aList').innerHTML = near.map(pbtn).join('') || (q && !rest.length ? '<p class="sample">No match. Type a new name below.</p>' : '');
+    $('aRest').innerHTML = rest.map(pbtn).join('');
+    $('aRest').hidden = !showRest;
+    $('aMore').hidden = !pickLists.rest.length || !!q;
+    $('aMore').textContent = `Everyone else (${pickLists.rest.length})…`;
+    $('aMore').setAttribute('aria-expanded', pickExpanded);
+  }
+  // names: an exact list (no search, no scoping). scope: the tasks being assigned, to put their notebook's people first.
+  function pickPerson({ title, sub, names, noNew, scope }) {
     $('ah').textContent = title;
     $('asub').textContent = sub || '';
     $('aNew').value = '';
+    $('aSearch').value = '';
     $('aErr').textContent = '';
     pickSel = '';
+    pickExpanded = false;
     $('aNew').parentElement.hidden = !!noNew;
-    $('aList').innerHTML = (names || L.knownPeople(S.tasks, ME)).map((n) => `<button class="pbtn" data-p="${esc(n)}" aria-pressed="false">${n === ADD ? 'Add a person' : esc(n)}</button>`).join('');
+    $('aSearch').hidden = !!names;
+    pickLists = names ? { near: names, rest: [] } : L.pickerPeople(S.tasks, scope || [], ME, hiddenOwners());
+    pickDraw();
     $('adone').disabled = true;
     $('asheet').hidden = false;
     $('aNew').blur();
+    if (!names && matchMedia('(max-width: 700px)').matches) $('aSearch').focus();
     return new Promise((resolve) => { pickDone = resolve; });
   }
   function closePick(v) { $('asheet').hidden = true; const r = pickDone; pickDone = null; if (r) r(v); }
   const pickChoice = () => ($('aNew').value.trim() ? $('aNew').value : pickSel);
   function pickRefresh() {
-    $('aList').querySelectorAll('.pbtn').forEach((b) => b.setAttribute('aria-pressed', !$('aNew').value.trim() && b.dataset.p === pickSel));
+    $('asheet').querySelectorAll('.pbtn').forEach((b) => b.setAttribute('aria-pressed', !$('aNew').value.trim() && b.dataset.p === pickSel));
     $('adone').disabled = !pickChoice().trim();
     $('aErr').textContent = '';
   }
-  $('aList').onclick = (e) => { const b = e.target.closest('.pbtn'); if (b) { pickSel = b.dataset.p; $('aNew').value = ''; pickRefresh(); } };
+  $('asheet').addEventListener('click', (e) => { const b = e.target.closest('#aList .pbtn, #aRest .pbtn'); if (b) { pickSel = b.dataset.p; $('aNew').value = ''; pickRefresh(); } });
+  $('aMore').onclick = () => { pickExpanded = !pickExpanded; pickDraw(); };
+  $('aSearch').oninput = pickDraw;
   $('aNew').oninput = pickRefresh;
   $('acancel').onclick = () => closePick(null);
   $('asheet').addEventListener('click', (e) => { if (e.target === $('asheet')) closePick(null); });
@@ -506,7 +529,7 @@
       if (c === ADD) mode = 'add'; else { mode = 'replace'; old = c; }
     }
     const title = kind === 'assign' ? 'Assign to…' : mode === 'add' ? 'Add a person' : mode === 'replace' ? `Replace ${old} with…` : 'Reassign to…';
-    const name = await pickPerson({ title, sub: t.title });
+    const name = await pickPerson({ title, sub: t.title, scope: [t] });
     if (!name) return;
     change([{ task: t, op: 'owner', owner: name, mode, old }], mode === 'add' ? 'Added ' + name : (kind === 'assign' ? 'Assigned to ' : 'Reassigned to ') + name);
   }
@@ -533,7 +556,7 @@
   async function runBulkOwner({ tasks, reassign, native, pickTitle, verb }) {
     if (Q.size()) return note('Wait a few seconds: changes are still saving');
     if (!tasks.length) return;
-    const name = await pickPerson({ title: pickTitle, sub: plural(tasks.length, 'task') });
+    const name = await pickPerson({ title: pickTitle, sub: plural(tasks.length, 'task'), scope: tasks });
     if (!name) return;
     let plan;
     try { plan = await apiJson('/api/owners/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(L.bulkPayload(tasks, name)) }); }
@@ -553,7 +576,7 @@
     });
     if (!ok) return;
     let changed = 0;
-    const skipped = [];
+    const skipped = [], doneNotes = new Set();
     let failed = '';
     for (let i = 0; i < plan.notes.length; i++) {
       const n = plan.notes[i];
@@ -561,12 +584,14 @@
       try {
         const r = await apiJson('/api/owners/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan_id: plan.plan_id, note_id: n.note_id }) });
         changed += r.changed;
+        doneNotes.add(n.note_id);
         r.skipped.forEach((x) => skipped.push({ note: n.title, ...x }));
       } catch (e) { failed = `Stopped at "${n.title}": ${e.message}`; break; }
     }
     confirmResult(`<p><b class="num">${changed}</b> task${changed === 1 ? '' : 's'} now owned by <b>${esc(plan.owner)}</b>.</p>
       ${failed ? `<div class="apwarn">${esc(failed)}</div>` : ''}
       ${skipped.length ? `<h3 class="sub">Skipped (${skipped.length})</h3><ul class="nlist">${skipped.map((x) => `<li>${esc(x.note)}: ${esc(x.text)}<br><span class="sample">${esc(x.reason)}</span></li>`).join('')}</ul>` : ''}`);
+    L.applyBulkLocal(S.tasks, tasks, doneNotes, new Set(skipped.map((x) => x.text)), plan.owner);
     await new Promise((resolve) => { confirmResolve = resolve; });
     exitSelect();
     load(true);

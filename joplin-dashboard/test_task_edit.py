@@ -409,3 +409,50 @@ class BucketTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NormalizeDueParenTests(unittest.TestCase):
+    def edit(self, line, op, **kw):
+        body = line + "\n"
+        new, _ = te.edit_body(body, "abc123", None, op, **kw)
+        return new.rstrip("\n")
+
+    def test_placeholder_paren_is_dropped_on_owner_write(self):
+        line = "- [ ] Send deck (No due date specified.) (Owner: Unassigned) <!-- tid:abc123 -->"
+        self.assertEqual(self.edit(line, "owner", owner="Jason"),
+                         "- [ ] Send deck (Owner: Jason) <!-- tid:abc123 -->")
+
+    def test_placeholder_paren_is_dropped_when_owner_is_added_to_a_line_without_parens(self):
+        line = "- [ ] Send deck (No due date specified.) <!-- tid:abc123 -->"
+        self.assertEqual(self.edit(line, "owner", owner="Jason"),
+                         "- [ ] Send deck (Owner: Jason) <!-- tid:abc123 -->")
+
+    def test_placeholder_dropped_on_due_write_too(self):
+        line = "- [ ] Send deck (No due date specified.) (Owner: Jason) <!-- tid:abc123 -->"
+        self.assertEqual(self.edit(line, "due", iso="2026-12-09"),
+                         "- [ ] Send deck (Owner: Jason, due: 2026-12-09) <!-- tid:abc123 -->")
+
+    def test_real_free_text_becomes_due_key(self):
+        line = "- [ ] Send deck (Due before the meeting) (Owner: Unassigned) <!-- tid:abc123 -->"
+        self.assertEqual(self.edit(line, "owner", owner="Jason"),
+                         "- [ ] Send deck (Owner: Jason, due: before the meeting) <!-- tid:abc123 -->")
+
+    def test_free_text_after_the_owner_paren_also_folds(self):
+        line = "- [ ] Send deck (Owner: Jason) (Due next sprint) <!-- tid:abc123 -->"
+        self.assertEqual(self.edit(line, "owner", owner="Laura"),
+                         "- [ ] Send deck (Owner: Laura, due: next sprint) <!-- tid:abc123 -->")
+
+    def test_ordinary_parenthetical_text_is_never_touched(self):
+        line = "- [ ] Send deck (see the wiki) (Owner: Jason) <!-- tid:abc123 -->"
+        self.assertEqual(self.edit(line, "owner", owner="Laura"),
+                         "- [ ] Send deck (see the wiki) (Owner: Laura) <!-- tid:abc123 -->")
+
+    def test_existing_due_key_keeps_free_text_paren(self):
+        line = "- [ ] Send deck (Due soon) (Owner: Jason, due: 2026-12-09) <!-- tid:abc123 -->"
+        self.assertEqual(self.edit(line, "owner", owner="Laura"),
+                         "- [ ] Send deck (Due soon) (Owner: Laura, due: 2026-12-09) <!-- tid:abc123 -->")
+
+    def test_done_does_not_rewrite_other_text(self):
+        line = "- [ ] Send deck (No due date specified.) (Owner: Jason) <!-- tid:abc123 -->"
+        self.assertEqual(self.edit(line, "done"),
+                         "- [x] Send deck (No due date specified.) (Owner: Jason) <!-- tid:abc123 -->")

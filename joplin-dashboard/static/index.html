@@ -113,7 +113,10 @@
       <span class="sheetbtns"><button class="chip" id="acancel">Cancel</button><button class="chip primary" id="adone" disabled>Done</button></span>
     </header>
     <p class="sample" id="asub"></p>
+    <input type="search" id="aSearch" class="psearch" maxlength="60" autocomplete="off" placeholder="Search people" aria-label="Search people">
     <div class="plist" id="aList" role="group" aria-label="People"></div>
+    <button class="chip" id="aMore" type="button" hidden aria-expanded="false"></button>
+    <div class="plist" id="aRest" role="group" aria-label="Everyone else" hidden></div>
     <label class="fld">New name…<input type="text" id="aNew" maxlength="60" autocomplete="off" placeholder="New name…"></label>
     <div class="apwarn" id="aErr" role="alert"></div>
   </section>

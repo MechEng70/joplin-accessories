@@ -644,3 +644,49 @@ test('peopleGroups: person > notebook, Unassigned first, shared under each perso
   assert.equal(g[2].open, 1); // Mary: done task not counted, shared task is
   assert.ok(!g.some((x) => x.name === 'Jason'));
 });
+
+// ── Scoped owner picker (issue b) and bulk local update (issue a) ───────────
+const inNb = (id, owners, nb, o) => ({ ...mk(id, owners, null, o), notebook_id: nb });
+
+test('pickerPeople: notebook people first by count, me first, everyone else apart', () => {
+  const all = [inNb('1', ['Katie'], 'A'), inNb('2', ['Katie'], 'A'), inNb('3', ['Laura'], 'A'), inNb('4', ['Zed'], 'B'), inNb('5', ['Amy'], 'B'), inNb('6', ['Unassigned'], 'A')];
+  const r = L.pickerPeople(all, [inNb('x', ['Unassigned'], 'A')], 'Jason', []);
+  assert.deepEqual(r.near, ['Jason', 'Katie', 'Laura']);
+  assert.deepEqual(r.rest, ['Amy', 'Zed']);
+});
+
+test('pickerPeople: a mixed selection takes the union of its notebooks', () => {
+  const all = [inNb('1', ['Katie'], 'A'), inNb('2', ['Zed'], 'B'), inNb('3', ['Amy'], 'C')];
+  const r = L.pickerPeople(all, [inNb('x', [], 'A'), inNb('y', [], 'B')], 'Jason', []);
+  assert.deepEqual(r.near, ['Jason', 'Katie', 'Zed']);
+  assert.deepEqual(r.rest, ['Amy']);
+});
+
+test('pickerPeople: hidden owners are in neither list, case-insensitive', () => {
+  const all = [inNb('1', ['Katie'], 'A'), inNb('2', ['Zed'], 'B')];
+  const r = L.pickerPeople(all, [inNb('x', [], 'A')], 'Jason', ['katie', 'ZED']);
+  assert.deepEqual(r, { near: ['Jason'], rest: [] });
+});
+
+test('pickerPeople: a person who owns in both scope and elsewhere is listed once, in near', () => {
+  const all = [inNb('1', ['Katie'], 'A'), inNb('2', ['Katie'], 'B')];
+  const r = L.pickerPeople(all, [inNb('x', [], 'A')], 'Jason', []);
+  assert.deepEqual(r, { near: ['Jason', 'Katie'], rest: [] });
+});
+
+test('searchNames: case-insensitive substring, empty query keeps all', () => {
+  const n = ['Jason', 'Katie Pitz', 'Laura'];
+  assert.deepEqual(L.searchNames(n, 'PIT'), ['Katie Pitz']);
+  assert.deepEqual(L.searchNames(n, '  '), n);
+  assert.deepEqual(L.searchNames(n, 'zzz'), []);
+});
+
+test('applyBulkLocal: owners shown at once for written notes, skipped lines untouched', () => {
+  const a = { ...mk('a', ['Unassigned'], null), note_id: 'n1', text: 'A' };
+  const b = { ...mk('b', ['Unassigned'], null), note_id: 'n1', text: 'B' };
+  const c = { ...mk('c', ['Unassigned'], null), note_id: 'n2', text: 'C' };
+  const all = [a, b, c];
+  const n = L.applyBulkLocal(all, [a, b, c], new Set(['n1']), new Set(['B']), 'Laura');
+  assert.equal(n, 1);
+  assert.deepEqual(all.map((t) => t.owners), [['Laura'], ['Unassigned'], ['Unassigned']]);
+});
