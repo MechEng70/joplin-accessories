@@ -1,6 +1,6 @@
 # Handoff
 
-Branch `redesign`. `./check.sh` is green (Python unittest, 118 node tests, no-hard-coded-colors grep, Semgrep). Task detail lives in `docs/design/{TECH-DESIGN,TASKS,WBS}.md`.
+Branch `redesign`. `./check.sh` is green (Python unittest, 125 node tests, no-hard-coded-colors grep, Semgrep). Task detail lives in `docs/design/{TECH-DESIGN,TASKS,WBS}.md`.
 
 ## What each round added
 
@@ -32,10 +32,36 @@ Branch `redesign`. `./check.sh` is green (Python unittest, 118 node tests, no-ha
   - **Header tiles** on every tab, between the title block and the tabs: Due today, Overdue (red), Due this week, Unassigned. They replace the "1 due today · 2 overdue" text, so the line under the title is just the date. At 390px they are one horizontally scrolling row under the title. Counts come from `Logic.kpis` (open tasks, same owner and notebook filter as the Board; Due this week = today through Sunday; Unassigned ignores the owner chip). Clicks (`Logic.kpiTarget`): on Today, Due today and Overdue scroll to that Today column (no tab change; the phone switches to that section); Due this week, Unassigned, and every tile on Board and People open the Board on the current week (Overdue turns the Overdue toggle on, Unassigned sets the owner chip).
   - **Greeting** is on the summary line: "Good evening, Jason · 103 open, 2 overdue" (`Logic.summaryLine`; another person gives "Good evening, Jason · Katie · 8 open, 2 overdue"). Today has no body block above the columns. No live clock.
   - **Today columns**, one meaning each (`Logic.todayModel`): **Schedule** = calendar events only. **Due today** = open tasks due today, header count = the tile = the Board's Today column. **Overdue** = open overdue tasks, oldest first, count = the tile = the Board's Overdue column. **Coming up** = tomorrow and the rest of the next 6 days. Undated and later tasks are not on Today (Board, Later). A task never appears twice on Today.
-  - **Highest-impact rule** (`Logic.highestImpact`, constant `IMPACT_TIERS`, edit there to tune). Open tasks in the current filter, ranked by: 1) tier: overdue, due today, due later this week, dated later, no date; 2) inside overdue, more days overdue first; 3) more owners first (shared means more people waiting); 4) earlier due date; 5) title (stable ties). The winner is pinned at the top of Due today with one reason line ("Overdue 4 days", "Due today, shared by 3 owners"), but only when its tier is overdue or due today; otherwise nothing is pinned. A pinned overdue task is marked "overdue", is left out of the Overdue list (the Overdue header still counts it, with a note "1 more is pinned at the top of Due today"), and so is not shown twice. A pinned due-today task is not repeated in the list.
+  - **Highest-impact rule** (`Logic.highestImpact`, constant `IMPACT_TIERS`, edit there to tune). Open tasks in the current filter, ranked by: 1) tier: overdue, due today, due later this week, dated later, no date; 2) inside overdue, more days overdue first; 3) more owners first (shared means more people waiting); 4) earlier due date; 5) title (stable ties). **It stays in its own column** (Overdue or Due today), sorted to the top, with a "Start here" badge and a one-line reason ("Overdue 4 days", "Due today, shared by 3 owners"). If the winner is neither overdue nor due today there is no badge on Today. There is no cross-column pinning: every Today column count equals the cards in it (and the tile and the Board column).
   - Layout: 4 columns above 1200px (Schedule, Due today, Overdue, Coming up); 701 to 1200px Due today and Overdue on top, Schedule and Coming up under; 700px and below one section at a time with a pill row (swipe also moves between sections, past the last one goes to Board). Greeting line and column headings use the same page-text backing as the Board.
   - **Before this week** (Later, on a later week) is collapsed by default: the header shows the count, a click expands it, remembered per device in `dashPrefs.bdBefore`.
+- **T22 (phone pass, three tabs):**
+  - **Phone breakpoints:** the header, bottom nav, filter row and Today sections switch at 700px; the Board phone layout (one column at a time) switches below 900px.
+  - **Header (<=700px):** one row with the smaller title, refresh and gear; the date under the title; the connection status is just a dot (the "Connected · host · fetched" text is the tooltip on the dot and on the refresh button). The four tiles are one compact scroll row below (no scrollbar).
+  - **Bottom nav:** Today, Board, People with icons and labels, fixed, `env(safe-area-inset-bottom)` aware (`#bnav`, separate from the header tabs because a backdrop-filter header would trap a fixed child). The old tabs are hidden on phone.
+  - **Filter row:** owner and notebook selects on one row plus a ⋯ button holding Select tasks.
+  - **Summary line:** one line, 14px, ellipsis; the "Nothing to assign" button is hidden on phone when disabled.
+  - **Board toolbar (<900px):** one row `‹ Week of Dec 7 – 13 ›` (tap the title to return to this week) and a filter button. The filter sheet holds Overdue, Expand week, Show weekend, Later and Jump to date; toggles are the same per-device prefs as on desktop (`Logic.boardPref`, `toggleBoardPref`), checked to persist. Expand week has no visible effect on a one-column layout; it is in the sheet as asked and applies when the window is wide.
+  - **Day pill row:** Overdue (red, only when the toggle is on and it has tasks) | Today | Tmrw | days | Later, scrollbar hidden. **Bug fixed:** the Overdue pill existed but was hidden under the sticky "This week" control in the pill row and the row was centered on Today. That control is gone from the pill row (week arrows live in the toolbar), and the row now scrolls only as far as needed to show the active pill (`setPills`). `Logic.phoneColumns` decides which columns are pills and swipe targets.
+  - **Cards:** at <900px the action row is replaced by a ⋯ menu (+1 day, Next Monday, Defer…, Assign/Reassign…, Open in Joplin); Done stays visible. **Swipe a card right = Done** (with the amber undo), **left = the Defer menu**. Because a swipe that starts on a card now belongs to the card, column-to-column swipe works from anywhere that is not a card (headers, gaps, the area below the cards); the pills and the bottom nav also move between columns.
+  - **Tap targets:** buttons, chips, selects and pills are at least 44px; the Done circle is 24px visible with a 44px hit area (`::after`). Checked at 390x844 and 360x780: no horizontal page scroll on Today, Board and People.
+  - **Sheets** scroll inside themselves. The sheet height follows `visualViewport` (`--vvh`), the viewport meta has `interactive-widget=resizes-content`, and a focused input in a sheet scrolls into view, so the on-screen keyboard should not cover the Add a person input. I could not test a real keyboard in headless Chrome: please check this once on the phone.
+  - **Glass on phone:** default Off, and High is capped at a 12px blur (`@media(max-width:700px)`, `Logic.GLASS_PHONE_BLUR_MAX`); confirmed by tests.
+  - **Screenshots:** `docs/screenshots/phone/`, 390x844 and 360x780 (prefix `WxH-`): Today (schedule, today, overdue, coming), Board current and next week, People, card menu, and the sheets Reassign, Add a person, Appearance, People Merge list, Merge dialog, People Hide, Board filters. The data is the stub (not real notes).
+  - **Regression:** a stray `}` in `app.css` had silently dropped every rule after it (the initials circles went square). `app.css braces balance` now guards that.
+  - Owner filter carries over between tabs on purpose (it resets to Jason only on a reload).
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
+
+## Test on your phone over the LAN
+
+The default bind stays 127.0.0.1. For a phone test on the same Wi-Fi, run the server in the foreground with an explicit bind (stop the normal one first so the port is free):
+
+```
+cd joplin-dashboard
+BIND_HOST=0.0.0.0 PORT=5050 .venv/bin/python joplin_dashboard.py
+```
+
+On Fedora open the port for the session only: `sudo firewall-cmd --add-port=5050/tcp` (it is gone after a reload or reboot; do not use `--permanent`). Find the PC's LAN address with `hostname -I`. On the phone open `http://<LAN-IP>:5050/` to read; to edit, open `http://<LAN-IP>:5050/login?key=<DASHBOARD_KEY>` once (it sets the cookie, then use the plain URL). The key is in a plain-HTTP URL, so only do this on a network you trust, and stop the server when you are done. Writes need the same host name in the page and the request, so always use the same `<LAN-IP>` URL, not localhost, on the phone.
 
 ## Run locally
 

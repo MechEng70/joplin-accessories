@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <title>Joplin tasks</title>
 <!--BRAND-->
 <link rel="preload" href="/static/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -19,6 +19,12 @@
   <button id="s-people" data-view="people" aria-selected="false">People</button>
 </nav>
 
+<nav class="bnav" id="bnav" aria-label="Views">
+  <button id="b-today" data-view="today" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Today</span></button>
+  <button id="b-board" data-view="board" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg><span>Board</span></button>
+  <button id="b-people" data-view="people" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.4c2.2.7 3.5 2.6 3.5 5.6"/></svg><span>People</span></button>
+</nav>
+
 <header class="top">
   <div class="tbox">
     <div class="brand">
@@ -26,7 +32,7 @@
       <div class="bt"><h1 id="ttl">Joplin tasks</h1><p id="bsub" class="bsub" hidden></p></div>
     </div>
     <p id="sub"></p>
-    <p class="conn"><span class="ok" id="dot"></span><span id="conntxt">Connecting…</span><span id="ro"></span></p>
+    <p class="conn"><span class="ok" id="dot"></span><span id="conntxt" class="conntxt">Connecting…</span><span id="ro"></span></p>
   </div>
   <div class="hkpi" id="hkpi" role="group" aria-label="Task counts"></div>
   <div class="icons">
@@ -46,6 +52,7 @@
   <span class="desk" style="flex-basis:100%;height:0"></span>
   <span id="clients" class="desk" style="display:contents"></span>
   <button class="chip selbtn" id="selBtn" aria-pressed="false" hidden>Select</button>
+  <button class="ib barmore" id="barMore" aria-label="More" aria-haspopup="menu" hidden>⋯</button>
 </nav>
 
 <p class="ohdr" id="ohdr" hidden><span id="ohtxt"></span><button class="chip tgl" id="bulkAssign" hidden>Assign all shown to…</button></p>
@@ -62,8 +69,8 @@
   <div class="pick" id="tpick"></div>
   <div class="tgrid">
     <section class="tcol g-agenda" data-tsec="schedule"><h2>Schedule</h2><ol class="agenda" id="agenda"></ol><p class="sample" id="agendaNote"></p></section>
-    <section class="tcol g-do" id="sec-today" data-tsec="today"><h2>Due today <span class="tn num" id="nToday"></span></h2><div id="pinned"></div><div class="list" id="todayList"></div></section>
-    <section class="tcol g-od" id="sec-overdue" data-tsec="overdue"><h2>Overdue <span class="tn num" id="nOver"></span></h2><p class="sample" id="overNote" hidden></p><div class="list" id="overList"></div></section>
+    <section class="tcol g-do" id="sec-today" data-tsec="today"><h2>Due today <span class="tn num" id="nToday"></span></h2><div class="list" id="todayList"></div></section>
+    <section class="tcol g-od" id="sec-overdue" data-tsec="overdue"><h2>Overdue <span class="tn num" id="nOver"></span></h2><div class="list" id="overList"></div></section>
     <section class="tcol g-coming coming" data-tsec="coming"><h2>Coming up</h2><div id="comingList"></div></section>
   </div>
 </main>
@@ -171,6 +178,14 @@
       <span class="sheetbtns"><button class="chip" id="nsCopy">Copy Joplin link</button><button class="chip primary" id="nsClose">Close</button></span>
     </header>
     <div class="nbody" id="nsBody"></div>
+  </section>
+</div>
+
+<div class="sheetwrap" id="fsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="fh">
+    <header><h2 id="fh">Board filters</h2><span class="sheetbtns"><button class="chip primary" id="fdone">Done</button></span></header>
+    <div class="ftoggles" id="ftoggles"></div>
+    <label class="fld">Jump to date<input type="date" id="fjump"></label>
   </section>
 </div>
 

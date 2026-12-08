@@ -987,45 +987,47 @@ test('Today: Due today column == Due today tile == Board Today column, same filt
   for (const f of FILTERS) {
     const m = modelFor(f), view = L.filterTasks(KSET, f);
     const board = view.filter((t) => !t.done && L.boardKey(t.due, KT, KT) === 'today');
-    const shown = (m.pinned && m.pinned.tier === 'today' ? 1 : 0) + m.dueToday.items.length;
-    assert.equal(shown, m.kpis.today, JSON.stringify(f));
-    assert.equal(m.dueToday.count, m.kpis.today);
-    assert.equal(m.kpis.today, board.length);
-    assert.deepEqual(ids(board).sort(), ids([...(m.pinned && m.pinned.tier === 'today' ? [m.pinned.task] : []), ...m.dueToday.items]).sort());
+    assert.equal(m.dueToday.items.length, m.kpis.today, JSON.stringify(f));
+    assert.equal(m.dueToday.count, m.dueToday.items.length);      // count equals the cards shown
+    assert.deepEqual(ids(board).sort(), ids(m.dueToday.items).sort());
   }
 });
 
-test('Today: Overdue tile == Overdue column (pinned one counts) == Board Overdue column', () => {
+test('Today: Overdue tile == Overdue column == Board Overdue column, every count equals its cards', () => {
   for (const f of FILTERS) {
     const m = modelFor(f), view = L.filterTasks(KSET, f);
     const board = view.filter((t) => !t.done && L.boardKey(t.due, KT, KT) === 'overdue');
-    const shown = m.overdue.items.length + (m.pinned && m.pinned.tier === 'overdue' ? 1 : 0);
-    assert.equal(shown, m.kpis.overdue, JSON.stringify(f));
-    assert.equal(m.overdue.count, board.length);
-    assert.equal(m.overdue.pinnedAbove, !!(m.pinned && m.pinned.tier === 'overdue'));
-    const due = m.overdue.items.map((t) => t.due);
-    assert.deepEqual(due, due.slice().sort());                    // oldest first
+    assert.equal(m.overdue.items.length, m.kpis.overdue, JSON.stringify(f));
+    assert.equal(m.overdue.count, m.overdue.items.length);
+    assert.deepEqual(ids(board).sort(), ids(m.overdue.items).sort());
   }
 });
 
-test('Today: a task never appears twice, and the pinned card is overdue or due today only', () => {
+test('Today: a task never appears twice; the highest-impact task stays in its own column, first', () => {
   for (const f of FILTERS) {
     const m = modelFor(f);
-    const all = [...(m.pinned ? [m.pinned.task] : []), ...m.dueToday.items, ...m.overdue.items, ...m.coming.tomorrow, ...m.coming.week];
+    const all = [...m.dueToday.items, ...m.overdue.items, ...m.coming.tomorrow, ...m.coming.week];
     assert.equal(new Set(ids(all)).size, all.length, JSON.stringify(f));
     assert.ok(all.every((t) => !t.done));
-    if (m.pinned) assert.ok(['overdue', 'today'].includes(m.pinned.tier));
     assert.ok(m.dueToday.items.every((t) => t.due === '2026-12-09'));
     assert.ok(m.overdue.items.every((t) => t.due < '2026-12-09'));
+    if (m.start) {
+      const col = m.start.tier === 'overdue' ? m.overdue : m.dueToday;
+      assert.equal(col.items[0].id, m.start.task.id);              // sorted to the top of its own column
+      assert.ok(['overdue', 'today'].includes(m.start.tier));
+      const other = m.start.tier === 'overdue' ? m.dueToday : m.overdue;
+      assert.ok(!ids(other.items).includes(m.start.task.id));
+    }
   }
   const m = modelFor({ owner: 'Jason' });
-  assert.equal(m.pinned.task.id, 'a');                            // oldest overdue is pinned, so not in Overdue
-  assert.ok(!ids(m.overdue.items).includes('a'));
+  assert.equal(m.start.task.id, 'a');
+  assert.equal(m.overdue.items[0].id, 'a');
+  assert.equal(m.overdue.items.length, m.kpis.overdue);
 });
 
 test('Today: nothing urgent means no pinned card, and undated or later tasks are not on Today', () => {
   const m = L.todayModel([kt('g', ['Jason'], '2026-12-20'), kt('h', ['Jason'], null), kt('w', ['Jason'], '2026-12-11')], KT);
-  assert.equal(m.pinned, null);
+  assert.equal(m.start, null);
   assert.equal(m.dueToday.items.length + m.overdue.items.length, 0);
   assert.deepEqual(ids(m.coming.week), ['w']);
 });
@@ -1043,6 +1045,68 @@ test('summary line carries the greeting', () => {
   assert.equal(L.summaryLine('Good evening', 'Jason', 'Jason', { open: 103, overdue: 2 }), 'Good evening, Jason · 103 open, 2 overdue');
   assert.equal(L.summaryLine('Good evening', 'Jason', 'Katie', { open: 8, overdue: 1 }), 'Good evening, Jason · Katie · 8 open, 1 overdue');
   assert.equal(L.summaryLine('Good morning', 'Jason', null, { open: 9, overdue: 0 }), 'Good morning, Jason · Everyone · 9 open, 0 overdue');
+});
+
+// ── Phone pass (T22) ────────────────────────────────────────────────────────
+test('phone pill row: Overdue pill is there when Overdue is on and has tasks, red column first', () => {
+  const cols = L.boardColumns(KT, KT, { showOverdue: true });
+  const counts = { overdue: 2, today: 1 };
+  const pills = L.phoneColumns(cols, counts).map((c) => c.key);
+  assert.equal(pills[0], 'overdue');
+  assert.ok(pills.includes('today') && pills.includes('later'));
+  assert.ok(!L.phoneColumns(cols, { overdue: 0 }).some((c) => c.kind === 'overdue'));          // nothing overdue: no pill
+  assert.ok(!L.phoneColumns(L.boardColumns(KT, KT, { showOverdue: false }), counts).some((c) => c.kind === 'overdue')); // toggled off: no pill
+});
+
+test('Board filter sheet toggles: defaults, toggling, and they survive a save and load', () => {
+  assert.equal(L.boardPref({}, 'bdOverdue'), true);
+  assert.equal(L.boardPref({}, 'expand'), true);
+  assert.equal(L.boardPref({}, 'bdLater'), true);
+  assert.equal(L.boardPref({}, 'weekend'), false);
+  let p = {};
+  for (const k of ['bdOverdue', 'expand', 'bdLater', 'weekend']) p = L.toggleBoardPref(p, k);
+  assert.deepEqual([p.bdOverdue, p.expand, p.bdLater, p.weekend], [false, false, false, true]);
+  const saved = JSON.parse(JSON.stringify(p));                    // what localStorage keeps
+  assert.deepEqual(['bdOverdue', 'expand', 'bdLater', 'weekend'].map((k) => L.boardPref(saved, k)), [false, false, false, true]);
+  assert.equal(L.boardPref(L.toggleBoardPref(saved, 'weekend'), 'weekend'), false);
+});
+
+const APP_CSS = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
+const HTML = fs.readFileSync(path.join(__dirname, '..', 'static', 'index.html'), 'utf8');
+
+test('app.css braces balance (a stray brace silently drops every rule after it)', () => {
+  let d = 0;
+  for (const c of APP_CSS.replace(/\/\*[^]*?\*\//g, '')) { if (c === '{') d++; if (c === '}') d--; assert.ok(d >= 0, 'extra closing brace'); }
+  assert.equal(d, 0);
+});
+
+test('phone breakpoints: Board phone layout below 900px, header and bottom nav at 700px', () => {
+  assert.equal(L.boardMode(899), 'narrow');
+  assert.equal(L.boardMode(900), 'wide');
+  assert.match(APP_CSS, /@media\(max-width:700px\)/);
+  assert.match(APP_CSS, /@media\(max-width:899px\)/);
+});
+
+test('bottom nav: three tabs with icons and labels, fixed, safe-area aware, desktop hidden', () => {
+  const nav = HTML.match(/<nav class="bnav"[\s\S]*?<\/nav>/)[0];
+  for (const v of ['today', 'board', 'people']) assert.match(nav, new RegExp(`id="b-${v}"[\\s\\S]*?<svg`));
+  assert.ok(!/b-plan/.test(nav));
+  const rule = APP_CSS.match(/\.bnav\{([^}]*)\}/g).join('');
+  assert.match(rule, /display:none/);
+  assert.match(APP_CSS, /\.bnav\{[^}]*position:fixed[^}]*env\(safe-area-inset-bottom/);
+});
+
+test('card actions: the ... menu button exists on every card and shows on phone, the action row hides', () => {
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8'), /data-act="dots"/);
+  assert.match(APP_CSS, /@media\(max-width:899px\)\{[^]*?\.card:not\(\.done\) \.dots\{display:inline-flex/);
+  assert.match(APP_CSS, /\.card \.acts\{display:none\}/);
+});
+
+test('phone: glass defaults to Off and blur is capped at 12px', () => {
+  assert.equal(L.glassLevel(undefined, true), 'off');
+  assert.equal(L.glassLevel(undefined, false), 'low');
+  assert.equal(L.GLASS_PHONE_BLUR_MAX, 12);
+  assert.match(APP_CSS, /max-width:700px[^}]*\{[^]*?--g-blur:12px|--g-blur:min\(/);
 });
 
 // ── Reassign wording ────────────────────────────────────────────────────────

@@ -65,6 +65,13 @@
     return cols;
   }
 
+  // Board toggles, per device. Overdue, Expand week and Later default ON when unset; Show weekend defaults OFF.
+  const BOARD_PREFS = { bdOverdue: true, expand: true, bdLater: true, weekend: false };
+  const boardPref = (prefs, key) => (prefs && prefs[key] != null ? !!prefs[key] : BOARD_PREFS[key]);
+  const toggleBoardPref = (prefs, key) => ({ ...prefs, [key]: !boardPref(prefs, key) });
+  // Phone pill row: one pill per column, but Overdue only when it is on (it is in cols) and has tasks.
+  const phoneColumns = (cols, counts) => cols.filter((c) => c.kind !== 'overdue' || counts[c.key] > 0);
+
   // Which Board section a task's due date belongs to when week wk is viewed. Every open task has
   // exactly one: 'overdue' | a day key | 'later' | 'nodate' | 'before'.
   function boardKey(dueIso, today, wk) {
@@ -224,24 +231,27 @@
     return { task: best, tier, reason: parts.join(', ') };
   }
 
-  // What Today shows. One meaning per column and a task never appears twice:
-  //   Due today  = open tasks due today (count = the Due today tile = the Board's Today column).
-  //   Overdue    = open overdue tasks, oldest first (count = the Overdue tile = the Board's Overdue column).
-  //   Highest impact is pinned at the top of Due today, but only when it is overdue or due today; a
-  //   pinned task is left out of the list it came from (an overdue one still counts in the Overdue tile).
+  // What Today shows. One meaning per column, a task never appears twice, and every column's count
+  // equals the cards in it:
+  //   Due today  = open tasks due today (= the Due today tile = the Board's Today column).
+  //   Overdue    = open overdue tasks, oldest first (= the Overdue tile = the Board's Overdue column).
   //   Coming up  = tomorrow and the rest of the next 6 days. Schedule is calendar events only.
+  // The highest-impact task stays in its own column (Overdue or Due today), sorted to the top, with a
+  // "Start here" badge and reason. If it is neither overdue nor due today there is no badge.
   function todayModel(view, today, ownerFree) {
     const k = kpis(view, today, ownerFree);
     const open = view.filter((t) => !t.done && t.due);
     const hi = highestImpact(view, today);
-    const pin = hi && (hi.tier === 'overdue' || hi.tier === 'today') ? hi : null;
-    const rest = (list) => list.filter((t) => !pin || t.id !== pin.task.id);
+    const start = hi && (hi.tier === 'overdue' || hi.tier === 'today') ? hi : null;
+    const first = (list) => (start ? list.slice().sort((a, b) => (b.id === start.task.id) - (a.id === start.task.id)) : list);
     const n = (t) => diffDays(today, parse(t.due));
     const byTitle = (a, b) => a.title.localeCompare(b.title);
+    const dueToday = first(open.filter((t) => n(t) === 0).sort(byTitle));
+    const overdue = first(open.filter((t) => n(t) < 0).sort((a, b) => a.due.localeCompare(b.due) || byTitle(a, b)));
     return {
-      kpis: k, pinned: pin,
-      dueToday: { count: k.today, items: rest(open.filter((t) => n(t) === 0)).sort(byTitle) },
-      overdue: { count: k.overdue, items: rest(open.filter((t) => n(t) < 0)).sort((a, b) => a.due.localeCompare(b.due) || byTitle(a, b)), pinnedAbove: !!pin && pin.tier === 'overdue' },
+      kpis: k, start,
+      dueToday: { count: dueToday.length, items: dueToday },
+      overdue: { count: overdue.length, items: overdue },
       coming: { tomorrow: open.filter((t) => n(t) === 1).sort(byTitle), week: open.filter((t) => n(t) >= 2 && n(t) <= 6).sort(byDue) },
     };
   }
@@ -779,7 +789,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

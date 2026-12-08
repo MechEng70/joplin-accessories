@@ -242,8 +242,10 @@
     const el = row.querySelector('[aria-pressed=true]');
     if (!el || row._key === key) return;
     row._key = key;
-    const left = el.offsetLeft - (row.clientWidth - el.offsetWidth) / 2;
-    row.scrollTo({ left: Math.max(0, left), behavior: row._seen ? 'smooth' : 'auto' });
+    // Scroll only as far as needed to show the selected pill, so the first pills (Overdue) are not pushed out of view.
+    const pad = 12, left = el.offsetLeft - pad, right = el.offsetLeft + el.offsetWidth + pad - row.clientWidth;
+    const to = left < row.scrollLeft ? Math.max(0, left) : right > row.scrollLeft ? right : null;
+    if (to != null) row.scrollTo({ left: to, behavior: row._seen ? 'smooth' : 'auto' });
     row._seen = true;
   }
 
@@ -278,7 +280,7 @@
   const SEC_EMPTY = { later: 'Nothing later', nodate: 'Drop here to clear the date', before: 'Nothing here' };
 
   // Board toggles, per device (localStorage dashPrefs), the same on every week.
-  const bdOn = (k) => (k === 'weekend' ? !!P.weekend : P[k] !== false);
+  const bdOn = (k) => L.boardPref(P, k);
   const weekOf = () => L.clampWeek(S.wk, S.today);
   const onCurrentWeek = () => iso(weekOf()) === iso(monday(S.today));
   const weekTitle = () => {
@@ -321,23 +323,45 @@
     const html =
       `<span class="wknav"><button class="chip" data-wk="-1" aria-label="Previous week"${cur ? ' disabled' : ''}>‹</button><button class="chip" data-wk="0"${cur ? ' aria-current="date"' : ''}>This week</button><button class="chip" data-wk="1" aria-label="Next week">›</button></span>` +
       tgl('bdOverdue', 'Overdue') +
-      `<h2 class="wktitle">${esc(weekTitle())}</h2>` +
+      `<h2 class="wktitle wtd">${esc(weekTitle())}</h2>` +
       `<label class="bjump chip">Jump to date <input type="date" id="bjump" min="${todayIso()}"></label>` +
-      tgl('expand', 'Expand week') + tgl('weekend', 'Show weekend') + tgl('bdLater', 'Later');
+      tgl('expand', 'Expand week') + tgl('weekend', 'Show weekend') + tgl('bdLater', 'Later') +
+      // Phone: one row, week arrows around the title, and a filter button that opens the Board filter sheet
+      `<span class="pwk"><button class="chip" data-wk="-1" aria-label="Previous week"${cur ? ' disabled' : ''}>‹</button><button class="wktitle wtp" data-wk="0" aria-label="${esc(weekTitle())}, back to this week">${esc(weekTitle())}</button><button class="chip" data-wk="1" aria-label="Next week">›</button></span>` +
+      `<button class="chip pfilt" id="pfilt" aria-label="Board filters" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg></button>`;
     const el = $('btool');
     if (el._h !== html) { el._h = html; el.innerHTML = html; }
   }
 
+  // Board filter sheet (phone): the same four toggles and Jump to date. The toggles reuse data-bpref.
+  function paintFSheet() {
+    const tgl = (k, label) => `<button class="chip tgl" data-bpref="${k}" aria-pressed="${bdOn(k)}">${label}</button>`;
+    $('ftoggles').innerHTML = tgl('bdOverdue', 'Overdue') + tgl('expand', 'Expand week') + tgl('weekend', 'Show weekend') + tgl('bdLater', 'Later');
+    $('fjump').min = todayIso();
+  }
+  const openFSheet = () => { paintFSheet(); $('fsheet').hidden = false; };
+  const closeFSheet = () => { $('fsheet').hidden = true; };
+  $('fdone').onclick = closeFSheet;
+  $('fsheet').addEventListener('click', (e) => { if (e.target === $('fsheet')) closeFSheet(); });
+  $('fjump').onchange = (e) => {
+    if (!e.target.value) return;
+    S.wk = L.clampWeek(parse(e.target.value), S.today); S.mbucket = null; e.target.value = '';
+    closeFSheet(); render();
+  };
+
   function renderBoard() {
     const v = filtered();
-    const cols = boardCols(v);
+    const allCols = boardCols(v);
     const wk = weekOf();
+    const cnt0 = {};
+    allCols.forEach((c) => { cnt0[c.key] = colCount(v, c); });
+    // Phone: Overdue is a pill (and a column) only when it is on and has tasks.
+    const cols = boardNarrow() ? L.phoneColumns(allCols, cnt0) : allCols;
     if (!cols.some((c) => c.key === S.mbucket)) S.mbucket = (cols.find((c) => c.kind === 'day') || cols[0] || {}).key;
     renderBoardTools();
-    const cur = onCurrentWeek();
+    if (!$('fsheet').hidden) paintFSheet();
     setPills($('bpick'),
-      `<span class="wkp"><button class="wkb" data-wk="-1" aria-label="Previous week"${cur ? ' disabled' : ''}>‹</button><button class="wkb" data-wk="0">This week</button><button class="wkb" data-wk="1" aria-label="Next week">›</button></span>` +
-      cols.map((c) => `<button data-bk="${c.key}" aria-pressed="${c.key === S.mbucket}">${esc(colShort(c))}<b class="num">${colCount(v, c)}</b></button>`).join(''), 'b:' + S.mbucket + ':' + cols.length + ':' + iso(wk));
+      cols.map((c) => `<button data-bk="${c.key}"${c.kind === 'overdue' ? ' class="od"' : ''} aria-pressed="${c.key === S.mbucket}">${esc(colShort(c))}<b class="num">${colCount(v, c)}</b></button>`).join(''), 'b:' + S.mbucket + ':' + cols.length + ':' + iso(wk));
     const grid = $('bgrid');
     const keep = grid.scrollLeft;
     const narrow = boardNarrow();
@@ -429,13 +453,11 @@
     const m = L.todayModel(v, S.today, filtered(true));
     $('nToday').textContent = m.dueToday.count;
     $('nOver').textContent = m.overdue.count;
-    // Highest impact is pinned at the top of Due today (only when overdue or due today), with why.
-    const pin = m.pinned ? `<div class="pin${m.pinned.tier === 'overdue' ? ' od' : ''}"><p class="why">${m.pinned.tier === 'overdue' ? '<span class="odtag">overdue</span> ' : ''}Highest impact: ${esc(m.pinned.reason)}</p><div class="list">${cardHTML(m.pinned.task)}</div></div>` : '';
-    $('pinned').innerHTML = pin;
-    $('todayList').innerHTML = m.dueToday.items.map((t) => cardHTML(t, true)).join('') || (m.pinned && m.pinned.tier === 'today' ? '' : '<div class="empty">Nothing due today.</div>');
-    $('overList').innerHTML = m.overdue.items.map((t) => cardHTML(t)).join('') || (m.overdue.pinnedAbove ? '' : '<div class="empty">Nothing overdue.</div>');
-    $('overNote').hidden = !m.overdue.pinnedAbove;
-    $('overNote').textContent = m.overdue.pinnedAbove ? '1 more is pinned at the top of Due today.' : '';
+    // The highest-impact task stays in its own column, first, with a Start here badge and why.
+    const card = (t) => m.start && m.start.task.id === t.id
+      ? `<div class="start"><p class="why"><span class="stag">Start here</span> ${esc(m.start.reason)}</p>${cardHTML(t, m.start.tier === 'today')}</div>` : cardHTML(t, true);
+    $('todayList').innerHTML = m.dueToday.items.map(card).join('') || '<div class="empty">Nothing due today.</div>';
+    $('overList').innerHTML = m.overdue.items.map((t) => (m.start && m.start.task.id === t.id ? card(t) : cardHTML(t))).join('') || '<div class="empty">Nothing overdue.</div>';
 
     const cal = (S.data && S.data.calendar) || {};
     const evs = (cal.today || []).slice().sort((a, b) => (b.all_day - a.all_day) || a.start_h - b.start_h);
@@ -493,7 +515,10 @@
     const ok = !!(d && d.connected) && !S.error;
     $('dot').classList.toggle('bad', !ok);
     const host = (d && d.joplin_host) || 'joplin';
-    $('conntxt').textContent = ok ? `Connected · ${host} · fetched ${fmtClock(d.fetched_at)}` : d ? 'Not connected' : 'Connecting…';
+    const connMsg = ok ? `Connected · ${host} · fetched ${fmtClock(d.fetched_at)}` : d ? 'Not connected' : 'Connecting…';
+    $('conntxt').textContent = connMsg;
+    $('dot').parentElement.title = connMsg;   // phone shows only the dot; the text is the tooltip
+    $('refresh').title = 'Refresh · ' + connMsg;
     $('ro').innerHTML = d && !d.can_write ? ' <span class="rotag">READ-ONLY</span>' : '';
     document.body.classList.toggle('ro', !!(d && !d.can_write));
     const b = $('banner');
@@ -828,6 +853,25 @@
     if (window.scrollY !== y) window.scrollTo(0, y);
   }
 
+  // ⋯ on the phone filter row holds Select
+  $('barMore').onclick = (e) => {
+    e.stopPropagation();
+    menu.innerHTML = `<button data-k="sel" role="menuitem">${S.selecting ? 'Done selecting' : 'Select tasks'}</button>`;
+    menu.style.display = 'block';
+    const r = $('barMore').getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = (r.bottom + 4) + 'px';
+    menu.onclick = () => { menu.style.display = 'none'; toggleSelect(); };
+  };
+  // Keyboard: the sheet follows the visible height, and a focused input is scrolled into view.
+  if (window.visualViewport) {
+    const vv = () => document.documentElement.style.setProperty('--vvh', Math.round(window.visualViewport.height) + 'px');
+    window.visualViewport.addEventListener('resize', vv); vv();
+  }
+  document.addEventListener('focusin', (e) => {
+    if (e.target.closest('.sheet') && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) setTimeout(() => e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }), 250);
+  });
+
   // ── Tabs ───────────────────────────────────────────────────────────────────
   function showView(v) {
     S.view = v;
@@ -837,6 +881,7 @@
       $('v-' + x).style.display = x === v ? 'block' : 'none';
       $('t-' + x).setAttribute('aria-selected', x === v);
       $('s-' + x).setAttribute('aria-selected', x === v);
+      $('b-' + x).setAttribute('aria-selected', x === v);
     });
     try { if (location.hash.slice(1) !== v) history.replaceState(null, '', '#' + v); } catch (_) { /* file: URLs */ }
     render();
@@ -845,7 +890,7 @@
     if (v === 'board' && S.view !== 'board') { S.wk = monday(S.today); S.mbucket = null; }
     showView(v);
   }
-  VIEWS.forEach((x) => { $('t-' + x).onclick = () => openTab(x); $('s-' + x).onclick = () => openTab(x); });
+  VIEWS.forEach((x) => { $('t-' + x).onclick = () => openTab(x); $('s-' + x).onclick = () => openTab(x); $('b-' + x).onclick = () => openTab(x); });
   const fromHash = () => { const h = location.hash.slice(1); return h === 'plan' ? 'board' : VIEWS.includes(h) ? h : 'today'; };  // #plan was merged into Board
   addEventListener('hashchange', () => { if (fromHash() !== S.view) openTab(fromHash()); });
 
@@ -858,6 +903,7 @@
     if (on) S.sel = new Set(L.pruneSelection(S.sel, visible()));
     document.body.classList.toggle('selecting', on);
     $('selBtn').hidden = !canWrite();
+    $('barMore').hidden = !canWrite();
     $('selBtn').setAttribute('aria-pressed', on);
     $('selBtn').textContent = on ? 'Done selecting' : 'Select';
     $('selbar').hidden = !on;
@@ -1026,10 +1072,11 @@
     const bp = e.target.closest('[data-bpref]');
     if (bp) {
       const k = bp.dataset.bpref;
-      P[k] = k === 'weekend' ? !P.weekend : P[k] === false;
+      Object.assign(P, L.toggleBoardPref(P, k));
       saveP();
       return render();
     }
+    if (e.target.closest('#pfilt')) return openFSheet();
     const kp = e.target.closest('[data-kpi]');
     if (kp) {
       const id = kp.dataset.kpi, tg = L.kpiTarget(S.view, id);
@@ -1547,6 +1594,33 @@
     closeAppearance();
   };
 
+  // ── Card swipe (phone): right = Done, left = Defer sheet. Done has the amber undo; Defer opens the date menu. ──
+  // Swipes that start on a card belong to the card; columns change with the pills, the tabs or a swipe elsewhere.
+  let cs = null;
+  document.addEventListener('touchstart', (e) => {
+    const card = e.target.closest('.card');
+    cs = null;
+    if (!card || card.classList.contains('done') || S.selecting || !isPhone() || e.touches.length !== 1 || e.target.closest('button,a,input')) return;
+    cs = { card, x: e.touches[0].clientX, y: e.touches[0].clientY, on: false };
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!cs) return;
+    const dx = e.touches[0].clientX - cs.x, dy = e.touches[0].clientY - cs.y;
+    if (!cs.on && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { cs = null; return; }   // a scroll, not a swipe
+    if (Math.abs(dx) > 14) { cs.on = true; cs.card.style.transform = `translateX(${Math.max(-90, Math.min(90, dx * 0.6))}px)`; cs.card.dataset.sw = dx > 0 ? 'done' : 'defer'; }
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    if (!cs) return;
+    const { card } = cs, dx = e.changedTouches[0].clientX - cs.x, was = cs.on;
+    cs = null;
+    card.style.transform = ''; delete card.dataset.sw;
+    if (!was || Math.abs(dx) < 90) return;
+    const t = S.tasks.find((x) => x.id === card.dataset.id);
+    if (!t || !canWrite()) return;
+    if (dx > 0) change([{ task: t, op: 'done' }], 'Marked done');
+    else openMenu([t], card);
+  }, { passive: true });
+
   // ── Swipe (phone) ──────────────────────────────────────────────────────────
   function swipe(dir) { // dir > 0: finger moved left, go forward
     if (S.view === 'people') { if (dir < 0) openTab('board'); return; }
@@ -1555,13 +1629,15 @@
       if (i >= order.length) openTab('board'); else if (i >= 0) { S.tsec = order[i]; render(); }
       return;
     }
-    const order = boardCols().map((c) => c.key);
+    const all = boardCols(), counts = {};
+    all.forEach((c) => { counts[c.key] = colCount(filtered(), c); });
+    const order = L.phoneColumns(all, counts).map((c) => c.key);
     const i = order.indexOf(S.mbucket) + dir;
     if (i < 0) return openTab('today');
     if (i < order.length) { S.mbucket = order[i]; render(); } else openTab('people');
   }
   let sx = 0, sy = 0, st = 0, swipeOk = false;
-  const NO_SWIPE = '.pick,.menu,.bar,.msel,.set,.sheetwrap,.btool,input,select';
+  const NO_SWIPE = '.pick,.menu,.bar,.msel,.set,.sheetwrap,.btool,.card,.hkpi,input,select';
   document.addEventListener('touchstart', (e) => {
     const t = e.touches[0];
     swipeOk = e.touches.length === 1 && isPhone() && !e.target.closest(NO_SWIPE);
