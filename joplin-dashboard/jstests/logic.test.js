@@ -1272,3 +1272,69 @@ test('contrast guard: a picked glow that breaks contrast raises opacity and warn
   assert.equal(off.vars['ga-panel'], undefined);   // Off is already opaque
   assert.equal(L.glassOpacity('#000000', ['#ffffff'], ['#ffffff'], 0.4) >= 0.4, true);
 });
+
+
+// ── Settings migration and phone fixes ────────────────────────────────────────
+const FIX = (n) => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8'));
+
+test('migratePrefs: pre-redesign dashPrefs fixture (Orbit gone, Plan keys mapped or dropped)', () => {
+  const raw = FIX('dashPrefs_pre_redesign.json');
+  const { prefs, changed } = L.migratePrefs(raw);
+  assert.ok(changed);
+  assert.strictEqual(prefs.th, 'frost');
+  assert.strictEqual(prefs.weekend, true, 'an existing Board value wins over the old Plan key');
+  assert.strictEqual(prefs.bdLater, false, 'planLater maps to bdLater when Board has none');
+  for (const k of Object.keys(prefs)) assert.ok(!/^plan/i.test(k), k);
+  assert.deepStrictEqual({ glass: prefs.glass, hide: prefs.hide, z: prefs.z, accent: prefs.accent }, { glass: 'high', hide: true, z: 110, accent: '#0c7b7b' });
+  // Running it again changes nothing.
+  const again = L.migratePrefs(prefs);
+  assert.strictEqual(again.changed, false);
+  assert.deepStrictEqual(again.prefs, prefs);
+});
+
+test('migratePrefs: empty, missing, broken and current prefs', () => {
+  assert.deepStrictEqual(L.migratePrefs(null), { prefs: {}, changed: false });
+  assert.deepStrictEqual(L.migratePrefs({}), { prefs: {}, changed: false });
+  assert.strictEqual(L.migratePrefs([1]).changed, true);
+  assert.deepStrictEqual(L.migratePrefs({ th: 'aurora', bdOverdue: false }), { prefs: { th: 'aurora', bdOverdue: false }, changed: false });
+  assert.deepStrictEqual(L.migratePrefs({ th: 'orbit' }).prefs, { th: 'frost' });
+  assert.deepStrictEqual(L.migratePrefs({ planWeekend: true }).prefs, { weekend: true });
+  assert.deepStrictEqual(L.migratePrefs({ planWeekend: 'yes' }).prefs, {}, 'non-boolean Plan value is dropped');
+});
+
+test('app.js and theme.js read dashPrefs through migratePrefs', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+  const theme = fs.readFileSync(path.join(__dirname, '..', 'static', 'theme.js'), 'utf8');
+  assert.match(app, /L\.migratePrefs\(JSON\.parse\(localStorage\.getItem\('dashPrefs'\)\)\)/);
+  assert.match(theme, /migratePrefs\(JSON\.parse\(localStorage\.getItem\('dashPrefs'\)\)\)/);
+});
+
+test('no references to removed assets (Orbit theme, Cormorant)', () => {
+  const root = path.join(__dirname, '..', 'static');
+  const files = ['app.js', 'app.css', 'index.html', 'logic.js', 'theme.js'];
+  for (const f of files) {
+    const t = fs.readFileSync(path.join(root, f), 'utf8').replace(/\/\/.*$/gm, '');
+    assert.ok(!/cormorant/i.test(t), `${f} mentions Cormorant`);
+    assert.ok(!/orbit/i.test(t.replace(/'orbit'/g, '')), `${f} mentions Orbit`);
+  }
+  assert.ok(!fs.existsSync(path.join(root, 'themes', 'orbit.json')));
+});
+
+test('phone fixes: tiles and Today pills are 4-column grids, short labels, no Expand week in the sheet', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+  assert.match(APP_CSS, /#hkpi\.hkpi\{display:grid;grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+  assert.match(APP_CSS, /#v-today \.pick#tpick\{display:grid;grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+  assert.match(app, /'This week'\)/);
+  assert.ok(!/Due this week/.test(app));
+  const sheet = app.match(/\$\('ftoggles'\)\.innerHTML = ([^\n]*)/)[1];
+  assert.ok(!/Expand week/.test(sheet), 'Expand week is hidden in the phone filter sheet');
+  assert.match(sheet, /Show weekend/);
+  assert.match(app, /class="wktitle wtp"[^`]*\$\{esc\(weekRange\(\)\)\}/, 'phone week title is the short range');
+});
+
+test('phone Board pills: padded ends, edge fade classes, scroll-padding', () => {
+  assert.match(APP_CSS, /#v-board \.pick::before,#v-board \.pick::after\{content:"";flex:0 0 10px\}/);
+  assert.match(APP_CSS, /#v-board \.pick\.fl\{[^}]*mask-image/);
+  assert.match(APP_CSS, /#v-board \.pick\.fr\{[^}]*mask-image/);
+  assert.match(APP_CSS, /scroll-padding-inline:20px/);
+});

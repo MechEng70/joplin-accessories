@@ -503,7 +503,11 @@ body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=peo
   .pwk .chip{min-width:44px;justify-content:center;flex:none}
   .btool .wtp{flex:1;min-height:44px;font:inherit;font-size:16px;font-weight:600;text-align:center;border:0;color:var(--on-bg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-bg,0%),transparent);border-radius:var(--radius-ctl)}
   .pfilt{display:inline-flex;min-width:44px;justify-content:center;flex:none}
-  #v-board .pick{display:flex;gap:6px;overflow-x:auto;padding:10px 16px 4px;scroll-snap-type:x proximity;scrollbar-width:none}
+  #v-board .pick{display:flex;gap:6px;overflow-x:auto;padding:10px 0 4px;scroll-snap-type:x proximity;scroll-padding-inline:20px;scrollbar-width:none}
+  #v-board .pick::before,#v-board .pick::after{content:"";flex:0 0 10px}
+  #v-board .pick.fl{-webkit-mask-image:linear-gradient(90deg,transparent 0,black 24px);mask-image:linear-gradient(90deg,transparent 0,black 24px)}
+  #v-board .pick.fr{-webkit-mask-image:linear-gradient(270deg,transparent 0,black 24px);mask-image:linear-gradient(270deg,transparent 0,black 24px)}
+  #v-board .pick.fl.fr{-webkit-mask-image:linear-gradient(90deg,transparent 0,black 24px,black calc(100% - 24px),transparent 100%);mask-image:linear-gradient(90deg,transparent 0,black 24px,black calc(100% - 24px),transparent 100%)}
   #v-board .pick::-webkit-scrollbar,#v-today .pick::-webkit-scrollbar{display:none}
   #v-board .pick button{scroll-snap-align:start}
   .pick button.od{border-color:var(--red);color:var(--red)}
@@ -531,10 +535,10 @@ body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=peo
   .tbox #sub,.tbox .conn{margin:0}
   .conntxt{display:none}
   .conn{gap:4px}
-  .hkpi{scrollbar-width:none}
-  .hkpi::-webkit-scrollbar{display:none}
-  .kpi{min-height:48px;min-width:76px;padding:4px 10px}
-  .kpi b{font-size:20px}
+  #hkpi.hkpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;overflow:visible}
+  .hkpi .kpi{min-height:48px;min-width:0;padding:4px 6px}
+  .hkpi .kpi b{font-size:17px}
+  .hkpi .kpi span{display:block;font-size:10.5px;overflow:hidden;text-overflow:ellipsis;max-width:100%}
   .tabs{display:none}
   .bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;padding-bottom:env(safe-area-inset-bottom);background:var(--header-bg);border-top:var(--border-w) solid var(--header-rule)}
   .bnav button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:56px;border:0;background:none;color:var(--header-mute);font-size:12px;font-weight:600}
@@ -600,8 +604,10 @@ body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=peo
 @media(max-width:1200px){.tgrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"d o" "a c"}}
 @media(max-width:800px){.tgrid{grid-template-columns:1fr;grid-template-areas:"d" "o" "a" "c"}}
 @media(max-width:700px){
-  .hkpi{order:3;width:100%;overflow-x:auto;padding-bottom:2px;scroll-snap-type:x proximity}
-  .kpi{scroll-snap-align:start}
+  .hkpi{order:3;width:100%;flex:1 1 100%}
+  #v-today .pick#tpick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:visible;padding:10px 0 4px}
+  #tpick button{min-width:0;padding:4px 2px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #tpick button b{display:inline;margin-left:3px;font-size:11px}
   .tgrid{display:block}
   .tcol{display:none}
   .tcol.active{display:block}

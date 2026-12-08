@@ -16,6 +16,6 @@ One task at a time. Commit as `T<n>: ...`, run `./check.sh`, stop with a summary
 | T20 | 7 | Merge: plan/apply/undo endpoints, `owner_changes.jsonl`, preview + progress + skipped list UI, Undo last merge; Settings > People with hide list | Tests: token replace, shared owners, preview counts, 409 skip, undo from log |
 | T21 | 8 | **Done.** Today: greeting with date, KPI strip (due today, overdue, due this week, unassigned; each opens the Board), Highest-impact card with a one-line reason. Live clock dropped (not in the latest brief). | KPI counts equal Board counts under the same filters; ranking rule tested |
 | T22 | 9 | **Done.** Phone pass for three tabs: compact header with tile row, bottom nav, one filter row with a ⋯ menu, one-row Board toolbar plus filter sheet, Overdue pill fix, card ⋯ menu and swipe actions, 44px targets, sheets and keyboard, glass Off on phone, screenshots at 390x844 and 360x780 | `docs/screenshots/phone/` |
-| T23 | all | README token list + theme how-to, runbook/deploy notes, final check | `./check.sh` green; README updated |
+| T23 | all | **Done.** README rewrite, settings migration (Orbit to Frost, Plan keys) with fixtures, `docs/DEPLOY.md`, Dockerfile fix (missing modules), secret check, phone fixes (4-col tiles and pills, Board pill padding and fade, short week title, no Expand week in sheet) with a 360px browser test | `./check.sh` green; README updated |
 
 Review order: T11 first because it changes all styling. Stop for your review after T11 and again after T14.

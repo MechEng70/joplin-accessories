@@ -15,10 +15,13 @@ memory/
 joplin_dashboard_mockup.html
 launch_dashboard.sh
 dashboard.log
-test_dashboard.py
+test_*.py
 Dockerfile
 .dockerignore
 done_snapshot.json
 jstests/
 check.sh
-test_task_edit.py
+owner_changes.jsonl
+settings.json.bak*
+docs/
+scratchpad/

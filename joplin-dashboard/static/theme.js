@@ -5,7 +5,14 @@
   'use strict';
   const el = document.documentElement;
   const CACHE = 'dashThemeCache';
-  const prefs = () => { try { return JSON.parse(localStorage.getItem('dashPrefs')) || {}; } catch (_) { return {}; } };
+  // Old saved prefs are migrated here first (theme.js runs before app.js), e.g. Orbit becomes Frost.
+  const prefs = () => {
+    try {
+      const m = root.Logic.migratePrefs(JSON.parse(localStorage.getItem('dashPrefs')));
+      if (m.changed) localStorage.setItem('dashPrefs', JSON.stringify(m.prefs));
+      return m.prefs;
+    } catch (_) { return {}; }
+  };
   const dark = () => matchMedia('(prefers-color-scheme: dark)').matches;
   let list = [];
   let warnings = [];

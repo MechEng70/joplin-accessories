@@ -40,7 +40,13 @@
   const canWrite = () => !!(S.data && S.data.can_write);
 
   // Per-device choices. Notebook colors stay on the server (settings.json).
-  const P = (() => { try { return JSON.parse(localStorage.getItem('dashPrefs')) || {}; } catch (_) { return {}; } })();
+  const P = (() => {
+    try {
+      const m = L.migratePrefs(JSON.parse(localStorage.getItem('dashPrefs')));
+      if (m.changed) localStorage.setItem('dashPrefs', JSON.stringify(m.prefs));
+      return m.prefs;
+    } catch (_) { return {}; }
+  })();
   const saveP = () => { try { localStorage.setItem('dashPrefs', JSON.stringify(P)); } catch (_) { /* private mode */ } };
 
   const fmt = (d, o) => d.toLocaleDateString('en-US', o);
@@ -239,14 +245,23 @@
     const keep = row.scrollLeft;
     row.innerHTML = html;
     row.scrollLeft = keep;
+    if (!row._fade) {
+      row._fade = () => {
+        row.classList.toggle('fl', row.scrollLeft > 4);
+        row.classList.toggle('fr', row.scrollLeft + row.clientWidth < row.scrollWidth - 4);
+      };
+      row.addEventListener('scroll', row._fade, { passive: true });
+    }
+    row._fade();
     const el = row.querySelector('[aria-pressed=true]');
     if (!el || row._key === key) return;
     row._key = key;
     // Scroll only as far as needed to show the selected pill, so the first pills (Overdue) are not pushed out of view.
-    const pad = 12, left = el.offsetLeft - pad, right = el.offsetLeft + el.offsetWidth + pad - row.clientWidth;
+    const pad = 24, left = el.offsetLeft - pad, right = el.offsetLeft + el.offsetWidth + pad - row.clientWidth;
     const to = left < row.scrollLeft ? Math.max(0, left) : right > row.scrollLeft ? right : null;
     if (to != null) row.scrollTo({ left: to, behavior: row._seen ? 'smooth' : 'auto' });
     row._seen = true;
+    requestAnimationFrame(row._fade);
   }
 
   // ── Sortable ───────────────────────────────────────────────────────────────
@@ -285,7 +300,12 @@
   const onCurrentWeek = () => iso(weekOf()) === iso(monday(S.today));
   const weekTitle = () => {
     const a = weekOf(), b = add(a, 6);
-    return `Week of ${fmt(a, { month: 'short', day: 'numeric' })} – ${fmt(b, { month: a.getMonth() === b.getMonth() ? undefined : 'short', day: 'numeric' })}`;
+    return `Week of ${weekRange()}`;
+  };
+  // "Dec 7 – 13", used alone on the phone so the title never truncates.
+  const weekRange = () => {
+    const a = weekOf(), b = add(a, 6);
+    return `${fmt(a, { month: 'short', day: 'numeric' })} – ${fmt(b, { month: a.getMonth() === b.getMonth() ? undefined : 'short', day: 'numeric' })}`;
   };
 
   // Board columns for the viewed week, with the toggles applied. Weekend days show when
@@ -327,7 +347,7 @@
       `<label class="bjump chip">Jump to date <input type="date" id="bjump" min="${todayIso()}"></label>` +
       tgl('expand', 'Expand week') + tgl('weekend', 'Show weekend') + tgl('bdLater', 'Later') +
       // Phone: one row, week arrows around the title, and a filter button that opens the Board filter sheet
-      `<span class="pwk"><button class="chip" data-wk="-1" aria-label="Previous week"${cur ? ' disabled' : ''}>‹</button><button class="wktitle wtp" data-wk="0" aria-label="${esc(weekTitle())}, back to this week">${esc(weekTitle())}</button><button class="chip" data-wk="1" aria-label="Next week">›</button></span>` +
+      `<span class="pwk"><button class="chip" data-wk="-1" aria-label="Previous week"${cur ? ' disabled' : ''}>‹</button><button class="wktitle wtp" data-wk="0" aria-label="${esc(weekTitle())}, back to this week">${esc(weekRange())}</button><button class="chip" data-wk="1" aria-label="Next week">›</button></span>` +
       `<button class="chip pfilt" id="pfilt" aria-label="Board filters" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg></button>`;
     const el = $('btool');
     if (el._h !== html) { el._h = html; el.innerHTML = html; }
@@ -336,7 +356,7 @@
   // Board filter sheet (phone): the same four toggles and Jump to date. The toggles reuse data-bpref.
   function paintFSheet() {
     const tgl = (k, label) => `<button class="chip tgl" data-bpref="${k}" aria-pressed="${bdOn(k)}">${label}</button>`;
-    $('ftoggles').innerHTML = tgl('bdOverdue', 'Overdue') + tgl('expand', 'Expand week') + tgl('weekend', 'Show weekend') + tgl('bdLater', 'Later');
+    $('ftoggles').innerHTML = tgl('bdOverdue', 'Overdue') + tgl('weekend', 'Show weekend') + tgl('bdLater', 'Later');
     $('fjump').min = todayIso();
   }
   const openFSheet = () => { paintFSheet(); $('fsheet').hidden = false; };
@@ -509,7 +529,7 @@
     $('sub').textContent = fmt(S.today, { weekday: 'long', month: 'long', day: 'numeric' });
     const k = L.kpis(v, S.today, filtered(true));
     const tile = (id, n, label, cls) => `<button class="kpi${cls || ''}" data-kpi="${id}"><b class="num">${n}</b><span>${label}</span></button>`;
-    const h = tile('today', k.today, 'Due today') + tile('overdue', k.overdue, 'Overdue', ' r') + tile('week', k.week, 'Due this week') + tile('unassigned', k.unassigned, 'Unassigned');
+    const h = tile('today', k.today, 'Due today') + tile('overdue', k.overdue, 'Overdue', ' r') + tile('week', k.week, 'This week') + tile('unassigned', k.unassigned, 'Unassigned');
     if ($('hkpi')._h !== h) { $('hkpi')._h = h; $('hkpi').innerHTML = h; }
     const d = S.data;
     const ok = !!(d && d.connected) && !S.error;

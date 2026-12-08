@@ -1,6 +1,6 @@
 # Handoff
 
-Branch `redesign`. `./check.sh` is green (Python unittest, 125 node tests, no-hard-coded-colors grep, Semgrep). Task detail lives in `docs/design/{TECH-DESIGN,TASKS,WBS}.md`.
+Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node tests incl. a headless-Chrome overflow test, no-hard-coded-colors grep, Semgrep). Task detail lives in `docs/design/{TECH-DESIGN,TASKS,WBS}.md`.
 
 ## What each round added
 
@@ -50,6 +50,16 @@ Branch `redesign`. `./check.sh` is green (Python unittest, 125 node tests, no-ha
   - **Screenshots:** `docs/screenshots/phone/`, 390x844 and 360x780 (prefix `WxH-`): Today (schedule, today, overdue, coming), Board current and next week, People, card menu, and the sheets Reassign, Add a person, Appearance, People Merge list, Merge dialog, People Hide, Board filters. The data is the stub (not real notes).
   - **Regression:** a stray `}` in `app.css` had silently dropped every rule after it (the initials circles went square). `app.css braces balance` now guards that.
   - Owner filter carries over between tabs on purpose (it resets to Jason only on a reload).
+- **Phone fixes after the Android review (T22 follow-up) and T23:**
+  - Header tiles are a 4-column equal grid at <=700px (no scrolling); label "This week" replaces "Due this week"; "Unassigned" fits at 360px at 10.5px.
+  - Today section pills (Schedule, Due today, Overdue, Coming up) are an equal-width 4-column segmented row, count inline.
+  - Board day pills: still scroll sideways, now with 20px scroll padding and 10px end spacers (first and last pill not flush), a fade at the edge that has more pills (`.fl`/`.fr`), and the active pill scrolled fully into view.
+  - Phone week title is the short range `Dec 7 – 13` (desktop keeps "Week of ..."); Expand week is gone from the phone filter sheet (no effect in one column).
+  - **Test:** `jstests/phone_overflow.test.js` starts a stub Joplin and the app on free ports and drives headless Chrome at 360 and 390px: no clipped or off-screen element in the tiles or Today pills, equal widths, no sideways page scroll. Skipped if Chrome is missing. Verified it fails when the grid rule is broken.
+  - **Settings migration:** `Logic.migratePrefs` runs in `theme.js` and `app.js` on load: theme `orbit` becomes `frost`; `planWeekend/planLater/planOverdue` map to `weekend/bdLater/bdOverdue` (a Board value already set wins), any other `plan*` key is dropped. Tested with `jstests/fixtures/dashPrefs_pre_redesign.json`. Server `settings.json` needed no migration; `test_settings_migration.py` loads a pre-redesign fixture (`jstests/fixtures/settings_pre_redesign.json`), checks it is served, round-trips unknown keys and keeps branding. `load_settings` now falls back to defaults on a damaged file instead of crashing.
+  - **Docs:** README rewritten (setup, .env key names, login flow, themes how-to, per-device prefs vs `settings.json`, LAN and Tailscale phone testing). `docs/DEPLOY.md` is the deploy runbook with smoke tests. The two device screenshots from the review are `docs/screenshots/phone/mobile1.jpg` and `mobile2.jpg` (show only a LAN IP).
+  - **Deploy prep found a real bug:** the Dockerfile did not copy `themes.py`, `branding.py`, `owner_merge.py`, `owner_bulk.py`, so the image would not start. Fixed, and the built image was checked (`import joplin_dashboard` ok, all static files present). `.dockerignore` now also excludes all tests, `docs/`, `owner_changes.jsonl`. The runbook's rsync exclude list would also have copied `settings.json.bak-*`, `owner_changes.jsonl` and `done_snapshot.json` (real data) to the server; DEPLOY.md has a corrected list, dry run checked.
+  - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
 ## Test on your phone over the LAN
@@ -88,9 +98,9 @@ Every write test (manual or e2e) goes against the "ZZ Dashboard test" note in th
 
 1. **T20 and the Board/Plan round: built, awaiting Jason's review.** Never run a merge on real notes; test on the ZZ note first.
 2. **T21: built, awaiting review.**
-3. **T22:** Phone pass for three tabs (Today, Board, People): card actions plus the ⋯ menu (Mon, Defer..., Assign..., Open in Joplin), full-screen sheets, KPI strip, 3 equal tabs, Board pill row with week arrows, 44px targets, 390px checks in light and dark, screenshots in `docs/design/shots/`.
-4. **T23:** README token list and theme how-to, runbook notes, final check.
-5. **Deploy:** `docs/dash-redesign-runbook.md` Step 3 (media server).
+3. **T22: reviewed on Android, with the fixes above.**
+4. **T23: built, awaiting review.**
+5. **Deploy:** `docs/DEPLOY.md` (from runbook Step 3). Not run; waits for Jason's go.
 6. **Later:** Step 4, move Joplin Task Sync onto the server and share `task_parser` / `task_edit` with it.
 
 ## Open issues

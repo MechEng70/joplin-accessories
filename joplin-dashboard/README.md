@@ -15,75 +15,121 @@ aren't counted twice. Native Joplin to-dos (`is_todo=1`) are included too.
 The browser only talks to this server. The Joplin token stays on the server and is
 never sent to the page.
 
-## Run locally (laptop)
+## Setup
+
+Needs Python 3 (the image uses 3.13) and a running Joplin with the Data API on (desktop Web Clipper service, or the Joplin CLI `server` command).
 
 ```bash
+cd joplin-dashboard
+cp .env.example .env     # then fill in JOPLIN_TOKEN (and the optional keys below)
+./launch_dashboard.sh    # creates .venv, installs requirements, starts the server, opens the browser
+# or by hand:
 pip install -r requirements.txt
-cp .env.example .env   # or create .env with JOPLIN_TOKEN=... and GCAL_ICAL_URL=...
-python3 joplin_dashboard.py          # or ./launch_dashboard.sh to also open the browser
+python3 joplin_dashboard.py
 ```
 
-Then open <http://localhost:5050>. You don't need any environment variables: the
-defaults point at desktop Joplin on `localhost:41184`, and the server listens only
-on `127.0.0.1`.
+Open <http://localhost:5050>. The server listens on `127.0.0.1` only unless you set `BIND_HOST`.
+Checks: `./check.sh` runs the Python tests, the JS tests, the hard-coded-color check and Semgrep.
+The tests never touch your notes; try writes on a throwaway note such as "ZZ Dashboard test".
 
-Run the tests with `python3 -m unittest -v`.
+## Settings in `.env`
 
-## Environment variables
+`.env` sits next to `joplin_dashboard.py`, is git-ignored and is never copied into the Docker image.
+Real environment variables win over `.env`. Names and purpose only; never paste values into docs or chat.
 
-Real environment variables take precedence over `.env`.
-
-| Variable | Default | Purpose |
+| Key | Default | Purpose |
 |---|---|---|
-| `JOPLIN_URL` | `http://localhost:41184` | Joplin Data API (desktop Web Clipper service or Joplin CLI `server`) |
-| `JOPLIN_TOKEN` | *(none, required)* | Joplin API token. It has full read/write access to your notes, so keep it secret |
-| `GCAL_ICAL_URL` | *(none)* | Google Calendar "secret address in iCal format". Leave unset to hide meetings |
-| `TZ` | `America/New_York` | Time zone for overdue/today/this-week boundaries and meeting times |
-| `BIND_HOST` | `127.0.0.1` (image: `0.0.0.0`) | Address the server listens on |
-| `PORT` | `5050` | Port the server listens on |
-| `DASHBOARD_KEY` | *(none)* | If set, writing (completing tasks, saving settings) requires a login cookie; see below |
-| `SETTINGS_FILE` | `./settings.json` (image: `/data/settings.json`) | Notebook colours and calendar mapping (written by the app) |
-| `TASK_CACHE_SECONDS` | `300` | How long note data from Joplin is cached. **Refresh** bypasses the cache |
-| `EXCLUDED_NOTEBOOKS` | `Personal,Trash` | Comma-separated root notebooks whose tasks are ignored |
+| `JOPLIN_TOKEN` | *(none, required)* | Joplin API token. Full read and write access to your notes |
+| `JOPLIN_URL` | `http://localhost:41184` | Joplin Data API address, as seen from the server |
+| `DASHBOARD_KEY` | *(none)* | Turns on login for writes (see below). Unset means anyone who can reach the page can edit |
+| `GCAL_ICAL_URL` | *(none)* | Google Calendar secret iCal address. Unset hides the schedule |
+| `TZ` | `America/New_York` | Time zone for overdue, today and this week, and meeting times |
+| `BIND_HOST` | `127.0.0.1` (image: `0.0.0.0`) | Address to listen on |
+| `PORT` | `5050` | Port to listen on |
+| `SETTINGS_FILE` | `./settings.json` (image: `/data/settings.json`) | Server settings file. Its folder also holds the files below |
+| `OWNER_LOG` | `owner_changes.jsonl` next to the settings file | Log of owner changes, used for merge undo |
+| `THEMES_DIR` | `themes/` next to the settings file | Your own theme files and uploaded backgrounds |
+| `BRANDING_DIR` | `branding/` next to the settings file | Uploaded logo |
+| `TASK_CACHE_SECONDS` | `300` | How long Joplin notes are cached. Refresh bypasses it |
+| `EXCLUDED_NOTEBOOKS` | `Personal,Trash` | Root notebooks whose tasks are ignored |
 
-## Docker
+## Logging in to edit (`DASHBOARD_KEY`)
+
+With `DASHBOARD_KEY` set, everyone who can reach the page can read it, but only logged-in devices can complete tasks,
+change dates or owners, or save settings. Others see a READ-ONLY badge and no edit controls.
+
+1. Open `http://<server>:5050/login?key=<DASHBOARD_KEY>` once on each device.
+2. The server sets a long-lived cookie (HttpOnly, SameSite=Strict) and redirects to the dashboard.
+3. From then on use the plain address. Changing the key logs every device out.
+
+The key is in that URL, so it stays in the browser history of that device. Use https or a network you trust.
+The server keeps its access log off so the key is not written down; keep it off.
+
+## Where settings live
+
+| What | Where | Per |
+|---|---|---|
+| Theme, glass level, accent, background, text size, density, navigation, Hide completed, Board toggles (Overdue, Expand week, Show weekend, Later), name list sort | Browser `localStorage`, key `dashPrefs` (theme cache in `dashThemeCache`) | Device. A phone and a laptop can look different |
+| Notebook colors and visibility, branding (title, subtitle, logo), hidden people, name aliases, calendar keyword and domain mapping | `settings.json` on the server (path from `SETTINGS_FILE`) | Whole dashboard. Every device sees the same |
+
+Clearing site data in a browser resets that device to the defaults (Frost, glass on, comfortable). `settings.json` is
+backed up by copying it; it holds no secrets, but it names your notebooks, so keep it out of git (it is git-ignored).
+
+Older saved settings keep working. A saved theme that no longer exists (Orbit) becomes Frost, and old Plan toggles map to their
+Board equivalents or are dropped; `#plan` bookmarks open the Board.
+
+## Themes
+
+Pick a theme in Settings > Appearance. Built in: Frost and Aurora (glass), Brand Light and Brand Dark. Light and dark follow
+the device when the choice is Auto.
+
+To add your own theme:
+
+1. Copy a built-in file from `static/themes/` (Frost is a good start) to `themes/` next to `settings.json` (or the folder named by `THEMES_DIR`). Name it `mytheme.json`.
+2. Change `"id"` (lowercase letters, digits and dashes, up to 40, must not match a built-in), `"name"` (shown in the picker) and `"scheme"` (`"light"` or `"dark"`, it sets the browser's form colors).
+3. Edit `"tokens"`. Each key becomes a CSS variable (`--bg`). Every token is checked: colors are hex or `rgb()/hsl()`, sizes are `px/rem/em`, fonts are names only. A bad file is skipped and the reason shows in Appearance. Nothing in a theme can inject CSS.
+4. Reload the page. No restart is needed.
+
+Required tokens: page and surface colors (`bg panel card ink body mute rule`), `accent` and `accent-ink`, `red amber`, the `header-*` set,
+`undo-*`, `tag-*`, `note-*`, `knob overlay`, `glass-bg glass-border bg-solid bg-grad-a bg-grad-b`, fonts (`font-text font-display font-num`),
+`display-weight`, radii (`radius-panel radius-card radius-ctl radius-sm radius-chip`), `border-w`, `glass-blur` and shadows
+(`shadow-card shadow-panel shadow-float glow`). Optional, for glass and glow themes: `glass-panel glass-card glass-edge glass-shadow glow-base glow-1 glow-2 glow-3 bg-mode`.
+`themes.py` has the exact list and rules.
+
+Contrast: text must reach WCAG AA (4.5:1) on every surface it sits on (3:1 for the undo icon). The JS tests check this for
+every file in `static/themes/` (`jstests/logic.test.js`, "contrast" tests; the pairs are `THEME_PAIRS` in `static/logic.js`). To check a
+new theme, copy it into `static/themes/` and run `node --test jstests/*.test.js`; fix any pair it names. Colors the user picks in
+Appearance get the same guard in the page: a weak pick offers Fix it or Keep my colors. Do not put colors in CSS or JS: `check.sh` fails on hard-coded colors outside the theme files.
+
+## Test on a phone (LAN or Tailscale)
+
+The default stays `127.0.0.1`. To try the dashboard on a phone, run it in the foreground with an explicit bind, with the normal copy stopped so the port is free:
+
+```bash
+BIND_HOST=0.0.0.0 PORT=5050 .venv/bin/python joplin_dashboard.py
+```
+
+- LAN: open the port for this session only (`sudo firewall-cmd --add-port=5050/tcp` on Fedora, no `--permanent`), find the address with `hostname -I`, and open `http://<LAN-IP>:5050/` on the phone.
+- Tailscale: use the machine's Tailscale name or `100.x` address instead; no firewall change is needed.
+- To edit from the phone, open `http://<address>:5050/login?key=<DASHBOARD_KEY>` once, then use the plain address. Always use the same address in the page and for the login, not `localhost`.
+- Stop the server when you are done. The key travels over plain http on that network.
+- Screenshot sizes used for review are 390x844 and 360x780 (see `docs/screenshots/phone/`).
+
+## Docker and deploy
+
+`docs/DEPLOY.md` has the full steps (copy to the media server, build, swap, smoke tests, rollback). In short:
 
 ```bash
 docker build -t joplin-dashboard .
-
-docker run -d --name joplin-dashboard --restart unless-stopped \
-  -p 5050:5050 \
-  -e JOPLIN_URL=http://joplin:41184 \
-  -e JOPLIN_TOKEN=... \
-  -e GCAL_ICAL_URL=... \
-  -e DASHBOARD_KEY=... \
-  -v joplin-dashboard-data:/data \
-  joplin-dashboard
+docker run -d --name joplin-dashboard --restart unless-stopped -p 5050:5050 \
+  --env-file /path/outside/repo/joplin-dashboard.env -v /path/to/data:/data joplin-dashboard
 ```
 
-You can also keep the secrets in a file outside the repo and pass `--env-file /path/to/dashboard.env`.
-
-- The image runs as a non-root user (uid 10001) under gunicorn. It contains no secrets: `.env` is excluded by `.dockerignore`.
-- `/data` holds `settings.json`. To keep your laptop's colours and calendar mapping, copy `settings.json` into the volume.
-- `JOPLIN_URL` must be reachable from inside the container. For example, put a Joplin CLI container on the same Docker network and use its service name. A Joplin bound to `127.0.0.1` on the host can't be reached through the default bridge network.
-- Reads from Joplin are retried briefly on `SQLITE_BUSY` / `database is locked`, which happens while the CLI's sync is running. So are writes.
-- The health check only checks that the web server responds. `GET /api/summary` returns 503 when Joplin can't be read.
-
-### Editing from a phone (`DASHBOARD_KEY`)
-
-With `DASHBOARD_KEY` set, anyone who can reach the page can read it, but only
-authorized devices can complete tasks or change settings. Open this link once on each device:
-
-```
-http://<server>:5050/login?key=<DASHBOARD_KEY>
-```
-
-It sets a long-lived HttpOnly, SameSite=Strict cookie and redirects to the dashboard.
-Unauthorized devices see a **read-only** badge, and the complete/settings controls are hidden.
-Changing the key logs every device out. Note that the login URL stays in that browser's
-history. Gunicorn's access log is off so the key isn't logged; keep it off.
-
-The `joplin://` "open note" links only work on a computer with Joplin desktop installed.
+- The image runs as a non-root user (uid 10001) under gunicorn and contains no secrets.
+- `/data` holds `settings.json`, `owner_changes.jsonl`, `done_snapshot.json`, `themes/` and `branding/`. Copy your `settings.json` there to keep your colors and mapping.
+- `JOPLIN_URL` must be reachable from inside the container, for example a Joplin CLI container on the same Docker network.
+- Reads and writes to Joplin are retried briefly on `SQLITE_BUSY`.
+- The health check only checks that the web server answers. `GET /api/summary` returns 503 when Joplin cannot be read.
 
 ## API
 
@@ -102,9 +148,10 @@ The `joplin://` "open note" links only work on a computer with Joplin desktop in
 ## Files
 
 - `joplin_dashboard.py`: the server
-- `static/`: the page (`index.html`, `app.js`, `app.css`, `logic.js`), vendored SortableJS and fonts, no CDN
+- `static/`: the page (`index.html`, `app.js`, `app.css`, `logic.js`, `theme.js`), themes, vendored SortableJS and fonts, no CDN
+- `themes.py`, `branding.py`, `owner_merge.py`, `owner_bulk.py`: theme validation, logo upload, People merge and bulk assign
 - `task_edit.py`: parse and rewrite one task line, board buckets (pure functions)
 - `done_snapshot.py`: the daily done-today snapshot
 - `check.sh`: runs the Python tests, the JS tests (`node --test jstests/*.test.js`) and Semgrep
 - `task_parser.py`: checkbox/owner/due parser, copied word for word from `~/Applications/MeetingGui/joplin_task_sync.py`. `test_dashboard.py` checks the two still match
-- `settings.json`: per-notebook colours and calendar keyword/domain mapping
+- `settings.json`: per-notebook colors, branding, hidden people, aliases and calendar mapping (server side)

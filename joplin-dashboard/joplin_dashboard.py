@@ -112,6 +112,7 @@ class _RedactLoginKey(logging.Filter):
 
 
 logging.getLogger("werkzeug").addFilter(_RedactLoginKey())
+log = logging.getLogger("joplin_dashboard")
 
 
 # ── Write authorization ──────────────────────────────────────────────────────
@@ -149,8 +150,15 @@ def require_write_auth(view):
 
 def load_settings():
     if SETTINGS_FILE.exists():
-        with open(SETTINGS_FILE) as f:
-            return json.load(f)
+        try:
+            with open(SETTINGS_FILE) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            log.warning("settings file unreadable, using defaults: %s", SETTINGS_FILE)
+            return {"notebooks": {}}
+        if isinstance(data, dict):
+            return data
+        log.warning("settings file is not a JSON object, using defaults: %s", SETTINGS_FILE)
     return {"notebooks": {}}
 
 

@@ -1,0 +1,12 @@
+{
+  "th": "orbit",
+  "glass": "high",
+  "hide": true,
+  "z": 110,
+  "weekend": true,
+  "planWeekend": false,
+  "planLater": false,
+  "planView": "week",
+  "planDays": 7,
+  "accent": "#0c7b7b"
+}

@@ -1,0 +1,12 @@
+{
+  "branding": { "title": "Team tasks", "subtitle": "example.org" },
+  "calendar_domains": { "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1": ["example.org"] },
+  "calendar_keywords": { "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1": ["standup", "sync"] },
+  "hidden_owners": ["Nobody"],
+  "notebooks": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1": { "color": "#336699", "enabled": true },
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2": { "color": "#996633", "enabled": false }
+  },
+  "task_folder_pattern": "^\\d{2} - ",
+  "legacy_plan_view": "week"
+}
