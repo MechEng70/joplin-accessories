@@ -422,46 +422,42 @@
     } catch (_) { const n = new Date(); return n.getHours() + n.getMinutes() / 60; }
   }
 
+  const TSECS = [['schedule', 'Schedule'], ['today', 'Due today'], ['overdue', 'Overdue'], ['coming', 'Coming up']];
+  S.tsec = 'today';
   function renderToday() {
     const v = filtered();
-    const td = open(v.filter((t) => bucketOf(t) === 'today'));
-    const od = open(v.filter((t) => bucketOf(t) === 'overdue'));
-    const done = v.filter((t) => t.done);
-    const hr = Math.floor(nowHour());
-    $('greet').textContent = `${hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'}, ${ME}`;
-    $('gdate').textContent = fmt(S.today, { weekday: 'long', month: 'long', day: 'numeric' });
-    const k = L.kpis(v, S.today, filtered(true));
-    const kpi = (id, n, label, cls) => `<button class="kpi${cls || ''}" data-kpi="${id}"><b class="num">${n}</b><span>${label}</span></button>`;
-    $('kpis').innerHTML = kpi('today', k.today, 'Due today') + kpi('overdue', k.overdue, 'Overdue', ' r') + kpi('week', k.week, 'Due this week') + kpi('unassigned', k.unassigned, 'Unassigned');
-    const hi = L.highestImpact(v, S.today);
-    $('impact').hidden = !hi;
-    if (hi) $('impact').innerHTML = `<h2>Highest impact</h2><p class="why">${esc(hi.reason)}</p><div class="list">${cardHTML(hi.task)}</div>`;
-
-    const list = od.sort((a, b) => a.due.localeCompare(b.due)).concat(v.filter((t) => bucketOf(t) === 'today'));
-    $('todayList').innerHTML = list.map(cardHTML).join('') || '<div class="empty">Clear. Nice.</div>';
-    // Open tasks that are not overdue, today, tomorrow or this week: say where they are.
-    const elsewhere = open(v).filter((t) => ['later', 'nodate'].includes(bucketOf(t))).length;
-    $('todayMore').innerHTML = elsewhere ? `<button class="chip" data-goto="board">${elsewhere} later or undated task${elsewhere === 1 ? '' : 's'}: see Board</button>` : '';
+    const m = L.todayModel(v, S.today, filtered(true));
+    $('nToday').textContent = m.dueToday.count;
+    $('nOver').textContent = m.overdue.count;
+    // Highest impact is pinned at the top of Due today (only when overdue or due today), with why.
+    const pin = m.pinned ? `<div class="pin${m.pinned.tier === 'overdue' ? ' od' : ''}"><p class="why">${m.pinned.tier === 'overdue' ? '<span class="odtag">overdue</span> ' : ''}Highest impact: ${esc(m.pinned.reason)}</p><div class="list">${cardHTML(m.pinned.task)}</div></div>` : '';
+    $('pinned').innerHTML = pin;
+    $('todayList').innerHTML = m.dueToday.items.map((t) => cardHTML(t, true)).join('') || (m.pinned && m.pinned.tier === 'today' ? '' : '<div class="empty">Nothing due today.</div>');
+    $('overList').innerHTML = m.overdue.items.map((t) => cardHTML(t)).join('') || (m.overdue.pinnedAbove ? '' : '<div class="empty">Nothing overdue.</div>');
+    $('overNote').hidden = !m.overdue.pinnedAbove;
+    $('overNote').textContent = m.overdue.pinnedAbove ? '1 more is pinned at the top of Due today.' : '';
 
     const cal = (S.data && S.data.calendar) || {};
     const evs = (cal.today || []).slice().sort((a, b) => (b.all_day - a.all_day) || a.start_h - b.start_h);
     const nowH = nowHour();
-    const rows = evs.map((e) => {
+    // Schedule is calendar events only; tasks live in Due today and Overdue.
+    $('agenda').innerHTML = evs.map((e) => {
       const live = !e.all_day && nowH >= e.start_h && nowH < e.end_h;
       const s = clock12(e.start_h), en = clock12(e.end_h);
       return `<li class="${live ? 'now' : ''}"><time>${e.all_day ? 'All day' : `${s.t}<small>${s.ap}</small>`}</time>
         <div class="m" style="border-color:${esc(e.color || '')}"><b>${esc(e.title)}</b>${e.all_day ? '' : `<span>until ${en.t} ${en.ap}</span>`}</div></li>`;
-    });
-    td.slice(0, 2).forEach((t) => rows.push(`<li class="t"><time>Any</time><div class="m"><b>${mdInline(t.title)}</b><span>Task · ${esc(t.notebook_name)}</span></div></li>`));
-    const soon = (k) => open(v.filter((t) => bucketOf(t) === k));
-    const grp = (k, name, hint) => { const items = soon(k); return items.length ? `<h3 class="sub">${name} <small>${hint}</small></h3><div class="list">${items.map(cardHTML).join('')}</div>` : ''; };
-    $('comingList').innerHTML = grp('tomorrow', 'Tomorrow', fmt(add(S.today, 1), SHORT_DATE)) + grp('week', 'This week', colHeaderHint('week')) || '<div class="empty">Nothing coming up.</div>';
-    $('agenda').innerHTML = rows.join('');
+    }).join('');
+    const grp = (items, name, hint) => items.length ? `<h3 class="sub">${name} <small>${hint}</small></h3><div class="list">${items.map((t) => cardHTML(t)).join('')}</div>` : '';
+    $('comingList').innerHTML = grp(m.coming.tomorrow, 'Tomorrow', fmt(add(S.today, 1), SHORT_DATE)) + grp(m.coming.week, 'This week', colHeaderHint('week')) || '<div class="empty">Nothing coming up.</div>';
     let msg = '';
     if (!S.data || !S.data.calendar_configured) msg = 'No calendar feed set. Meetings show here once GCAL_ICAL_URL is set.';
     else if (cal.error) msg = cal.error;
     else if (!evs.length) msg = 'No meetings today.';
     $('agendaNote').textContent = msg;
+    // Phone: one section at a time with a pill row.
+    const cnt = { schedule: evs.length, today: m.dueToday.count, overdue: m.overdue.count, coming: m.coming.tomorrow.length + m.coming.week.length };
+    setPills($('tpick'), TSECS.map(([k, n]) => `<button data-tsec="${k}" aria-pressed="${k === S.tsec}">${n}<b class="num">${cnt[k]}</b></button>`).join(''), 't:' + S.tsec);
+    document.querySelectorAll('#v-today .tcol').forEach((c) => c.classList.toggle('active', c.dataset.tsec === S.tsec));
   }
 
   // ── People ─────────────────────────────────────────────────────────────────
@@ -488,9 +484,11 @@
 
   function renderHeader() {
     const v = filtered();
-    const td = open(v.filter((t) => bucketOf(t) === 'today')).length;
-    const od = open(v.filter((t) => bucketOf(t) === 'overdue')).length;
-    $('sub').innerHTML = `${fmt(S.today, { weekday: 'long', month: 'long', day: 'numeric' })} · <b>${td}</b> due today · <span class="od"><b>${od}</b> overdue</span>`;
+    $('sub').textContent = fmt(S.today, { weekday: 'long', month: 'long', day: 'numeric' });
+    const k = L.kpis(v, S.today, filtered(true));
+    const tile = (id, n, label, cls) => `<button class="kpi${cls || ''}" data-kpi="${id}"><b class="num">${n}</b><span>${label}</span></button>`;
+    const h = tile('today', k.today, 'Due today') + tile('overdue', k.overdue, 'Overdue', ' r') + tile('week', k.week, 'Due this week') + tile('unassigned', k.unassigned, 'Unassigned');
+    if ($('hkpi')._h !== h) { $('hkpi')._h = h; $('hkpi').innerHTML = h; }
     const d = S.data;
     const ok = !!(d && d.connected) && !S.error;
     $('dot').classList.toggle('bad', !ok);
@@ -801,9 +799,15 @@
     const el = $('ohdr');
     const person = S.owner && S.owner !== 'Unassigned';
     const cleanup = S.owner === 'Unassigned';
-    el.hidden = !(person || cleanup);
-    const sum = S.owner ? L.ownerSummary(filtered(true), S.owner, S.today) : { open: 0, overdue: 0 };
-    $('ohtxt').textContent = S.owner ? L.ownerLine(S.owner, sum) + (cleanup ? ' · need an owner' : '') : '';
+    const today = S.view === 'today';
+    el.hidden = !(person || cleanup || today);
+    const all = filtered(true);
+    const sum = S.owner ? L.ownerSummary(all, S.owner, S.today)
+      : { open: open(all).length, overdue: open(all).filter((t) => bucketOf(t) === 'overdue').length };
+    const hr = Math.floor(nowHour());
+    const greeting = hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
+    $('ohtxt').textContent = today ? L.summaryLine(greeting, ME, S.owner, sum) + (cleanup ? ' · need an owner' : '')
+      : S.owner ? L.ownerLine(S.owner, sum) + (cleanup ? ' · need an owner' : '') : '';
     const bb = L.bulkButton(filtered());
     $('bulkAssign').hidden = !(cleanup && canWrite());
     $('bulkAssign').disabled = bb.disabled;
@@ -1027,14 +1031,23 @@
       return render();
     }
     const kp = e.target.closest('[data-kpi]');
-    if (kp) {   // a KPI opens the Board on the matching column, current week; Unassigned also sets the owner chip
-      const id = kp.dataset.kpi;
-      if (id === 'unassigned') S.owner = 'Unassigned';
-      if (id === 'overdue') { P.bdOverdue = true; saveP(); }
+    if (kp) {
+      const id = kp.dataset.kpi, tg = L.kpiTarget(S.view, id);
+      if (tg.kind === 'scroll') {   // Today: go to that column, no tab change
+        S.tsec = tg.section; render();
+        const el = $('sec-' + tg.section);
+        el.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'nearest' });
+        el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200);
+        return;
+      }
+      if (tg.owner) S.owner = tg.owner;
+      if (tg.overdueOn) { P.bdOverdue = true; saveP(); }
       openTab('board');
-      S.mbucket = id === 'overdue' ? 'overdue' : id === 'unassigned' ? null : 'today';
+      S.mbucket = tg.bucket;
       return render();
     }
+    const ts = e.target.closest('[data-tsec]');
+    if (ts && ts.closest('#tpick')) { S.tsec = ts.dataset.tsec; return render(); }
     if (e.target.closest('[data-before]')) { P.bdBefore = !P.bdBefore; saveP(); return render(); }
     const cf = e.target.closest('[data-cfix]');
     if (cf) { P.contrast = { key: window.Theme.colorKey(), choice: cf.dataset.cfix }; saveP(); return refreshAppearance(); }
@@ -1537,7 +1550,11 @@
   // ── Swipe (phone) ──────────────────────────────────────────────────────────
   function swipe(dir) { // dir > 0: finger moved left, go forward
     if (S.view === 'people') { if (dir < 0) openTab('board'); return; }
-    if (S.view === 'today') { if (dir > 0) openTab('board'); return; }
+    if (S.view === 'today') {
+      const order = TSECS.map((x) => x[0]), i = order.indexOf(S.tsec) + dir;
+      if (i >= order.length) openTab('board'); else if (i >= 0) { S.tsec = order[i]; render(); }
+      return;
+    }
     const order = boardCols().map((c) => c.key);
     const i = order.indexOf(S.mbucket) + dir;
     if (i < 0) return openTab('today');

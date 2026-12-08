@@ -979,6 +979,72 @@ test('highestImpact: tiers after today, no tasks, and ties are stable', () => {
   assert.equal(L.highestImpact([kt('o1', ['Jason'], '2026-12-08'), kt('o2', ['Jason', 'Katie'], '2026-12-08')], KT).task.id, 'o2'); // same age: shared wins
 });
 
+const FILTERS = [{}, { owner: 'Jason' }, { owner: 'Katie' }, { nb: 'n1' }, { owner: 'Katie', nb: 'n1' }, { owner: 'Unassigned' }];
+const modelFor = (f) => L.todayModel(L.filterTasks(KSET, f), KT, L.filterTasks(KSET, { ...f, owner: null }));
+const ids = (list) => list.map((t) => t.id);
+
+test('Today: Due today column == Due today tile == Board Today column, same filters', () => {
+  for (const f of FILTERS) {
+    const m = modelFor(f), view = L.filterTasks(KSET, f);
+    const board = view.filter((t) => !t.done && L.boardKey(t.due, KT, KT) === 'today');
+    const shown = (m.pinned && m.pinned.tier === 'today' ? 1 : 0) + m.dueToday.items.length;
+    assert.equal(shown, m.kpis.today, JSON.stringify(f));
+    assert.equal(m.dueToday.count, m.kpis.today);
+    assert.equal(m.kpis.today, board.length);
+    assert.deepEqual(ids(board).sort(), ids([...(m.pinned && m.pinned.tier === 'today' ? [m.pinned.task] : []), ...m.dueToday.items]).sort());
+  }
+});
+
+test('Today: Overdue tile == Overdue column (pinned one counts) == Board Overdue column', () => {
+  for (const f of FILTERS) {
+    const m = modelFor(f), view = L.filterTasks(KSET, f);
+    const board = view.filter((t) => !t.done && L.boardKey(t.due, KT, KT) === 'overdue');
+    const shown = m.overdue.items.length + (m.pinned && m.pinned.tier === 'overdue' ? 1 : 0);
+    assert.equal(shown, m.kpis.overdue, JSON.stringify(f));
+    assert.equal(m.overdue.count, board.length);
+    assert.equal(m.overdue.pinnedAbove, !!(m.pinned && m.pinned.tier === 'overdue'));
+    const due = m.overdue.items.map((t) => t.due);
+    assert.deepEqual(due, due.slice().sort());                    // oldest first
+  }
+});
+
+test('Today: a task never appears twice, and the pinned card is overdue or due today only', () => {
+  for (const f of FILTERS) {
+    const m = modelFor(f);
+    const all = [...(m.pinned ? [m.pinned.task] : []), ...m.dueToday.items, ...m.overdue.items, ...m.coming.tomorrow, ...m.coming.week];
+    assert.equal(new Set(ids(all)).size, all.length, JSON.stringify(f));
+    assert.ok(all.every((t) => !t.done));
+    if (m.pinned) assert.ok(['overdue', 'today'].includes(m.pinned.tier));
+    assert.ok(m.dueToday.items.every((t) => t.due === '2026-12-09'));
+    assert.ok(m.overdue.items.every((t) => t.due < '2026-12-09'));
+  }
+  const m = modelFor({ owner: 'Jason' });
+  assert.equal(m.pinned.task.id, 'a');                            // oldest overdue is pinned, so not in Overdue
+  assert.ok(!ids(m.overdue.items).includes('a'));
+});
+
+test('Today: nothing urgent means no pinned card, and undated or later tasks are not on Today', () => {
+  const m = L.todayModel([kt('g', ['Jason'], '2026-12-20'), kt('h', ['Jason'], null), kt('w', ['Jason'], '2026-12-11')], KT);
+  assert.equal(m.pinned, null);
+  assert.equal(m.dueToday.items.length + m.overdue.items.length, 0);
+  assert.deepEqual(ids(m.coming.week), ['w']);
+});
+
+test('header tile clicks: on Today Due today and Overdue scroll; everything else opens the Board', () => {
+  assert.deepEqual(L.kpiTarget('today', 'today'), { kind: 'scroll', section: 'today' });
+  assert.deepEqual(L.kpiTarget('today', 'overdue'), { kind: 'scroll', section: 'overdue' });
+  assert.equal(L.kpiTarget('today', 'week').kind, 'board');
+  assert.equal(L.kpiTarget('today', 'unassigned').owner, 'Unassigned');
+  for (const v of ['board', 'people']) for (const id of ['today', 'overdue', 'week', 'unassigned']) assert.equal(L.kpiTarget(v, id).kind, 'board', v + id);
+  assert.equal(L.kpiTarget('people', 'overdue').overdueOn, true);
+});
+
+test('summary line carries the greeting', () => {
+  assert.equal(L.summaryLine('Good evening', 'Jason', 'Jason', { open: 103, overdue: 2 }), 'Good evening, Jason · 103 open, 2 overdue');
+  assert.equal(L.summaryLine('Good evening', 'Jason', 'Katie', { open: 8, overdue: 1 }), 'Good evening, Jason · Katie · 8 open, 1 overdue');
+  assert.equal(L.summaryLine('Good morning', 'Jason', null, { open: 9, overdue: 0 }), 'Good morning, Jason · Everyone · 9 open, 0 overdue');
+});
+
 // ── Reassign wording ────────────────────────────────────────────────────────
 test('Reassign, several owners: step 1 asks which to replace, marks current owners, offers Add another owner', () => {
   const t = { id: 'x', owners: ['Jason', 'Katie Pitz'] };

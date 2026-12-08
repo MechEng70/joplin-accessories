@@ -99,3 +99,13 @@ The Plan tab is gone. Tabs are Today, Board, People; `#plan` redirects to `#boar
 **Page text backing.** Text directly on the background (summary line, toolbar, week title, hints, empty states) gets a glass backing whose opacity is `--ga-bg`, computed in `Logic.appearance` (at least 35% on a gradient or glow, raised in 5% steps until the theme text is AA over every backdrop color). User colors and text colors are never changed. If a user-picked color needs more than 60%, Appearance shows what fails ("Summary line, toolbar and hints over the top of your gradient are hard to read.") with Fix it (apply the full backing) and Keep my colors (dismiss, remembered per color set in `dashPrefs.contrast`).
 
 **Initials circles.** `Logic.personHue(name)` hashes the normalized name into 8 palette colors (`--av-1..8`, light-dark pairs in the fallback token block; tests check AA for the initials and 3:1 against card and panel in every theme). Unassigned gets a neutral dashed circle. Used on name pills (People settings, Merge, Hide, Reassign, Everyone else), the owner chips and People headers.
+
+## H. Today view and header tiles (T21, revised)
+
+**Header.** Between the title block and the tabs, on every tab, four compact tiles (number + label): Due today, Overdue (red), Due this week, Unassigned (`Logic.kpis`). They sit in the header so the numbers are always in view; the line under the title is only the date. Phone: one horizontally scrolling row under the title. Click behavior is `Logic.kpiTarget`: on Today the first two scroll to their column, the rest open the Board (current week, with the filter the tile names).
+
+**Summary line.** On Today it starts with the greeting: "Good evening, Jason · 103 open, 2 overdue". Nothing else sits above the columns.
+
+**Columns** (`Logic.todayModel`): Schedule (calendar events only) | Due today | Overdue | Coming up. Counts: Due today = Due today tile = Board Today column; Overdue = Overdue tile = Board Overdue column. A task is never shown twice: the Highest-impact card is pinned at the top of Due today (only if it is overdue or due today) and is removed from the list it came from; a pinned overdue task still counts in the Overdue tile. Undated or later tasks are Board only. Wide: 4 columns; mid widths: Due today and Overdue over Schedule and Coming up; phone: one section at a time with a pill row.
+
+**Highest impact** ranks by tier (overdue, due today, later this week, dated later, undated), then days overdue, then number of owners, then due date, then title. Tune it in `Logic.highestImpact`.

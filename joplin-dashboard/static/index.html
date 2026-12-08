@@ -28,6 +28,7 @@
     <p id="sub"></p>
     <p class="conn"><span class="ok" id="dot"></span><span id="conntxt">Connecting…</span><span id="ro"></span></p>
   </div>
+  <div class="hkpi" id="hkpi" role="group" aria-label="Task counts"></div>
   <div class="icons">
     <button class="ib" id="refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
     <button class="ib" id="gear" aria-label="Settings" title="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
@@ -58,12 +59,12 @@
 </main>
 
 <main id="v-today">
-  <div class="thead"><h1 class="greet" id="greet"></h1><p class="gdate" id="gdate"></p></div>
-  <div class="kpis" id="kpis"></div>
+  <div class="pick" id="tpick"></div>
   <div class="tgrid">
-    <section class="g-agenda"><h2>Your day</h2><ol class="agenda" id="agenda"></ol><p class="sample" id="agendaNote"></p></section>
-    <section class="g-do"><section class="impact" id="impact" hidden></section><h2>Do today</h2><div class="list" id="todayList"></div><p class="more" id="todayMore"></p></section>
-    <section class="g-coming coming"><h2>Coming up</h2><div id="comingList"></div></section>
+    <section class="tcol g-agenda" data-tsec="schedule"><h2>Schedule</h2><ol class="agenda" id="agenda"></ol><p class="sample" id="agendaNote"></p></section>
+    <section class="tcol g-do" id="sec-today" data-tsec="today"><h2>Due today <span class="tn num" id="nToday"></span></h2><div id="pinned"></div><div class="list" id="todayList"></div></section>
+    <section class="tcol g-od" id="sec-overdue" data-tsec="overdue"><h2>Overdue <span class="tn num" id="nOver"></span></h2><p class="sample" id="overNote" hidden></p><div class="list" id="overList"></div></section>
+    <section class="tcol g-coming coming" data-tsec="coming"><h2>Coming up</h2><div id="comingList"></div></section>
   </div>
 </main>
 

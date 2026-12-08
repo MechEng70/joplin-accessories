@@ -224,6 +224,41 @@
     return { task: best, tier, reason: parts.join(', ') };
   }
 
+  // What Today shows. One meaning per column and a task never appears twice:
+  //   Due today  = open tasks due today (count = the Due today tile = the Board's Today column).
+  //   Overdue    = open overdue tasks, oldest first (count = the Overdue tile = the Board's Overdue column).
+  //   Highest impact is pinned at the top of Due today, but only when it is overdue or due today; a
+  //   pinned task is left out of the list it came from (an overdue one still counts in the Overdue tile).
+  //   Coming up  = tomorrow and the rest of the next 6 days. Schedule is calendar events only.
+  function todayModel(view, today, ownerFree) {
+    const k = kpis(view, today, ownerFree);
+    const open = view.filter((t) => !t.done && t.due);
+    const hi = highestImpact(view, today);
+    const pin = hi && (hi.tier === 'overdue' || hi.tier === 'today') ? hi : null;
+    const rest = (list) => list.filter((t) => !pin || t.id !== pin.task.id);
+    const n = (t) => diffDays(today, parse(t.due));
+    const byTitle = (a, b) => a.title.localeCompare(b.title);
+    return {
+      kpis: k, pinned: pin,
+      dueToday: { count: k.today, items: rest(open.filter((t) => n(t) === 0)).sort(byTitle) },
+      overdue: { count: k.overdue, items: rest(open.filter((t) => n(t) < 0)).sort((a, b) => a.due.localeCompare(b.due) || byTitle(a, b)), pinnedAbove: !!pin && pin.tier === 'overdue' },
+      coming: { tomorrow: open.filter((t) => n(t) === 1).sort(byTitle), week: open.filter((t) => n(t) >= 2 && n(t) <= 6).sort(byDue) },
+    };
+  }
+
+  // Header tile click. On Today, Due today and Overdue scroll to that column (no tab change);
+  // everything else opens the Board on the current week.
+  function kpiTarget(view, id) {
+    if (view === 'today' && (id === 'today' || id === 'overdue')) return { kind: 'scroll', section: id };
+    return { kind: 'board', owner: id === 'unassigned' ? 'Unassigned' : null, bucket: id === 'overdue' ? 'overdue' : id === 'unassigned' ? null : 'today', overdueOn: id === 'overdue' };
+  }
+
+  // Summary line. On Today it carries the greeting: "Good evening, Jason · 103 open, 2 overdue".
+  function summaryLine(greeting, me, owner, sum) {
+    const who = owner === me ? '' : (owner || 'Everyone') + ' · ';
+    return `${greeting}, ${me} · ${who}${sum.open} open, ${sum.overdue} overdue`;
+  }
+
   // Owner chips: ME first, then others by count, then Everyone.
   function ownerCounts(tasks, me) {
     const counts = {};
@@ -744,7 +779,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, kpis, highestImpact, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
