@@ -349,6 +349,11 @@
     grid.style.gridTemplateColumns = narrow ? '' : L.trackTemplate(lay);
     const sect = (c, k) => {
       const items = boardItems(v, k);
+      if (k === 'before') {   // collapsed by default; the choice is kept per device
+        const openB = !!P.bdBefore;
+        return `<h3 class="sub"><button class="subtgl" data-before aria-expanded="${openB}">${openB ? '▾' : '▸'} ${SEC_NAME[k]} <span class="num">(${items.length})</span></button></h3>` +
+          (openB ? `<div class="list" data-col="${c.key}" data-sec="${k}" data-empty="${SEC_EMPTY[k]}">${items.map((t) => cardHTML(t, false, false, true)).join('')}</div>` : '');
+      }
       return `<h3 class="sub">${SEC_NAME[k]} <span class="num">(${items.length})</span></h3><div class="list" data-col="${c.key}" data-sec="${k}" data-empty="${SEC_EMPTY[k]}">${items.map((t) => cardHTML(t, false, false, true)).join('')}</div>`;
     };
     grid.innerHTML = cols.map((c) => {
@@ -422,7 +427,15 @@
     const td = open(v.filter((t) => bucketOf(t) === 'today'));
     const od = open(v.filter((t) => bucketOf(t) === 'overdue'));
     const done = v.filter((t) => t.done);
-    $('stats').innerHTML = `<div><b>${td.length}</b><span>Due today</span></div><div class="r"><b>${od.length}</b><span>Overdue</span></div><div><b>${done.length}</b><span>Done today</span></div>`;
+    const hr = Math.floor(nowHour());
+    $('greet').textContent = `${hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'}, ${ME}`;
+    $('gdate').textContent = fmt(S.today, { weekday: 'long', month: 'long', day: 'numeric' });
+    const k = L.kpis(v, S.today, filtered(true));
+    const kpi = (id, n, label, cls) => `<button class="kpi${cls || ''}" data-kpi="${id}"><b class="num">${n}</b><span>${label}</span></button>`;
+    $('kpis').innerHTML = kpi('today', k.today, 'Due today') + kpi('overdue', k.overdue, 'Overdue', ' r') + kpi('week', k.week, 'Due this week') + kpi('unassigned', k.unassigned, 'Unassigned');
+    const hi = L.highestImpact(v, S.today);
+    $('impact').hidden = !hi;
+    if (hi) $('impact').innerHTML = `<h2>Highest impact</h2><p class="why">${esc(hi.reason)}</p><div class="list">${cardHTML(hi.task)}</div>`;
 
     const list = od.sort((a, b) => a.due.localeCompare(b.due)).concat(v.filter((t) => bucketOf(t) === 'today'));
     $('todayList').innerHTML = list.map(cardHTML).join('') || '<div class="empty">Clear. Nice.</div>';
@@ -1013,6 +1026,16 @@
       saveP();
       return render();
     }
+    const kp = e.target.closest('[data-kpi]');
+    if (kp) {   // a KPI opens the Board on the matching column, current week; Unassigned also sets the owner chip
+      const id = kp.dataset.kpi;
+      if (id === 'unassigned') S.owner = 'Unassigned';
+      if (id === 'overdue') { P.bdOverdue = true; saveP(); }
+      openTab('board');
+      S.mbucket = id === 'overdue' ? 'overdue' : id === 'unassigned' ? null : 'today';
+      return render();
+    }
+    if (e.target.closest('[data-before]')) { P.bdBefore = !P.bdBefore; saveP(); return render(); }
     const cf = e.target.closest('[data-cfix]');
     if (cf) { P.contrast = { key: window.Theme.colorKey(), choice: cf.dataset.cfix }; saveP(); return refreshAppearance(); }
     const wkb = e.target.closest('[data-wk]');

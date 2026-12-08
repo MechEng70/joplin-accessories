@@ -14,8 +14,8 @@ One task at a time. Commit as `T<n>: ...`, run `./check.sh`, stop with a summary
 | T18 | 4 | Open in Joplin: desktop link, phone read-only note sheet with highlight and Copy link; `/api/note/<id>` | Works on both widths |
 | T19 | 5 | People tab, `Logic.peopleGroups`, Unassigned first, phone accordion, same card actions | Groups, counts, order as spec |
 | T20 | 7 | Merge: plan/apply/undo endpoints, `owner_changes.jsonl`, preview + progress + skipped list UI, Undo last merge; Settings > People with hide list | Tests: token replace, shared owners, preview counts, 409 skip, undo from log |
-| T21 | 8 | Today: greeting, live clock, KPI strip (clickable), Highest-impact card | KPIs jump to right view/filter |
-| T22 | 9 | Phone pass: card actions + ⋯ menu, sheets for Appearance/People/Assign/confirms, KPI scroller, 4 tabs, 44px targets, glass default off, 390px checks in light and dark | Screenshots in `docs/design/shots/` |
+| T21 | 8 | **Done.** Today: greeting with date, KPI strip (due today, overdue, due this week, unassigned; each opens the Board), Highest-impact card with a one-line reason. Live clock dropped (not in the latest brief). | KPI counts equal Board counts under the same filters; ranking rule tested |
+| T22 | 9 | Phone pass for three tabs (Today, Board, People): card actions + ⋯ menu, sheets for Appearance/People/Assign/confirms, KPI strip as a 2x2 grid (or scroller), 3 equal tabs, Board pill row with week arrows, 44px targets, glass default off, 390px checks in light and dark | Screenshots in `docs/design/shots/` |
 | T23 | all | README token list + theme how-to, runbook/deploy notes, final check | `./check.sh` green; README updated |
 
 Review order: T11 first because it changes all styling. Stop for your review after T11 and again after T14.

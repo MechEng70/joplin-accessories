@@ -171,6 +171,59 @@
     return (first + last).toUpperCase();
   }
 
+  // ── Today: KPI strip and the Highest-impact card ──────────────────────────
+  // KPI counts are open tasks. view: tasks after the owner and notebook filters (what the Board
+  // shows). ownerFree: tasks after the notebook filter only, for Unassigned (it is a person, so
+  // the owner chip must not hide it). Due this week = due today through Sunday, i.e. the Board's
+  // day columns for the current week.
+  function kpis(view, today, ownerFree) {
+    const sunday = add(monday(today), 6);
+    const openTasks = view.filter((t) => !t.done && t.due);
+    const n = (t) => diffDays(today, parse(t.due));
+    return {
+      today: openTasks.filter((t) => n(t) === 0).length,
+      overdue: openTasks.filter((t) => n(t) < 0).length,
+      week: openTasks.filter((t) => n(t) >= 0 && diffDays(sunday, parse(t.due)) <= 0).length,
+      unassigned: (ownerFree || view).filter((t) => !t.done && (t.owners || ['Unassigned']).includes('Unassigned')).length,
+    };
+  }
+
+  // Highest-impact rule (tune it here, documented in docs/HANDOFF.md). Open tasks only, ranked by:
+  //   1. tier: overdue, then due today, then due later this week, then dated later, then no date
+  //   2. within overdue: older first (more days overdue)
+  //   3. shared tasks first (more owners = more people waiting on it)
+  //   4. earlier due date, then title (stable)
+  const IMPACT_TIERS = ['overdue', 'today', 'week', 'later', 'nodate'];
+  function impactTier(t, today) {
+    if (!t.due) return 4;
+    const d = diffDays(today, parse(t.due));
+    if (d < 0) return 0;
+    if (d === 0) return 1;
+    return diffDays(add(monday(today), 6), parse(t.due)) <= 0 ? 2 : 3;
+  }
+  function highestImpact(tasks, today) {
+    const open = tasks.filter((t) => !t.done);
+    if (!open.length) return null;
+    const owners = (t) => (t.owners || []).filter((o) => o !== 'Unassigned').length;
+    const age = (t) => (t.due ? -diffDays(today, parse(t.due)) : 0);
+    const best = open.slice().sort((a, b) =>
+      impactTier(a, today) - impactTier(b, today)
+      || (impactTier(a, today) === 0 ? age(b) - age(a) : 0)
+      || owners(b) - owners(a)
+      || (a.due || '9999').localeCompare(b.due || '9999')
+      || a.title.localeCompare(b.title))[0];
+    const tier = IMPACT_TIERS[impactTier(best, today)];
+    const parts = [];
+    if (tier === 'overdue') { const a = age(best); parts.push(`Overdue ${a} day${a === 1 ? '' : 's'}`); }
+    else if (tier === 'today') parts.push('Due today');
+    else if (tier === 'week') parts.push('Next due this week');
+    else if (tier === 'later') parts.push('Nothing due sooner');
+    else parts.push('Nothing is dated, so the first by title');
+    const o = owners(best);
+    if (o > 1) parts.push(`shared by ${o} owners`);
+    return { task: best, tier, reason: parts.join(', ') };
+  }
+
   // Owner chips: ME first, then others by count, then Everyone.
   function ownerCounts(tasks, me) {
     const counts = {};
@@ -691,7 +744,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, kpis, highestImpact, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

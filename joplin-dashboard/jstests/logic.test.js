@@ -924,6 +924,61 @@ test('boardMode: phone layout below 900px; actions collapse under 240px columns'
   assert.equal(L.actionsCollapsed(240), false);
 });
 
+// ── Today: KPIs and Highest-impact (T21) ────────────────────────────────────
+const KT = L.parse('2026-12-09'); // Wednesday
+const kt = (id, owners, due, extra) => ({ id, title: id, owners, due, done: false, notebook_id: 'n1', ...extra });
+const KSET = [
+  kt('a', ['Jason'], '2026-12-01'), kt('b', ['Jason', 'Katie'], '2026-12-07'), kt('c', ['Katie'], '2026-12-09'),
+  kt('d', ['Jason'], '2026-12-09'), kt('e', ['Unassigned'], '2026-12-10'), kt('f', ['Katie'], '2026-12-13'),
+  kt('g', ['Jason'], '2026-12-14'), kt('h', ['Unassigned'], null), kt('i', ['Katie'], '2026-12-09', { done: true }),
+  kt('j', ['Katie'], '2026-12-04', { done: true }), kt('k', ['Unassigned'], '2026-12-08', { notebook_id: 'n2' }),
+];
+
+test('KPI counts equal the Board counts under the same filters', () => {
+  for (const f of [{}, { owner: 'Jason' }, { owner: 'Katie' }, { nb: 'n1' }, { owner: 'Katie', nb: 'n1' }, { owner: 'Unassigned' }]) {
+    const view = L.filterTasks(KSET, f), ownerFree = L.filterTasks(KSET, { ...f, owner: null });
+    const k = L.kpis(view, KT, ownerFree);
+    const cols = L.boardColumns(KT, KT, { weekend: true });
+    const count = (key) => view.filter((t) => !t.done && t.due && L.boardKey(t.due, KT, KT) === key).length;
+    assert.equal(k.overdue, count('overdue'), JSON.stringify(f));
+    assert.equal(k.today, count('today'), JSON.stringify(f));
+    const dayKeys = cols.filter((c) => c.kind === 'day').map((c) => c.key);
+    assert.equal(k.week, dayKeys.reduce((n, key) => n + count(key), 0), JSON.stringify(f));
+    const chips = L.ownerChips(L.filterTasks(KSET, { ...f, owner: null }).filter((t) => !t.done), { me: 'Jason' });
+    assert.equal(k.unassigned, chips.unassigned, JSON.stringify(f));
+  }
+});
+
+test('KPI counts: overdue, today and this week skip done tasks; Unassigned ignores the owner chip', () => {
+  const k = L.kpis(L.filterTasks(KSET, { owner: 'Jason' }), KT, L.filterTasks(KSET, {}));
+  assert.deepEqual(k, { today: 1, overdue: 2, week: 1, unassigned: 3 });
+});
+
+test('highestImpact: overdue first, oldest first, then due today, then shared, never done tasks', () => {
+  const r = L.highestImpact(KSET, KT);
+  assert.equal(r.task.id, 'a');                                   // 8 days overdue beats 2 days overdue
+  assert.equal(r.tier, 'overdue');
+  assert.equal(r.reason, 'Overdue 8 days');
+  const noOver = KSET.filter((t) => !['a', 'b', 'k'].includes(t.id));
+  const t = L.highestImpact(noOver, KT);
+  assert.equal(t.tier, 'today');
+  assert.equal(t.task.id, 'c');                                   // c and d are both due today, title breaks the tie
+  const shared = [kt('x', ['Jason'], '2026-12-09'), kt('y', ['Jason', 'Katie', 'Lexi'], '2026-12-09')];
+  const s = L.highestImpact(shared, KT);
+  assert.equal(s.task.id, 'y');
+  assert.equal(s.reason, 'Due today, shared by 3 owners');
+});
+
+test('highestImpact: tiers after today, no tasks, and ties are stable', () => {
+  assert.equal(L.highestImpact([], KT), null);
+  assert.equal(L.highestImpact([kt('x', ['Jason'], '2026-12-09', { done: true })], KT), null);
+  assert.equal(L.highestImpact([kt('g', ['Jason'], '2026-12-14'), kt('e', ['Jason'], '2026-12-11')], KT).task.id, 'e');
+  assert.equal(L.highestImpact([kt('g', ['Jason'], '2026-12-14'), kt('e', ['Jason'], '2026-12-11')], KT).reason, 'Next due this week');
+  assert.equal(L.highestImpact([kt('g', ['Jason'], '2026-12-14'), kt('h', ['Jason'], null)], KT).tier, 'later');
+  assert.equal(L.highestImpact([kt('z', ['Jason'], null), kt('m', ['Jason'], null)], KT).task.id, 'm');
+  assert.equal(L.highestImpact([kt('o1', ['Jason'], '2026-12-08'), kt('o2', ['Jason', 'Katie'], '2026-12-08')], KT).task.id, 'o2'); // same age: shared wins
+});
+
 // ── Reassign wording ────────────────────────────────────────────────────────
 test('Reassign, several owners: step 1 asks which to replace, marks current owners, offers Add another owner', () => {
   const t = { id: 'x', owners: ['Jason', 'Katie Pitz'] };

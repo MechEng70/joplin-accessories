@@ -1,6 +1,6 @@
 # Handoff
 
-Branch `redesign`. `./check.sh` is green (Python unittest, 108 node tests, no-hard-coded-colors grep, Semgrep). Task detail lives in `docs/design/{TECH-DESIGN,TASKS,WBS}.md`.
+Branch `redesign`. `./check.sh` is green (Python unittest, 112 node tests, no-hard-coded-colors grep, Semgrep). Task detail lives in `docs/design/{TECH-DESIGN,TASKS,WBS}.md`.
 
 ## What each round added
 
@@ -28,6 +28,12 @@ Branch `redesign`. `./check.sh` is green (Python unittest, 108 node tests, no-ha
   - **Text on the background:** a glass backing (`--ga-bg`) behind summary line, toolbar, week title, hints and empty states, AA over every backdrop color, user colors unchanged. When picked colors need a heavy backing, Appearance names what fails and offers Fix it or Keep my colors (remembered per color set).
   - **Initials circles** with a stable hashed color per person (8 palette tokens, AA-tested per theme), Unassigned dashed neutral, on every name pill, the owner chips and People headers.
   - **Where Appearance settings are stored:** per device in the browser's `localStorage` key `dashPrefs` (theme `th`, glass, nav, density, accent, background mode and colors, image choice, tint, blur, Board toggles `bdOverdue`, `expand`, `weekend`, `bdLater`, name sort, zoom, hide done, contrast choice). Checked: they survive a reload and a full browser restart. They are not synced between devices. Server `settings.json` only holds notebook colors, branding, hidden owners, owner aliases and calendar keywords; uploaded background images live on the server but which one a device uses is in `dashPrefs`. Clearing site data resets a device.
+- **T21 (Today) and the Before-this-week follow-up:**
+  - Today has a greeting ("Good morning/afternoon/evening, Jason" by the hour in the dashboard time zone) with the date, a KPI strip and a Highest-impact card. The old 3-number stats block is gone. No live clock (not in the latest brief).
+  - **KPIs** (`Logic.kpis`, open tasks, same owner and notebook filter as the Board): Due today, Overdue, Due this week (today through Sunday, so the sum of the Board's current-week day columns), Unassigned (counts under the notebook filter only, since the owner chip would hide it). Each opens the Board on the current week: Due today and Due this week on Today, Overdue switches the Overdue toggle on and shows that column on the phone, Unassigned sets the owner chip to Unassigned. Tests compare every KPI with the Board counts for six filter combinations.
+  - **Highest-impact rule** (`Logic.highestImpact`, constant `IMPACT_TIERS`, edit there to tune). Open tasks in the current filter, ranked by: 1) tier: overdue, due today, due later this week, dated later, no date; 2) inside overdue, more days overdue first; 3) more owners first (shared means more people waiting); 4) earlier due date; 5) title, so ties are stable. The card shows one reason line: "Overdue 4 days", "Due today, shared by 3 owners", "Next due this week", "Nothing due sooner", or "Nothing is dated, so the first by title". It is hidden when nothing is open.
+  - Greeting, date and KPI cards follow the same backing and glass rules as the Board; KPIs are a 2x2 grid at 390px.
+  - **Before this week** (Later, on a later week) is collapsed by default: the header shows the count, a click expands it, remembered per device in `dashPrefs.bdBefore`.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
 ## Run locally
@@ -54,8 +60,8 @@ Every write test (manual or e2e) goes against the "ZZ Dashboard test" note in th
 ## Remaining plan
 
 1. **T20 and the Board/Plan round: built, awaiting Jason's review.** Never run a merge on real notes; test on the ZZ note first.
-2. **T21:** Today: greeting, live clock, clickable KPI strip, Highest-impact card.
-3. **T22:** Phone pass: card actions plus the ⋯ menu (Mon, Defer..., Assign..., Open in Joplin), full-screen sheets, KPI scroller (`data-noswipe`), 4 equal tabs, 44px targets, 390px checks in light and dark, screenshots in `docs/design/shots/`.
+2. **T21: built, awaiting review.**
+3. **T22:** Phone pass for three tabs (Today, Board, People): card actions plus the ⋯ menu (Mon, Defer..., Assign..., Open in Joplin), full-screen sheets, KPI strip, 3 equal tabs, Board pill row with week arrows, 44px targets, 390px checks in light and dark, screenshots in `docs/design/shots/`.
 4. **T23:** README token list and theme how-to, runbook notes, final check.
 5. **Deploy:** `docs/dash-redesign-runbook.md` Step 3 (media server).
 6. **Later:** Step 4, move Joplin Task Sync onto the server and share `task_parser` / `task_edit` with it.
