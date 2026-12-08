@@ -36,59 +36,87 @@
     }
   }
 
-  // ── Board columns ──────────────────────────────────────────────────────────
-  // Overdue, one column per remaining day of this week (today through Sunday), then
-  // Later (from the following Monday) and No date. Sat/Sun show only when they have
-  // tasks, or when o.weekend is on; today always shows. o.dues: Set of ISO dates that
-  // have tasks. o.showLater === false drops Later and No date.
-  function boardColumns(today, o) {
+  // ── Board (one view: Overdue | days of the viewed week | Later) ────────────
+  const firstWeek = (today) => monday(today);
+  // The viewed week's Monday; never earlier than the current week.
+  const clampWeek = (wk, today) => (diffDays(monday(today), monday(wk)) < 0 ? monday(today) : monday(wk));
+  const dayKey = (d, today) => { const n = diffDays(today, d); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'd:' + iso(d); };
+
+  // Columns for the week starting wk. Overdue is pinned on every week. Days before today are
+  // left out. Sat/Sun show when o.weekend is on or they have tasks (o.dues: Set of ISO dates
+  // with tasks); today always shows. Later holds sections: 'later' (after the viewed week),
+  // 'nodate', and 'before' (due between today and the viewed week, only when a later week is shown).
+  function boardColumns(today, wk, o) {
     o = o || {};
+    wk = clampWeek(wk || today, today);
     const dues = o.dues || new Set();
-    const sunday = add(monday(today), 6);
     const cols = o.showOverdue === false ? [] : [{ key: 'overdue', kind: 'overdue' }];
-    for (let d = today; diffDays(d, sunday) >= 0; d = add(d, 1)) {
-      const n = diffDays(today, d), dow = d.getDay();
+    for (let i = 0; i < 7; i++) {
+      const d = add(wk, i), n = diffDays(today, d), dow = d.getDay();
+      if (n < 0) continue;
       if (n > 0 && (dow === 0 || dow === 6) && !o.weekend && !dues.has(iso(d))) continue;
-      cols.push({ key: n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'd:' + iso(d), kind: 'day', date: iso(d), n });
+      cols.push({ key: dayKey(d, today), kind: 'day', date: iso(d), n });
     }
     if (o.showLater !== false) {
-      cols.push({ key: 'later', kind: 'later', from: iso(add(sunday, 1)) });
-      cols.push({ key: 'nodate', kind: 'nodate' });
+      const sections = ['later', 'nodate'];
+      if (diffDays(monday(today), wk) > 0) sections.push('before');
+      cols.push({ key: 'later', kind: 'later', from: iso(add(wk, 7)), sections });
     }
     return cols;
   }
 
-  // Board layout rules. A day with no tasks collapses to a slim rail (unless the user opened it);
-  // Overdue, Later and No date never collapse. counts: {column key: task count}. expanded: Set of keys.
-  const RAIL_PX = 56, COL_MIN_PX = 200, NARROW_COL_PX = 240, BOARD_NARROW_BELOW = 900;
-  function boardTracks(cols, counts, expanded) {
-    return cols.map((c) => ({ key: c.key, collapsed: c.kind === 'day' && !(counts[c.key] > 0) && !(expanded && expanded.has(c.key)) }));
+  // Which Board section a task's due date belongs to when week wk is viewed. Every open task has
+  // exactly one: 'overdue' | a day key | 'later' | 'nodate' | 'before'.
+  function boardKey(dueIso, today, wk) {
+    if (!dueIso) return 'nodate';
+    wk = clampWeek(wk || today, today);
+    const due = parse(dueIso);
+    if (diffDays(today, due) < 0) return 'overdue';
+    if (diffDays(wk, due) < 0) return 'before';
+    if (diffDays(wk, due) > 6) return 'later';
+    return dayKey(due, today);
   }
-  // grid-template-columns for the tracks. overKey: a rail a card is being dragged over opens for the drop.
-  function trackTemplate(tracks, overKey) {
-    return tracks.map((t) => (t.collapsed && t.key !== overKey ? RAIL_PX + 'px' : `minmax(${COL_MIN_PX}px,1fr)`)).join(' ');
+  // The column (key) a section key lives in.
+  const columnOf = (key) => (key === 'nodate' || key === 'before' ? 'later' : key);
+
+  // Due date a drop sets, or undefined if the target takes no drops. section: 'later' | 'nodate' | 'before'.
+  function dueForColumn(col, section) {
+    if (col.kind === 'day') return col.date;
+    if (col.kind === 'later') return section === 'nodate' ? null : section === 'before' ? undefined : col.from;
+    return undefined;
   }
-  // 'narrow' (phone layout: one bucket at a time) below 900px, else 'wide' (all columns).
+
+  // Layout. Expanded columns are minmax(COL_MIN_PX, WEEK_MAX_PX), leftover width stays on the right.
+  // Expand week on: every day is a full column; the board scrolls sideways if they do not fit.
+  // Off: empty days (not today, not opened by the user) collapse to rails only when needed, furthest
+  // day first; if full columns still do not fit they narrow down to COL_FLOOR_PX so nothing scrolls.
+  const RAIL_PX = 56, COL_MIN_PX = 168, COL_FLOOR_PX = 100, COL_MAX_PX = 560, NARROW_COL_PX = 240, BOARD_NARROW_BELOW = 900;
+  function boardTracks(cols, counts, o) {
+    o = o || {};
+    const width = o.width > 0 ? o.width : Infinity, gap = o.gap || 0, n = cols.length;
+    const collapsed = new Set();
+    if (o.expandWeek === false) {
+      const empty = cols.filter((c) => c.kind === 'day' && c.key !== 'today' && !(counts[c.key] > 0) && !(o.expanded && o.expanded.has(c.key)));
+      const need = (k) => (n - k) * COL_MIN_PX + k * RAIL_PX + (n - 1) * gap;
+      for (const c of empty.reverse()) { if (need(collapsed.size) <= width) break; collapsed.add(c.key); }
+    }
+    const full = n - collapsed.size;
+    let min = COL_MIN_PX;
+    if (o.expandWeek === false && full) {
+      const avail = width - collapsed.size * RAIL_PX - (n - 1) * gap;
+      min = Math.max(COL_FLOOR_PX, Math.min(COL_MIN_PX, Math.floor(avail / full)));
+    }
+    const scroll = full * min + collapsed.size * RAIL_PX + (n - 1) * gap > width;
+    return { tracks: cols.map((c) => ({ key: c.key, collapsed: collapsed.has(c.key) })), min, scroll };
+  }
+  // grid-template-columns. overKey: a rail a card is dragged over opens for the drop.
+  function trackTemplate(layout, overKey) {
+    return layout.tracks.map((t) => (t.collapsed && t.key !== overKey ? RAIL_PX + 'px' : `minmax(${layout.min}px,${COL_MAX_PX}px)`)).join(' ');
+  }
+  // 'narrow' (phone layout: one column at a time) below 900px, else 'wide'.
   const boardMode = (width) => (width < BOARD_NARROW_BELOW ? 'narrow' : 'wide');
   // Card actions move into a ... menu when a column is this narrow.
   const actionsCollapsed = (colWidth) => colWidth < NARROW_COL_PX;
-
-  // Which Board column a due date (ISO or null) belongs to. Every task has exactly one.
-  function boardKey(dueIso, today) {
-    if (!dueIso) return 'nodate';
-    const n = diffDays(today, parse(dueIso));
-    if (n < 0) return 'overdue';
-    if (diffDays(add(monday(today), 6), parse(dueIso)) > 0) return 'later';
-    return n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'd:' + dueIso;
-  }
-
-  // Due date a drop on a Board column sets, or undefined if the column takes no drops.
-  function dueForColumn(col, today) {
-    if (col.kind === 'day') return col.date;
-    if (col.kind === 'later') return iso(add(today, 14));
-    if (col.kind === 'nodate') return null;
-    return undefined;
-  }
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -116,25 +144,31 @@
   }
 
   // Open tasks by Board column key. Every open task is in exactly one.
-  function partition(tasks, today) {
+  function partition(tasks, today, wk) {
     const out = {};
     for (const t of tasks) {
       if (t.done) continue;
-      const k = boardKey(t.due, today);
+      const k = boardKey(t.due, today, wk);
       (out[k] = out[k] || []).push(t);
     }
     return out;
   }
 
-  // Plan lane for a due date when the week starting wkStart is shown:
-  // 'nodate' | 'overdue' | 'before' (after today, before the shown week) | 'd:<iso>' | 'later'.
-  // Open past days are Backlog (overdue), so a task is never drawn twice.
-  function planLane(dueIso, wkStart, today) {
-    if (!dueIso) return 'nodate';
-    if (diffDays(today, parse(dueIso)) < 0) return 'overdue';
-    if (diffDays(wkStart, parse(dueIso)) < 0) return 'before';
-    if (diffDays(wkStart, parse(dueIso)) > 6) return 'later';
-    return 'd:' + dueIso;
+  // Initials circle: one of AV_COUNT palette colors per person, from a hash of the normalized name
+  // (case and spacing do not matter), so a person keeps their color everywhere. Colors are the
+  // --av-1..--av-8 tokens (light-dark pairs in app.css, AA-checked per theme).
+  const AV_COUNT = 8;
+  const normName = (n) => String(n || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  function personHue(name) {
+    let h = 5381;
+    for (const ch of normName(name)) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0;
+    return (h % AV_COUNT) + 1;
+  }
+  function initials(name) {
+    const w = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!w.length) return '?';
+    const first = [...w[0]][0], last = w.length > 1 ? [...w[w.length - 1]][0] : '';
+    return (first + last).toUpperCase();
   }
 
   // Owner chips: ME first, then others by count, then Everyone.
@@ -379,6 +413,19 @@
     return (t.owners || ['Unassigned']).includes('Unassigned') ? 'assign' : 'reassign';
   }
 
+  // Reassign wording. Step 1 exists only when a task has more than one owner: "Replace which owner?"
+  // with the current owners marked, plus a separate "Add another owner" action. One owner skips it.
+  function reassignStep1(t) {
+    if (ownerAction(t) !== 'reassign' || t.owners.length < 2) return null;
+    return { title: 'Replace which owner?', names: t.owners.slice(), mark: 'current', extra: { label: 'Add another owner', hint: 'Keeps the current owners.' } };
+  }
+  // Title of the name picker. mode: 'set' (one owner), 'replace' (old = the owner chosen), 'add'.
+  function reassignTitle(t, mode, old) {
+    if (ownerAction(t) === 'assign') return 'Assign to…';
+    if (mode === 'add') return 'Add another owner';
+    return `Reassign ${mode === 'replace' ? old : t.owners[0]} to…`;
+  }
+
   // Selection helpers (Select mode). Only open tasks can be selected.
   const pruneSelection = (ids, visible) => {
     const ok = new Set(visible.filter((t) => !t.done).map((t) => t.id));
@@ -533,16 +580,7 @@
 
   // ── Appearance: a theme plus the per-device choices ───────────────────────
   const isHex = (c) => typeof c === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c.trim());
-  const TEXT_CANDIDATES = ['#ffffff', '#0f2a43', '#000000'];
-
-  // Text color for the page itself (headings, hints and empty states sit on the
-  // page background, not on a card). Keeps the theme's ink when it reads on every
-  // given background; otherwise picks white, navy or black, whichever passes.
-  function textOnBackgrounds(tokens, colors) {
-    const ok = (c) => colors.every((bg) => (contrast(c, bg) || 0) >= AA);
-    if (ok(tokens.ink) && ok(tokens.mute)) return null;
-    return TEXT_CANDIDATES.find(ok) || TEXT_CANDIDATES[0];
-  }
+  const BACK_BASE = 0.35, BACK_QUIET_MAX = 0.6;   // page-text backing: subtle default, and the most that is applied without Fix it
 
   // Glass levels: panel and card fill opacity, blur (px) and saturation. app.css carries the same numbers.
   const GLASS = { off: { panel: 1, card: 1, blur: 0, sat: 1 }, low: { panel: 0.65, card: 0.78, blur: 10, sat: 1.2 }, high: { panel: 0.42, card: 0.6, blur: 22, sat: 1.5 } };
@@ -604,12 +642,29 @@
       layer.blur = !!p.blurImg;
       if (layer.image && tint < 40) warnings.push('A low tint can make text hard to read on a busy photo.');
     }
-    // Page text sits on the visible part of a glow, which fades into the base: check it at about half strength.
-    const pageBd = mode === 'glow' ? [glow.base, ...[glow.g1, glow.g2, glow.g3].map((g) => flatten(`rgba(${(rgbOf(g) || [0, 0, 0]).join(',')},0.5)`, glow.base))] : checked;
-    const onBg = textOnBackgrounds(t, pageBd.filter(isHex));
-    if (onBg) {
-      vars['on-bg'] = onBg; vars['on-bg-mute'] = onBg;
-      warnings.push(`That background is hard to read with ${theme.name} text, so text on the page switched to ${onBg === '#ffffff' ? 'light' : 'dark'}.`);
+    // Text sitting directly on the page (summary line, toolbar, week title, hints, empty states) gets a
+    // glass backing, so the user's colors never change. --ga-bg is its fill opacity: at least BACK_BASE on a
+    // gradient or glow, and raised in 5% steps until the theme's text is AA over every backdrop color.
+    const issues = [];
+    let colorKey = '';
+    if (mode !== 'image') {
+      const half = (g) => flatten(`rgba(${(rgbOf(g) || [0, 0, 0]).join(',')},0.5)`, glow.base);   // a glow fades into the base: check at half strength
+      const spots = mode === 'solid' ? [{ hex: checked[0], where: 'your background color' }]
+        : mode === 'gradient' ? [{ hex: checked[0], where: 'the top of your gradient' }, { hex: checked[1], where: 'the bottom of your gradient' }]
+        : [{ hex: glow.base, where: 'the base of your glow background' }, { hex: half(glow.g1), where: 'the top left glow' }, { hex: half(glow.g2), where: 'the bottom right glow' }, { hex: half(glow.g3), where: 'the center glow' }];
+      const fill = t['glass-panel'] || t.panel, start = mode === 'solid' ? 0 : BACK_BASE;
+      let need = start, worst = spots[0];
+      for (const sp of spots) { const n = glassOpacity(fill, [t.ink, t.mute], [sp.hex], start); if (n > need + 1e-9) { need = n; worst = sp; } }
+      const pickedKeys = ['bgSolid', 'bgGradA', 'bgGradB', 'glowBase', 'glow1', 'glow2', 'glow3'].filter((k) => isHex(p[k]));
+      colorKey = [theme.id, mode, ...pickedKeys.map((k) => p[k])].join('|');
+      const choice = p.contrast && p.contrast.key === colorKey ? p.contrast.choice : '';
+      const applied = choice === 'fix' ? need : Math.min(need, BACK_QUIET_MAX);
+      if (applied > 0) vars['ga-bg'] = Math.round(applied * 100) + '%';
+      if (need > BACK_QUIET_MAX + 1e-9 && pickedKeys.length && !choice) {
+        const text = `Summary line, toolbar and hints over ${worst.where} are hard to read.`;
+        issues.push({ id: 'page-text', text });
+        warnings.push(text);
+      }
     }
     // Glass: if the backdrop colors would make text on a see-through panel hard to read, panels get more opaque.
     const lv = GLASS[glassLevel(p.glass, p.phone)];
@@ -624,7 +679,7 @@
       const picked = ['bgSolid', 'bgGradA', 'bgGradB', 'glowBase', 'glow1', 'glow2', 'glow3'].some((k) => isHex(p[k]));
       if (picked && (vars['ga-panel'] || vars['ga-head'] || vars['ga-card'])) warnings.push('Those colors made text hard to read through the glass panels, so the panels are more opaque.');
     }
-    return { vars, layer, warnings };
+    return { vars, layer, warnings, issues, colorKey };
   }
 
   // Theme id for a stored preference: '' (auto) follows the OS, 'light'/'dark' are
@@ -636,7 +691,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

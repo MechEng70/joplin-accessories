@@ -35,7 +35,7 @@
 
   // ── Appearance: accent, page text and background layer from the per-device prefs
   let appKeys = [];
-  let appWarnings = [];
+  let appWarnings = [], appIssues = [], appKey = '';
   function paintLayer(layer) {
     const box = document.getElementById('bgLayer');
     if (!box) return;
@@ -57,7 +57,7 @@
     el.dataset.nav = p.nav === 'sidebar' ? 'sidebar' : 'tabs';
     el.dataset.density = p.density === 'compact' ? 'compact' : 'comfortable';
     setGlass(p.glass);
-    appWarnings = a.warnings;
+    appWarnings = a.warnings; appIssues = a.issues; appKey = a.colorKey;
     const go = () => paintLayer(a.layer);
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go, { once: true }); else go();
     return a.warnings;
@@ -89,5 +89,5 @@
 
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (!prefs().th) use(''); });
 
-  root.Theme = { load, use, apply, setGlass, refresh: applyAppearance, appWarnings: () => appWarnings, list: () => list, warnings: () => warnings, current: () => current };
+  root.Theme = { load, use, apply, setGlass, refresh: applyAppearance, appWarnings: () => appWarnings, issues: () => appIssues, colorKey: () => appKey, list: () => list, warnings: () => warnings, current: () => current };
 })(window);

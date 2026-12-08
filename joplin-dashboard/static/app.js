@@ -8,7 +8,7 @@
   // Branding (server-side, same on every device). Always set as text, never as HTML.
   let BR = { title: 'Joplin tasks', subtitle: '', logo: null };
   try { BR = JSON.parse($('brand').textContent); } catch (_) { /* use the defaults */ }
-  const VIEW_NAME = { today: 'Today', board: 'Board', plan: 'Plan', people: 'People' };
+  const VIEW_NAME = { today: 'Today', board: 'Board', people: 'People' };
   function applyBrand(b) {
     BR = b;
     $('ttl').textContent = b.title;
@@ -21,7 +21,7 @@
   }
 
   const ME = 'Jason';
-  const VIEWS = ['today', 'board', 'plan', 'people'];
+  const VIEWS = ['today', 'board', 'people'];
   const UNDO_MS = 4000;
   const STALE_MS = 5 * 60 * 1000;
   const NB_DEFAULT_COLOR = '#888780'; // allow-color: default for a notebook with no color set (user data)
@@ -32,7 +32,7 @@
     data: null, tasks: [], error: null, loading: false, lastLoad: 0,
     today: parse(iso(new Date())), tz: undefined,
     owner: ME, nb: null,
-    view: 'today', mbucket: 'today', mday: null, wk: null,
+    view: 'today', mbucket: null, wk: null,
     dragging: false, dirty: false,
     selecting: false, sel: new Set(), openPeople: new Set(),
   };
@@ -51,7 +51,6 @@
     if (!isoStr || isoStr === todayIso()) return;
     S.today = parse(isoStr);
     S.wk = monday(S.today);
-    S.mday = null;
   }
 
   // ── Filters ────────────────────────────────────────────────────────────────
@@ -209,15 +208,16 @@
   }
 
   // ── Cards ──────────────────────────────────────────────────────────────────
-  function whenHTML(t) {
+  function whenHTML(t, full) {
     if (!t.due) return t.due_text ? `<span class="mi ft" title="Due text in the note">"${esc(t.due_text)}"</span>` : '';
     const n = diffDays(S.today, parse(t.due));
+    if (full) return `<span class="mi">${fmt(parse(t.due), SHORT_DATE)}</span>`;   // Later: always the full date
     if (n === 0 || n === 1) return '';
     if (n < 0) return `<span class="mi age">${-n}d overdue</span>`;
     return `<span class="mi">${fmt(parse(t.due), n <= 6 ? { weekday: 'short' } : SHORT_DATE)}</span>`;
   }
 
-  function cardHTML(t, hideDue, allOwners) {
+  function cardHTML(t, hideDue, allOwners, fullDate) {
     const others = t.owners.includes(ME) && !allOwners ? '' : `<span class="mi">${esc(t.owners.join(', '))}</span>`;
     const picked = S.selecting && S.sel.has(t.id);
     const oa = L.ownerAction(t);
@@ -227,7 +227,7 @@
     return `<article class="card${t.done ? ' done' : ''}${picked ? ' picked' : ''}" data-id="${esc(t.id)}">
       ${ck}
       <div class="tx" data-act="open" title="Open in Joplin">${mdInline(t.title)}<button class="opn" data-act="open" aria-label="Open in Joplin" title="Open in Joplin">↗</button></div>
-      <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${hideDue && t.due ? '' : whenHTML(t)}</div>
+      <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${hideDue && t.due ? '' : whenHTML(t, fullDate)}</div>
       <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button>${oa ? `<button data-act="owner">${oa === 'assign' ? 'Assign…' : 'Reassign…'}</button>` : ''}</div>
       <button class="dots" data-act="dots" aria-label="More actions" title="More actions">⋯</button>
     </article>`;
@@ -273,48 +273,88 @@
     if (k === 'week') return `${fmt(add(t, 2), { month: 'short', day: 'numeric' })} – ${fmt(add(t, 6), { day: 'numeric' })}`;
     return '';
   }
-  const COL_NOTE = { overdue: 'Drag right to reschedule', nodate: 'Drop here to clear the date' };
+  const COL_NOTE = { overdue: 'Drag right to reschedule' };
+  const SEC_NAME = { later: 'After this week', nodate: 'No date', before: 'Before this week' };
+  const SEC_EMPTY = { later: 'Nothing later', nodate: 'Drop here to clear the date', before: 'Nothing here' };
 
-  // Board columns for today, with the per-device toggles applied. Weekend days show
-  // only when they have tasks (in the current filter) or "Show weekend" is on.
+  // Board toggles, per device (localStorage dashPrefs), the same on every week.
+  const bdOn = (k) => (k === 'weekend' ? !!P.weekend : P[k] !== false);
+  const weekOf = () => L.clampWeek(S.wk, S.today);
+  const onCurrentWeek = () => iso(weekOf()) === iso(monday(S.today));
+  const weekTitle = () => {
+    const a = weekOf(), b = add(a, 6);
+    return `Week of ${fmt(a, { month: 'short', day: 'numeric' })} – ${fmt(b, { month: a.getMonth() === b.getMonth() ? undefined : 'short', day: 'numeric' })}`;
+  };
+
+  // Board columns for the viewed week, with the toggles applied. Weekend days show when
+  // "Show weekend" is on or that day has tasks in the current filter.
   function boardCols(v) {
     const dues = new Set((v || filtered()).filter((t) => t.due).map((t) => t.due));
-    return L.boardColumns(S.today, { dues, weekend: !!P.weekend, showLater: P.bdLater !== false, showOverdue: P.bdOverdue !== false });
+    return L.boardColumns(S.today, weekOf(), { dues, weekend: bdOn('weekend'), showLater: bdOn('bdLater'), showOverdue: bdOn('bdOverdue') });
   }
-  const colName = (c) => c.kind === 'overdue' ? 'Overdue' : c.kind === 'later' ? 'Later' : c.kind === 'nodate' ? 'No date'
-    : c.key === 'today' ? 'Today' : c.key === 'tomorrow' ? 'Tomorrow' : fmt(parse(c.date), SHORT_DATE);
-  const colHint = (c) => c.kind === 'later' ? 'From ' + fmt(parse(c.from), SHORT_DATE)
-    : c.key === 'today' || c.key === 'tomorrow' ? fmt(parse(c.date), SHORT_DATE) : '';
+  // Open tasks in Overdue; every task in its day or Later section.
+  const boardItems = (v, key) => v.filter((t) => L.boardKey(t.due, S.today, weekOf()) === key && !(key === 'overdue' && t.done));
+  const colName = (c) => c.kind === 'overdue' ? 'Overdue' : c.kind === 'later' ? 'Later'
+    : c.key === 'today' ? 'Today' : c.key === 'tomorrow' ? 'Tomorrow' : fmt(parse(c.date), { weekday: 'long' });
+  const colHint = (c) => c.kind === 'later' ? 'After ' + fmt(add(parse(c.from), -1), SHORT_DATE)
+    : c.kind === 'day' ? fmt(parse(c.date), { month: 'short', day: 'numeric' }) : '';
   const colShort = (c) => c.kind === 'day' && c.key !== 'today' && c.key !== 'tomorrow' ? fmt(parse(c.date), { weekday: 'short' })
     : c.key === 'tomorrow' ? 'Tmrw' : colName(c);
+  const colCount = (v, c) => (c.kind === 'later' ? c.sections : [c.key]).reduce((n, k) => n + boardItems(v, k).length, 0);
 
   const boardNarrow = () => matchMedia(`(max-width:${L.BOARD_NARROW_BELOW - 1}px)`).matches;
   S.expanded = new Set();   // empty day columns the user opened
   S.over = null;            // a rail a card is being dragged over
+  S.layKey = '';
+
+  // Layout for the columns, from the grid's real inner width.
+  function boardLayout(cols, counts) {
+    const grid = $('bgrid'), cs = getComputedStyle(grid);
+    const width = grid.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    return L.boardTracks(cols, counts, { width, gap: parseFloat(cs.columnGap) || 0, expandWeek: bdOn('expand'), expanded: S.expanded });
+  }
+  const layKey = (lay) => lay.tracks.filter((t) => t.collapsed).map((t) => t.key).join(',');
+
+  function renderBoardTools() {
+    const tgl = (k, label) => `<button class="chip tgl" data-bpref="${k}" aria-pressed="${bdOn(k)}">${label}</button>`;
+    const cur = onCurrentWeek();
+    const html =
+      `<span class="wknav"><button class="chip" data-wk="-1" aria-label="Previous week"${cur ? ' disabled' : ''}>‹</button><button class="chip" data-wk="0"${cur ? ' aria-current="date"' : ''}>This week</button><button class="chip" data-wk="1" aria-label="Next week">›</button></span>` +
+      tgl('bdOverdue', 'Overdue') +
+      `<h2 class="wktitle">${esc(weekTitle())}</h2>` +
+      `<label class="bjump chip">Jump to date <input type="date" id="bjump" min="${todayIso()}"></label>` +
+      tgl('expand', 'Expand week') + tgl('weekend', 'Show weekend') + tgl('bdLater', 'Later');
+    const el = $('btool');
+    if (el._h !== html) { el._h = html; el.innerHTML = html; }
+  }
+
   function renderBoard() {
     const v = filtered();
     const cols = boardCols(v);
-    const by = (k) => v.filter((t) => L.boardKey(t.due, S.today) === k);
-    if (!cols.some((c) => c.key === S.mbucket)) S.mbucket = 'today';
-    $('btool').innerHTML =
-      `<button class="chip first" data-bpref="overdue" aria-pressed="${P.bdOverdue !== false}">Overdue</button>` +
-      `<button class="chip" data-bpref="weekend" aria-pressed="${!!P.weekend}">Show weekend</button>` +
-      `<button class="chip" data-bpref="later" aria-pressed="${P.bdLater !== false}">Later / No date</button>`;
-    setPills($('bpick'), cols.map((c) =>
-      `<button data-bk="${c.key}" aria-pressed="${c.key === S.mbucket}">${esc(colShort(c))}<b class="num">${by(c.key).length}</b></button>`).join(''), 'b:' + S.mbucket + ':' + cols.length);
+    const wk = weekOf();
+    if (!cols.some((c) => c.key === S.mbucket)) S.mbucket = (cols.find((c) => c.kind === 'day') || cols[0] || {}).key;
+    renderBoardTools();
+    const cur = onCurrentWeek();
+    setPills($('bpick'),
+      `<span class="wkp"><button class="wkb" data-wk="-1" aria-label="Previous week"${cur ? ' disabled' : ''}>‹</button><button class="wkb" data-wk="0">This week</button><button class="wkb" data-wk="1" aria-label="Next week">›</button></span>` +
+      cols.map((c) => `<button data-bk="${c.key}" aria-pressed="${c.key === S.mbucket}">${esc(colShort(c))}<b class="num">${colCount(v, c)}</b></button>`).join(''), 'b:' + S.mbucket + ':' + cols.length + ':' + iso(wk));
     const grid = $('bgrid');
     const keep = grid.scrollLeft;
     const narrow = boardNarrow();
     const counts = {};
-    cols.forEach((c) => { counts[c.key] = by(c.key).length; });
-    const tracks = narrow ? cols.map((c) => ({ key: c.key, collapsed: false })) : L.boardTracks(cols, counts, S.expanded);
-    const rail = new Set(tracks.filter((t) => t.collapsed).map((t) => t.key));
-    grid.style.gridTemplateColumns = narrow ? '' : L.trackTemplate(tracks);
+    cols.forEach((c) => { counts[c.key] = colCount(v, c); });
+    const lay = narrow ? { tracks: cols.map((c) => ({ key: c.key, collapsed: false })), min: L.COL_MIN_PX } : boardLayout(cols, counts);
+    S.layKey = layKey(lay);
+    const rail = new Set(lay.tracks.filter((t) => t.collapsed).map((t) => t.key));
+    grid.style.gridTemplateColumns = narrow ? '' : L.trackTemplate(lay);
+    const sect = (c, k) => {
+      const items = boardItems(v, k);
+      return `<h3 class="sub">${SEC_NAME[k]} <span class="num">(${items.length})</span></h3><div class="list" data-col="${c.key}" data-sec="${k}" data-empty="${SEC_EMPTY[k]}">${items.map((t) => cardHTML(t, false, false, true)).join('')}</div>`;
+    };
     grid.innerHTML = cols.map((c) => {
-      const items = by(c.key);
-      const openN = open(items).length;
+      const items = c.kind === 'later' ? [] : boardItems(v, c.key);
+      const n = colCount(v, c);
       const hint = colHint(c);
-      const day = c.kind === 'day';
       if (rail.has(c.key)) {
         const d = parse(c.date);
         return `<section class="col day rail" data-key="${c.key}">
@@ -323,33 +363,45 @@
         </section>`;
       }
       return `<section class="col ${c.kind} ${c.key === 'today' || c.key === 'tomorrow' ? c.key : ''}${c.key === S.mbucket ? ' active' : ''}" data-key="${c.key}">
-        <header><h2>${esc(colName(c))}${hint ? `<small>${esc(hint)}</small>` : ''}</h2><span class="n num">${items.length}</span></header>
+        <header><h2>${esc(colName(c))}${hint ? `<small>${esc(hint)}</small>` : ''}</h2><span class="n num">${n}</span></header>
         ${COL_NOTE[c.kind] ? `<div class="hint">${COL_NOTE[c.kind]}</div>` : ''}
-        <div class="list" data-col="${c.key}">${items.map((t) => cardHTML(t, day)).join('')}</div>
-        ${c.kind === 'overdue' && openN > 1 ? `<button class="bulk" data-bulk>Move all ${openN} to tomorrow</button>` : ''}
+        ${c.kind === 'later' ? c.sections.map((k) => sect(c, k)).join('')
+          : `<div class="list" data-col="${c.key}">${items.map((t) => cardHTML(t, c.kind === 'day')).join('')}</div>`}
+        ${c.kind === 'overdue' && open(items).length > 1 ? `<button class="bulk" data-bulk>Move all ${open(items).length} to tomorrow</button>` : ''}
       </section>`;
     }).join('');
     grid.scrollLeft = keep;
     markNarrowCols();
     grid.querySelectorAll('.list[data-col]').forEach((el) => makeSortable(el, 'b', (t, to) => {
       const col = cols.find((c) => c.key === to.dataset.col);
-      const due = col && L.dueForColumn(col, S.today);
-      if (due === undefined || to.dataset.col === L.boardKey(t.due, S.today)) return false;
-      change([{ task: t, op: 'due', due }], 'Moved to ' + colName(col));
+      const sec = to.dataset.sec;
+      const due = col && L.dueForColumn(col, sec);
+      const from = L.boardKey(t.due, S.today, wk);
+      if (due === undefined || (due || null) === (t.due || null) || (sec ? sec === from : to.dataset.col === from)) return false;
+      change([{ task: t, op: 'due', due }], due ? 'Moved to ' + fmt(parse(due), SHORT_DATE) : 'Date cleared');
       return true;
     }, (evt) => {
       // A rail a card is dragged over opens so the drop target is plain to see.
       const key = evt.to && evt.to.dataset.col;
       if (!key || S.over === key) return;
       S.over = rail.has(key) ? key : null;
-      grid.style.gridTemplateColumns = L.trackTemplate(tracks, S.over);
+      grid.style.gridTemplateColumns = L.trackTemplate(lay, S.over);
     }));
   }
   // Columns under 240px show a ... menu instead of the action row (Done stays on the card).
   function markNarrowCols() {
     document.querySelectorAll('#bgrid .col').forEach((c) => c.classList.toggle('narrow', !boardNarrow() && L.actionsCollapsed(c.clientWidth)));
   }
-  if (window.ResizeObserver) new ResizeObserver(() => { if (S.view === 'board') markNarrowCols(); }).observe($('bgrid'));
+  // On resize: widths follow the window; rails change only when the fit changes.
+  if (window.ResizeObserver) new ResizeObserver(() => {
+    if (S.view !== 'board' || S.dragging || boardNarrow()) return;
+    const v = filtered(), cols = boardCols(v), counts = {};
+    cols.forEach((c) => { counts[c.key] = colCount(v, c); });
+    const lay = boardLayout(cols, counts);
+    if (layKey(lay) !== S.layKey) return render();
+    $('bgrid').style.gridTemplateColumns = L.trackTemplate(lay);
+    markNarrowCols();
+  }).observe($('bgrid'));
 
   function clock12(h) {
     const hh = Math.floor(h), mm = Math.round((h - hh) * 60);
@@ -406,58 +458,12 @@
       const open = S.openPeople.has(g.name);
       const od = g.overdue ? ` <span class="od">(${g.overdue} overdue)</span>` : '';
       return `<section class="pg${open ? ' open' : ''}${g.name === 'Unassigned' ? ' un' : ''}">
-        <button class="pgh" data-pg="${esc(g.name)}" aria-expanded="${open}"><span class="pgn">${esc(g.name)}</span><span class="pgc num">${g.open} open${od}</span></button>
+        <button class="pgh" data-pg="${esc(g.name)}" aria-expanded="${open}"><span class="pgn">${avatar(g.name)}${esc(g.name)}</span><span class="pgc num">${g.open} open${od}</span></button>
         <div class="pgb">${g.notebooks.map((nb) => `<div class="pgnb">
           <h3 class="sub"><span class="dot" style="background:${esc(nb.color || NB_DEFAULT_COLOR)}"></span>${esc(g.name)} · ${esc(nb.name)} · <span class="num">${nb.open} open${nb.overdue ? ` (${nb.overdue} overdue)` : ''}</span></h3>
           <div class="list">${nb.tasks.map((t) => cardHTML(t, false, true)).join('')}</div></div>`).join('')}</div>
       </section>`;
     }).join('') || '<div class="empty">No one else has open tasks.</div>';
-  }
-
-  function planDays() { return [...Array(7)].map((_, i) => add(S.wk, i)); }
-
-  function renderPlan() {
-    const v = filtered();
-    const end = add(S.wk, 6);
-    $('plabel').textContent = `Week of ${fmt(S.wk, { month: 'short', day: 'numeric' })} – ${fmt(end, { month: S.wk.getMonth() === end.getMonth() ? undefined : 'short', day: 'numeric' })}`;
-    const lane = (t) => L.planLane(t.due, S.wk, S.today);
-    const backOver = v.filter((t) => lane(t) === 'overdue');
-    const backNone = v.filter((t) => lane(t) === 'nodate');
-    const backBefore = v.filter((t) => lane(t) === 'before'); // a later week is shown: tasks between today and it
-    const later = v.filter((t) => lane(t) === 'later');
-    const back = backOver.concat(backNone, backBefore);
-    const inWeek = (k) => k >= iso(S.wk) && k <= iso(end);
-    if (S.mday === null || (S.mday && S.mday !== 'later' && !inWeek(S.mday))) S.mday = inWeek(todayIso()) ? todayIso() : iso(S.wk);
-    const days = planDays();
-    const dayItems = (k) => v.filter((t) => lane(t) === 'd:' + k || (t.done && t.due === k));
-    setPills($('dpick'),
-      `<button data-dk="" aria-pressed="${S.mday === ''}">Backlog<b class="num">${back.length}</b></button>` +
-      days.map((d) => { const k = iso(d); const n = dayItems(k).length;
-        return `<button data-dk="${k}" aria-pressed="${k === S.mday}">${fmt(d, { weekday: 'short' })} ${d.getDate()}<b class="num">${n || '·'}</b></button>`; }).join('') +
-      `<button data-dk="later" aria-pressed="${S.mday === 'later'}">Later<b class="num">${later.length || '·'}</b></button>`,
-      'p:' + S.mday);
-    const col = (k, title, sub, items, cls) =>
-      `<section class="col ${cls}${k === S.mday ? ' active' : ''}"><header><h2>${title}<small>${sub}</small></h2><span class="n num">${items.length}</span></header><div class="list" data-day="${k}">${items.map(cardHTML).join('')}</div></section>`;
-    const grid = $('pgrid');
-    const keep = grid.scrollLeft;
-    const sect = (label, items, empty, drop) =>
-      `<h3 class="sub">${label} <span class="num">(${items.length})</span></h3><div class="list"${drop ? ' data-day=""' : ''} data-empty="${empty}">${items.map(cardHTML).join('')}</div>`;
-    const backlog = `<section class="col overdue backlog${'' === S.mday ? ' active' : ''}"><header><h2>Backlog<small>Overdue, then no date</small></h2><span class="n num">${back.length}</span></header>${sect('Overdue', backOver, 'None overdue', true)}${sect('No date', backNone, 'Drop here to clear the date', true)}${backBefore.length ? sect('Before this week', backBefore, '', false) : ''}</section>`;
-    const laterCol = col('later', 'Later', 'After ' + fmt(end, SHORT_DATE), later, '');
-    grid.innerHTML = backlog + days.map((d) => {
-      const k = iso(d), n = diffDays(S.today, d);
-      return col(k, fmt(d, { weekday: 'short' }), fmt(d, { month: 'short', day: 'numeric' }), dayItems(k), n < 0 ? 'past' : n === 0 ? 'isToday' : '');
-    }).join('') + laterCol;
-    grid.scrollLeft = keep;
-    grid.querySelectorAll('.list').forEach((el) => makeSortable(el, 'p', (t, to) => {
-      let d = to.dataset.day;
-      if (d === undefined) return false;
-      if (d === 'later') { if (L.planLane(t.due, S.wk, S.today) === 'later') return false; d = iso(add(end, 7)); }
-      if ((d || null) === t.due) return false;
-      if (!d && !t.due) return false;
-      change([{ task: t, op: 'due', due: d || null }], d ? 'Moved to ' + fmt(parse(d), SHORT_DATE) : 'Moved to Backlog');
-      return true;
-    }));
   }
 
   // ── Header, filters, settings status ───────────────────────────────────────
@@ -501,7 +507,10 @@
   const nameSort = () => P.nsort || 'az';
   const IC_CHECK = '<svg class="ic ic-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
   const IC_EYE_OFF = '<svg class="ic ic-eyeoff" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.9 17.9A10 10 0 0 1 12 20C5 20 1 12 1 12a18 18 0 0 1 5.1-5.9M9.9 4.2A9 9 0 0 1 12 4c7 0 11 8 11 8a18 18 0 0 1-2.2 3.2M1 1l22 22"/></svg>';
-  const nameRow = (n, pressed) => `<button class="pbtn" type="button" data-n="${esc(n.name)}" data-l="${L.letterOf(n.name)}" aria-pressed="${pressed}"${n.hidden ? ' data-hidden="true"' : ''} title="${esc(n.name)}">${IC_CHECK}${n.hidden ? IC_EYE_OFF : ''}<span class="pn">${esc(n.name)}</span>${n.noStats ? '' : `<span class="num">${n.open} · ${n.total}</span>`}</button>`;
+  // Initials circle: a stable color per person (hash of the normalized name), neutral dashed for Unassigned.
+  const avatar = (name) => name === 'Unassigned' ? '<span class="av un" aria-hidden="true"></span>'
+    : `<span class="av av-${L.personHue(name)}" aria-hidden="true">${esc(L.initials(name))}</span>`;
+  const nameRow = (n, pressed, mark) => `<button class="pbtn" type="button" data-n="${esc(n.name)}" data-l="${L.letterOf(n.name)}" aria-pressed="${pressed}"${n.hidden ? ' data-hidden="true"' : ''} title="${esc(n.name)}">${avatar(n.name)}${IC_CHECK}${n.hidden ? IC_EYE_OFF : ''}<span class="pn">${esc(n.name)}</span>${mark ? `<span class="mk">${esc(mark)}</span>` : ''}${n.noStats ? '' : `<span class="num">${n.open} · ${n.total}</span>`}</button>`;
   // Pills in order; in A-Z mode a letter header before each new letter.
   function nameListHTML(items, pressedOf, rowFn) {
     const sorted = L.sortNames(items, nameSort());
@@ -536,13 +545,13 @@
   const ownerStats = () => L.peopleList(S.tasks, null, [], [], ownerStatsRaw());
   const statsByNb = () => (S.data && S.data.owner_stats_nb) || {};
 
-  let pickLists = { near: [], restCount: 0, nbs: [] }, pickNames = false, pickSim = null;
+  let pickLists = { near: [], restCount: 0, nbs: [] }, pickNames = false, pickSim = null, pickMark = '';
   let pickBrowse = { open: false, nb: '' }, pickRoots = [];
   function pickDraw() {
     const q = $('aSearch').value;
     const nearAll = pickLists.near;
     const me = nearAll.filter((i) => i.name === ME), others = nearAll.filter((i) => i.name !== ME);
-    const row = (n) => n.name === ADD ? `<button class="pbtn add" type="button" data-n="${esc(n.name)}" aria-pressed="false"><span class="pn">Add a person</span></button>` : nameRow(n, n.name === pickSel);
+    const row = (n) => nameRow(n, n.name === pickSel, pickMark);
     const nearItems = filterNames(others, q);
     let html;
     if (pickNames) html = nearAll.map(row).join('');
@@ -570,7 +579,7 @@
     if (!pickNames) paintJump($('aJump'), [...me, ...nearItems, ...restItems]);
   }
   // names: an exact list (no search, no scoping). scope: the tasks being assigned, to put their notebook's people first.
-  function pickPerson({ title, sub, names, noNew, scope, focusNew }) {
+  function pickPerson({ title, sub, names, noNew, scope, focusNew, mark, extra }) {
     $('ah').textContent = title;
     $('asub').textContent = sub || '';
     $('aNew').value = '';
@@ -580,6 +589,9 @@
     pickSel = '';
     pickBrowse = { open: false, nb: '' };
     pickNames = !!names;
+    pickMark = mark || '';
+    $('aExtra').hidden = !extra;
+    if (extra) { $('aAdd').textContent = extra.label; $('aAddHint').textContent = extra.hint || ''; }
     $('aNew').parentElement.hidden = !!noNew;
     $('aSearch').hidden = pickNames;
     $('aTools').hidden = pickNames;
@@ -615,7 +627,6 @@
   $('asheet').addEventListener('click', (e) => {
     const b = e.target.closest('#aList .pbtn, #aRest .pbtn');
     if (b) {
-      if (b.dataset.n === ADD) return closePick(ADD);
       pickSel = b.dataset.n; $('aNew').value = ''; pickRefresh();
       $('asheet').querySelectorAll('.pbtn').forEach((x) => x.setAttribute('aria-pressed', x.dataset.n === pickSel));
     }
@@ -623,6 +634,7 @@
     if (nb) { pickBrowse.nb = nb.dataset.nb; pickDraw(); }
     if (e.target === $('asheet')) closePick(null);
   });
+  $('aAdd').onclick = () => closePick(ADD);
   $('aMore').onclick = () => { pickBrowse.open = !pickBrowse.open; pickDraw(); };
   $('aSearch').oninput = pickDraw;
   $('aNew').oninput = pickRefresh;
@@ -659,11 +671,11 @@
     if (!kind) return;
     let mode = 'set', old;
     if (kind === 'reassign' && t.owners.length > 1) {
-      const c = await pickPerson({ title: 'Reassign: which name?', sub: t.title, names: [...t.owners, ADD], noNew: true });
+      const c = await pickPerson({ ...L.reassignStep1(t), sub: t.title, noNew: true });
       if (!c) return;
       if (c === ADD) mode = 'add'; else { mode = 'replace'; old = c; }
     }
-    const title = kind === 'assign' ? 'Assign to…' : mode === 'add' ? 'Add a person' : mode === 'replace' ? `Replace ${old} with…` : 'Reassign to…';
+    const title = L.reassignTitle(t, mode, old);
     const name = await pickPerson({ title, sub: t.title, scope: [t], focusNew: mode === 'add' });
     if (!name) return;
     change([{ task: t, op: 'owner', owner: name, mode, old }], mode === 'add' ? 'Added ' + name : (kind === 'assign' ? 'Assigned to ' : 'Reassigned to ') + name);
@@ -750,7 +762,7 @@
   function renderFilters() {
     const chips = L.ownerChips(open(filtered(true)), { me: ME, hidden: hiddenOwners(), selected: S.owner });
     const cnt = (n) => ` <span class="num" style="opacity:.7">${n}</span>`;
-    const chip = (name, n, cls) => `<button class="chip${cls || ''}" data-owner="${esc(name)}" aria-pressed="${S.owner === name}">${esc(name)}${cnt(n)}</button>`;
+    const chip = (name, n, cls) => `<button class="chip${cls || ''}" data-owner="${esc(name)}" aria-pressed="${S.owner === name}">${avatar(name)}${esc(name)}${cnt(n)}</button>`;
     // Order: Everyone, Jason, Unassigned, top 8 others, More…
     $('owners').innerHTML =
       `<button class="chip" data-owner="*" aria-pressed="${!S.owner}">Everyone${cnt(chips.everyone)}</button>` +
@@ -771,7 +783,7 @@
     $('mNb').style.boxShadow = cur ? `inset 4px 0 0 ${cur.color}` : '';
   }
 
-  // "Katie Pitz · 8 open, 2 overdue" above Today, Board and Plan when a person is selected.
+  // "Katie Pitz · 8 open, 2 overdue" above Today and Board when a person is selected.
   function renderOwnerLine() {
     const el = $('ohdr');
     const person = S.owner && S.owner !== 'Unassigned';
@@ -795,8 +807,7 @@
     renderSelect();
     if (S.view === 'today') renderToday();
     else if (S.view === 'board') renderBoard();
-    else if (S.view === 'people') renderPeople();
-    else renderPlan();
+    else renderPeople();
     if (window.scrollY !== y) window.scrollTo(0, y);
   }
 
@@ -814,12 +825,11 @@
     render();
   }
   function openTab(v) {
-    if (v === 'board') S.mbucket = 'today';
-    if (v === 'plan') { S.wk = monday(S.today); S.mday = todayIso(); }
+    if (v === 'board' && S.view !== 'board') { S.wk = monday(S.today); S.mbucket = null; }
     showView(v);
   }
   VIEWS.forEach((x) => { $('t-' + x).onclick = () => openTab(x); $('s-' + x).onclick = () => openTab(x); });
-  const fromHash = () => { const h = location.hash.slice(1); return VIEWS.includes(h) ? h : 'today'; };
+  const fromHash = () => { const h = location.hash.slice(1); return h === 'plan' ? 'board' : VIEWS.includes(h) ? h : 'today'; };  // #plan was merged into Board
   addEventListener('hashchange', () => { if (fromHash() !== S.view) openTab(fromHash()); });
 
   // ── Select mode ────────────────────────────────────────────────────────────
@@ -998,12 +1008,21 @@
     if (gt) return openTab(gt.dataset.goto);
     const bp = e.target.closest('[data-bpref]');
     if (bp) {
-      if (bp.dataset.bpref === 'weekend') P.weekend = !P.weekend; else if (bp.dataset.bpref === 'overdue') P.bdOverdue = P.bdOverdue === false; else P.bdLater = P.bdLater === false;
+      const k = bp.dataset.bpref;
+      P[k] = k === 'weekend' ? !P.weekend : P[k] === false;
       saveP();
       return render();
     }
-    const dk = e.target.closest('[data-dk]');
-    if (dk) { S.mday = dk.dataset.dk; return render(); }
+    const cf = e.target.closest('[data-cfix]');
+    if (cf) { P.contrast = { key: window.Theme.colorKey(), choice: cf.dataset.cfix }; saveP(); return refreshAppearance(); }
+    const wkb = e.target.closest('[data-wk]');
+    if (wkb) {
+      if (wkb.disabled) return;
+      const n = Number(wkb.dataset.wk);
+      S.wk = n === 0 ? monday(S.today) : L.clampWeek(add(weekOf(), 7 * n), S.today);
+      S.mbucket = null;
+      return render();
+    }
     const ow = e.target.closest('[data-owner]');
     if (ow) { S.owner = ow.dataset.owner === '*' ? null : ow.dataset.owner; return render(); }
     const nb = e.target.closest('[data-nb]');
@@ -1033,17 +1052,13 @@
   $('mOwner').onchange = (e) => { S.owner = e.target.value === '*' ? null : e.target.value; render(); };
   $('mNb').onchange = (e) => { S.nb = e.target.value || null; render(); };
 
-  // Plan controls
-  const shiftDay = (n) => { if (S.mday && S.mday !== 'later') S.mday = iso(add(parse(S.mday), n)); };
-  $('pprev').onclick = () => { S.wk = add(S.wk, -7); shiftDay(-7); render(); };
-  $('pnext').onclick = () => { S.wk = add(S.wk, 7); shiftDay(7); render(); };
-  $('pnow').onclick = () => { S.wk = monday(S.today); S.mday = todayIso(); render(); };
-  $('pjump').onchange = (e) => {
-    if (!e.target.value) return;
-    S.wk = monday(parse(e.target.value));
-    S.mday = e.target.value;
+  // Board: jump to a date's week (never before the current week)
+  $('btool').addEventListener('change', (e) => {
+    if (e.target.id !== 'bjump' || !e.target.value) return;
+    S.wk = L.clampWeek(parse(e.target.value), S.today);
+    S.mbucket = null;
     render();
-  };
+  });
 
   // ── Settings panel ─────────────────────────────────────────────────────────
   function applyPrefs() {
@@ -1227,7 +1242,7 @@
   const mgTarget = () => (mg.to === OTHER ? mg.other : mg.to);
   function paintMergeDialog() {
     const st = new Map(L.peopleList(S.tasks, ME, [], mg.ticked, ownerStatsRaw()).map((p) => [p.name, p]));
-    const tpill = (n) => { const p = st.get(n) || { open: 0, total: 0 }; return `<button class="pbtn" type="button" role="radio" aria-checked="${mg.to === n}" aria-pressed="${mg.to === n}" data-to="${esc(n)}" title="${esc(n)}">${IC_CHECK}<span class="pn">${esc(n)}</span><span class="num">${p.open} · ${p.total}</span></button>`; };
+    const tpill = (n) => { const p = st.get(n) || { open: 0, total: 0 }; return `<button class="pbtn" type="button" role="radio" aria-checked="${mg.to === n}" aria-pressed="${mg.to === n}" data-to="${esc(n)}" title="${esc(n)}">${avatar(n)}${IC_CHECK}<span class="pn">${esc(n)}</span><span class="num">${p.open} · ${p.total}</span></button>`; };
     $('mgTargets').innerHTML = L.mergeTargets(mg.ticked).map(tpill).join('') +
       `<span class="pbtn other" role="radio" aria-checked="${mg.to === OTHER}" aria-pressed="${mg.to === OTHER}" data-to="${OTHER}">${IC_CHECK}<span>Other:</span><input type="text" id="mgOther" maxlength="60" autocomplete="off" aria-label="Other name" placeholder="Type a name" value="${esc(mg.other)}"></span>`;
     document.querySelectorAll('#mgScope button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === mg.scope));
@@ -1371,9 +1386,10 @@
     const card = (id, name, toks) => `<button class="thm" data-th="${esc(id)}" aria-pressed="${cur === id}"><span class="sw">${THEME_SWATCH.map((k) => `<i style="background:${esc(toks[k])}"></i>`).join('')}</span><b>${esc(name)}</b></button>`;
     $('apThemes').innerHTML = (auto.sw.length === 2 ? card('', 'Auto', { bg: auto.sw[0].tokens.bg, card: auto.sw[1].tokens.bg, accent: auto.sw[0].tokens.accent, ink: auto.sw[1].tokens.ink }) : '') +
       th.map((t) => card(t.id, t.name + (t.custom ? ' (custom)' : ''), t.tokens)).join('');
-    const warn = window.Theme.warnings().map((w) => `Skipped ${w.file}: ${w.problem}`).concat(window.Theme.appWarnings());
-    $('apWarn').textContent = warn.join(' ');
-    $('apWarn').innerHTML = warn.map((w) => `<div>${esc(w)}</div>`).join('');
+    const issues = window.Theme.issues();
+    const warn = window.Theme.warnings().map((w) => `Skipped ${w.file}: ${w.problem}`).concat(window.Theme.appWarnings().filter((w) => !issues.some((i) => i.text === w)));
+    $('apWarn').innerHTML = warn.map((w) => `<div>${esc(w)}</div>`).join('') +
+      issues.map((i) => `<div class="apissue"><span>${esc(i.text)}</span><span class="apfix"><button class="chip primary" data-cfix="fix">Fix it</button><button class="chip" data-cfix="keep">Keep my colors</button></span></div>`).join('');
 
     $('apAccent').value = P.accent || tokenOr('accent', BLACK);
     seg('apGlass', effGlass());
@@ -1497,25 +1513,15 @@
 
   // ── Swipe (phone) ──────────────────────────────────────────────────────────
   function swipe(dir) { // dir > 0: finger moved left, go forward
-    if (S.view === 'people') { if (dir < 0) openTab('plan'); return; }
+    if (S.view === 'people') { if (dir < 0) openTab('board'); return; }
     if (S.view === 'today') { if (dir > 0) openTab('board'); return; }
-    if (S.view === 'board') {
-      const order = boardCols().map((c) => c.key);
-      const i = order.indexOf(S.mbucket) + dir;
-      if (i < 0) return openTab('today');
-      if (i < order.length) { S.mbucket = order[i]; render(); }
-      return;
-    }
-    const order = ['', ...planDays().map(iso)];
-    if (S.mday === 'later') { if (dir < 0) { S.mday = order[order.length - 1]; render(); } return; }
-    const i = order.indexOf(S.mday) + dir;
-    if (i < 0) return;
-    if (i >= order.length) { S.wk = add(S.wk, 7); S.mday = iso(S.wk); return render(); }
-    S.mday = order[i];
-    render();
+    const order = boardCols().map((c) => c.key);
+    const i = order.indexOf(S.mbucket) + dir;
+    if (i < 0) return openTab('today');
+    if (i < order.length) { S.mbucket = order[i]; render(); } else openTab('people');
   }
   let sx = 0, sy = 0, st = 0, swipeOk = false;
-  const NO_SWIPE = '.pick,.menu,.bar,.msel,.set,.sheetwrap,.ptool,input,select';
+  const NO_SWIPE = '.pick,.menu,.bar,.msel,.set,.sheetwrap,.btool,input,select';
   document.addEventListener('touchstart', (e) => {
     const t = e.touches[0];
     swipeOk = e.touches.length === 1 && isPhone() && !e.target.closest(NO_SWIPE);

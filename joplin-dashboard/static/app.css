@@ -57,13 +57,21 @@
 --bg-solid:light-dark(#ffffff,#0b1f33);
 --bg-grad-a:light-dark(#ffffff,#0b1f33);
 --bg-grad-b:light-dark(#e6f0f0,#12365a);
+--av-1:light-dark(#0f766e,#5eead4);
+--av-2:light-dark(#1d4ed8,#93c5fd);
+--av-3:light-dark(#7c3aed,#c4b5fd);
+--av-4:light-dark(#be185d,#f9a8d4);
+--av-5:light-dark(#b45309,#fcd34d);
+--av-6:light-dark(#4d7c0f,#bef264);
+--av-7:light-dark(#0e7490,#67e8f9);
+--av-8:light-dark(#9f1239,#fda4af);
+--av-ink:light-dark(#ffffff,#0b1220);
 }
 /* /tokens:fallback */
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-/* Page text (on the page background, not on a card) can be switched by theme.js when a
-   chosen background would make the theme's text hard to read. */
+/* Page text (on the page background, not on a card): see the backing rule at the end of this file. */
 :root{--on-bg:var(--ink);--on-bg-mute:var(--mute);--card-pad:10px 10px 8px 12px;--list-gap:8px;--col-pad:12px;--col-gap:14px}
 :root[data-density=compact]{--card-pad:6px 8px 5px 10px;--list-gap:5px;--col-pad:8px;--col-gap:10px}
 /* Background layer: fixed element, never background-attachment: fixed (breaks on iOS). */
@@ -157,11 +165,23 @@ main{zoom:var(--z,1);padding-bottom:96px}
 .pick .num{font-size:12px;opacity:.8}
 
 /* Board, columns and cards */
-.board{display:grid;grid-template-columns:repeat(6,minmax(200px,1fr));gap:var(--col-gap);padding:16px max(4vw,16px) 40px;overflow-x:auto}
+.board{display:grid;grid-template-columns:none;justify-content:start;gap:var(--col-gap);padding:16px max(4vw,16px) 40px;overflow-x:auto}
 /* Overdue stays in view while a wide board scrolls sideways (desktop). */
 .board .col.overdue{position:sticky;left:0;z-index:2}
-.btool{display:flex;gap:8px;justify-content:flex-end;padding:10px max(4vw,16px) 0}
-.btool .first{margin-right:auto}
+.btool{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px max(4vw,16px) 0}
+.btool .wktitle{font-size:20px;margin:0 6px;flex:1 1 auto;min-width:0}
+.btool .bjump{white-space:nowrap;gap:8px;margin-left:auto}
+.btool input[type=date]{border:0;background:none;color:inherit;font:inherit;min-height:0;padding:0}
+.wknav,.wkp{display:inline-flex;gap:4px;flex:none}
+.wkp{display:none}
+.chip:disabled{opacity:.45}
+/* Toggle buttons: on = filled accent with a check, off = outline. Same in every theme. */
+.tgl{border:2px solid var(--mute);background:color-mix(in srgb,var(--card) 70%,transparent);color:var(--ink);font-weight:500}
+.tgl:disabled{opacity:1;color:var(--mute);border-style:dashed}
+.tgl[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.tgl[aria-pressed=true]::before{content:"\2713";font-weight:700}
+.col.later .list{flex:0 0 auto;min-height:56px;margin-bottom:6px}
+@media(min-width:900px) and (max-width:1199px){.board{padding-inline:16px;gap:10px}}
 .col{box-shadow:var(--glow);background:var(--panel);border-radius:var(--radius-panel);padding:var(--col-pad);scroll-snap-align:start;display:flex;flex-direction:column;min-height:60vh}
 .col header{display:flex;justify-content:space-between;align-items:baseline;padding:2px 4px 10px;border-bottom:calc(var(--border-w) * 2) solid var(--rule);margin-bottom:10px}
 .col h2{font-size:18px}
@@ -169,7 +189,7 @@ main{zoom:var(--z,1);padding-bottom:96px}
 .col .n{color:var(--mute);font-size:15px}
 .col.overdue header{border-color:var(--red)}
 .col.overdue h2{color:var(--red)}
-.col.today header,.pgrid .col.isToday header{border-color:var(--amber)}
+.col.today header{border-color:var(--amber)}
 .col.day:not(.today) header{border-color:var(--accent)}
 .col .hint{font-size:13px;color:var(--mute);padding:0 4px 8px}
 .list{display:flex;flex-direction:column;gap:var(--list-gap);flex:1;min-height:80px;border-radius:var(--radius-card)}
@@ -229,17 +249,6 @@ main{zoom:var(--z,1);padding-bottom:96px}
 h3.sub{font-size:13px;font-weight:600;color:var(--mute);margin:10px 4px 6px;letter-spacing:0}
 h3.sub:first-child{margin-top:0}
 h3.sub small{font-weight:500}
-.col.backlog .list{flex:0 0 auto;min-height:56px;margin-bottom:6px}
-.col.backlog h3.sub:first-of-type{color:var(--red)}
-#v-plan{display:none;padding:16px max(4vw,16px) 40px}
-.ptool{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
-.ptool h2{font-size:22px;margin-right:6px}
-.ptool button,.ptool input{border:var(--border-w) solid var(--rule);background:var(--card);border-radius:var(--radius-ctl);min-height:40px;padding:6px 12px;font:15px var(--font-text);color:var(--ink)}
-.pgrid{display:grid;grid-template-columns:minmax(200px,1.1fr) repeat(8,minmax(150px,1fr));gap:10px;overflow-x:auto;scroll-snap-type:x mandatory}
-.pgrid .col{min-height:50vh}
-.pgrid .col.past{opacity:.6}
-.pgrid .card .acts{display:none}
-.pgrid .card:hover .acts,.pgrid .card:focus-within .acts{display:flex}
 
 /* Defer menu, undo button, note toast */
 .menu{position:fixed;z-index:20;background:var(--card);border:var(--border-w) solid var(--rule);border-radius:var(--radius-card);box-shadow:var(--shadow-float);padding:6px;display:none;min-width:190px}
@@ -294,16 +303,6 @@ h3.sub small{font-weight:500}
   .board .col .hint{display:none}
   .tgrid{grid-template-columns:1fr;grid-template-areas:"a" "d"}
   .coming{display:none}
-  #v-plan{padding:8px 16px 40px}
-  .ptool{gap:6px}
-  .ptool h2{font-size:16px;width:100%;order:9}
-  .ptool label{display:none}
-  .pgrid{display:block}
-  .pgrid .col{display:none;min-height:0;padding:10px}
-  .pgrid .col.active{display:flex}
-  .pgrid .card .acts{display:flex}
-  #v-plan .pick{padding:4px 0 10px}
-  #v-plan>.sample{display:none}
   .sheetwrap{padding:0;align-items:stretch}
   .sheet{width:100%;max-height:none;height:100%;border-radius:0;padding-bottom:calc(20px + env(safe-area-inset-bottom,0px))}
   .nbrow .match{grid-template-columns:1fr}
@@ -338,8 +337,8 @@ h3.sub small{font-weight:500}
 :root[data-glass=off] .menu{background:var(--card)}
 
 /* Text on the page background */
-.tgrid h2,.ptool h2,.coming h3.sub,.agenda time,.agenda .m b{color:var(--on-bg)}
-.tgrid .sample,#v-plan>.sample,.ptool .sample,.agenda .m span,.agenda time small,.coming h3.sub small,#v-today .empty,.coming .empty{color:var(--on-bg-mute)}
+.tgrid h2,.wktitle,.coming h3.sub,.agenda time,.agenda .m b{color:var(--on-bg)}
+.tgrid .sample,.agenda .m span,.agenda time small,.coming h3.sub small,#v-today .empty,.coming .empty{color:var(--on-bg-mute)}
 .agenda li.now time{color:var(--accent)}
 
 /* Appearance sheet */
@@ -490,10 +489,9 @@ body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=peo
 .nbrow2{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 .morebtn{margin:8px 0;min-height:44px;padding:0 16px;font-size:15px}
 #aBrowse{margin-top:4px}
-.nbrow2[hidden],.plist[hidden],.nlwrap[hidden],.jump[hidden]{display:none}
+.nbrow2[hidden],.plist[hidden],.nlwrap[hidden],.jump[hidden],.nltools[hidden],.morebtn[hidden],.aextra[hidden]{display:none}
 
 /* Board: rails for empty days, ... menu on narrow columns, phone layout below 900px */
-.board{grid-template-columns:none}
 .board .col{min-width:0}
 .col.rail{position:relative;padding:0;min-height:60vh;overflow:hidden}
 .railbtn{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;height:100%;min-height:60vh;padding:14px 0;border:0;background:none;color:var(--mute);font-size:14px}
@@ -507,6 +505,8 @@ body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=peo
 .col.narrow .card:not(.done) .dots{display:inline-flex;align-items:center;justify-content:center}
 .ro .dots{display:none!important}
 @media(max-width:899px){
+  .wknav,[data-bpref=expand]{display:none}
+  .wkp{display:inline-flex;position:sticky;left:0;z-index:1;padding-right:6px;background:color-mix(in srgb,var(--panel) 85%,transparent);border-radius:var(--radius-ctl)}
   #v-board .pick{display:flex;gap:6px;overflow-x:auto;padding:10px 16px 4px;scroll-snap-type:x proximity}
   #v-board .pick button{scroll-snap-align:start}
   .board{display:block;padding:8px 16px 40px;grid-template-columns:none!important}
@@ -518,3 +518,28 @@ body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=peo
   .board .col.narrow .acts{display:flex}
   .board .col .dots{display:none!important}
 }
+
+/* Initials circles on name pills and chips */
+.av{flex:none;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;font-size:11px;font-weight:700;letter-spacing:0;line-height:1;color:var(--av-ink);background:var(--av-1)}
+.av-1{background:var(--av-1)}.av-2{background:var(--av-2)}.av-3{background:var(--av-3)}.av-4{background:var(--av-4)}
+.av-5{background:var(--av-5)}.av-6{background:var(--av-6)}.av-7{background:var(--av-7)}.av-8{background:var(--av-8)}
+.av.un{background:transparent;border:1.5px dashed var(--mute)}
+.pbtn[aria-pressed=true] .av{box-shadow:0 0 0 2px var(--accent-ink)}
+.chip[aria-pressed=true] .av,.pgh .av{box-shadow:0 0 0 2px var(--accent-ink)}
+.pgh .av{box-shadow:none;margin-right:8px}
+.chip .av{width:20px;height:20px;font-size:10px}
+.pbtn .mk{flex:none;font-size:12px;color:var(--mute);border:var(--border-w) solid var(--rule);border-radius:var(--radius-chip);padding:1px 8px}
+.pbtn[aria-pressed=true] .mk{color:var(--accent-ink);border-color:var(--accent-ink)}
+/* Reassign step 1: a separate, clearly different action */
+.aextra{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 4px;padding-top:12px;border-top:var(--border-w) dashed var(--rule)}
+.aextra .or{color:var(--mute);font-size:13px}
+.aextra .chip{border-style:dashed;font-weight:600}
+.aextra small{color:var(--mute);font-size:13px;flex-basis:100%}
+
+/* Text directly on the page background gets a glass backing (--ga-bg, set by Logic.appearance) so it reads on any backdrop */
+.ohdr,.wktitle,.tgrid h2,.coming h3.sub,.tgrid .sample,#v-today .empty,.coming .empty{background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-bg,0%),transparent);border-radius:var(--radius-ctl);padding:2px 10px;width:fit-content;-webkit-backdrop-filter:blur(var(--g-blur)) saturate(var(--g-sat));backdrop-filter:blur(var(--g-blur)) saturate(var(--g-sat))}
+.ohdr{display:flex;align-items:center;gap:12px;padding:4px 12px}
+.btool .wktitle{flex:0 1 auto;margin:0 6px}
+.apissue{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-top:6px}
+.apfix{display:inline-flex;gap:6px}
+.agenda{background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-bg,0%),transparent);border-radius:var(--radius-ctl);padding:0 10px}

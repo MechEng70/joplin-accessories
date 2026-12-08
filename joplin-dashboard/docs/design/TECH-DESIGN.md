@@ -32,7 +32,7 @@ Theme file: `{"name": "...", "id": "...", "scheme": "light|dark", "tokens": {...
 
 **Density.** `[data-density=compact]` scales `--pad`, `--gap`, card padding tokens.
 
-**Sidebar.** `>1000px` and `nav=sidebar`: left rail with Today, Board, Plan, People; top tabs hidden. CSS-only switch via `data-nav`, so phone can never show it.
+**Sidebar.** `>1000px` and `nav=sidebar`: left rail with Today, Board, People; top tabs hidden. CSS-only switch via `data-nav`, so phone can never show it.
 
 ## B. Owners (items 1-3, 5-7)
 
@@ -62,7 +62,7 @@ Plans are re-derived server-side from `merge_id` + note (plan stored in memory w
 
 - **Open in Joplin.** Card title / ↗ icon. Desktop: `joplin://x-callback-url/openNote?id=<id>`. Phone: read-only sheet from `GET /api/note/<id>` (title, body, line number of the task by tid or text), highlighted line, "Copy Joplin link". Body is rendered as text (escaped), never as HTML.
 - **People tab.** Open tasks not owned by Jason, grouped person > notebook; Unassigned first; sorted overdue first then oldest due. Group header "Name · Notebook · N open (M overdue)". Pure `Logic.peopleGroups(tasks, today)`. Phone: collapsed list of people with counts, tap to expand.
-- **Person header** (Today/Board/Plan): "Katie Pitz · 8 open, 2 overdue" when a person chip is active.
+- **Person header** (Today/Board): "Katie Pitz · 8 open, 2 overdue" when a person chip is active.
 - **Today.** Greeting + live clock (1 s tick, paused when tab hidden) + date; KPI strip (Due today, This week, Overdue, Done today, Unassigned) each clickable and applying a view+filter; Highest-impact card for Jason (oldest overdue, then due today, then soonest) with Done and Defer. `Logic.highestImpact(tasks, today)`.
 
 ## D. Phone (<700px)
@@ -76,6 +76,26 @@ Per brief. Card actions: Done and +1 day inline; ⋯ menu holds Mon, Defer..., A
 - Cormorant Garamond must be downloaded and vendored (OFL license file alongside, like Inter). Needs network once.
 
 ## F. Open questions (defaults used unless you object)
-1. Today/Plan semantics for non-Jason owners (A, bug 1). Default: as proposed above.
+1. Today/Board semantics for non-Jason owners (A, bug 1). Default: as proposed above.
 2. Prefix-style owners cannot be merged by rewriting. Default: alias map only, noted in preview.
 3. Gate: this repo uses `./check.sh` (no npm, no Prettier/ESLint/Snyk today). Default: keep `check.sh`, add the no-hard-coded-color grep, add `snyk code test` only if the CLI is installed.
+
+## G. Board and Plan are one view (fixes before T21)
+
+The Plan tab is gone. Tabs are Today, Board, People; `#plan` redirects to `#board`. The Board has Plan's week navigation.
+
+**Toolbar.** Left: `‹ This week ›` (‹ disabled on the current week, nothing earlier than the current week can be shown or jumped to), the Overdue toggle, the title "Week of Dec 7 – 13". Right: Jump to date, Expand week, Show weekend, Later. Toggles are per device (`dashPrefs`: `bdOverdue`, `expand`, `weekend`, `bdLater`), the same on every week. Overdue and Expand week default ON (an unset pref means on). On: filled accent with a check. Off: outline. `aria-pressed` on all four.
+
+**Columns** (`Logic.boardColumns(today, wk, opts)`): Overdue | days of the viewed week | Later.
+- Overdue: open tasks due before today only. Pinned on every week. A card can be dragged from it into any day, including a day of a later week.
+- Days: Mon to Fri, plus Sat and Sun when Show weekend is on or that day has tasks in the current filter. On the current week days before today are left out. Today is labeled Today, tomorrow Tomorrow, others by weekday and date. Today always shows.
+- Later has labeled sections: After this week (due after the viewed week, by date), No date, and Before this week (only when a later week is viewed: tasks due between today and that week, so nothing disappears). Cards in Later always show the full due date ("Fri, Dec 11").
+- Every task is in exactly one place for any week viewed (`Logic.boardKey(due, today, wk)`, tested over many weeks and dates).
+
+**Drops** write through the same path as before (one task line, 4 s undo, 409 check): onto a day sets that date; onto After this week sets the Monday after the viewed week; onto No date clears the date; Before this week and Overdue take no drops.
+
+**Layout** (`Logic.boardTracks`, `trackTemplate`). Columns are `minmax(168px, 560px)`, left aligned, never stretched past 560px. Expand week ON: every shown day is a full column, empty or not; if they do not fit at 168px the board scrolls sideways. Expand week OFF: empty days (never Today, never one the user opened) collapse to 56px rails only when full columns would not fit, furthest day first; if that is still not enough, columns narrow to a 100px floor so the board does not scroll. Limit: with Show weekend on and 5 or more busy days the floor does not fit below about 1100px, so that case scrolls. Rails stay drop targets and open while a card is dragged over them. Below 900px: phone layout, one column at a time, with the week arrows at the start of the pill row. Columns under 240px move card actions into a ... menu.
+
+**Page text backing.** Text directly on the background (summary line, toolbar, week title, hints, empty states) gets a glass backing whose opacity is `--ga-bg`, computed in `Logic.appearance` (at least 35% on a gradient or glow, raised in 5% steps until the theme text is AA over every backdrop color). User colors and text colors are never changed. If a user-picked color needs more than 60%, Appearance shows what fails ("Summary line, toolbar and hints over the top of your gradient are hard to read.") with Fix it (apply the full backing) and Keep my colors (dismiss, remembered per color set in `dashPrefs.contrast`).
+
+**Initials circles.** `Logic.personHue(name)` hashes the normalized name into 8 palette colors (`--av-1..8`, light-dark pairs in the fallback token block; tests check AA for the initials and 3:1 against card and panel in every theme). Unassigned gets a neutral dashed circle. Used on name pills (People settings, Merge, Hide, Reassign, Everyone else), the owner chips and People headers.

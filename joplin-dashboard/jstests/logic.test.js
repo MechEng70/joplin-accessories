@@ -235,6 +235,13 @@ test('frost and aurora ship, orbit is gone', () => {
 });
 
 // ── Appearance ──────────────────────────────────────────────────────────────
+const CSS_FALLBACK = () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.css'), 'utf8');
+  const blk = css.slice(css.indexOf('/* tokens:fallback */'), css.indexOf('/* /tokens:fallback */'));
+  const out = {};
+  for (const m of blk.matchAll(/--([a-z0-9-]+):([^;]+);/g)) out[m[1]] = m[2].trim();
+  return out;
+};
 const readTheme = (n) => JSON.parse(fs.readFileSync(path.join(THEME_DIR, n + '.json'), 'utf8'));
 
 test('appearance: defaults change nothing', () => {
@@ -248,42 +255,83 @@ test('appearance: defaults change nothing', () => {
   }
 });
 
-test('appearance: a hard-to-read solid color switches page text and warns', () => {
-  const orbit = readTheme('aurora'); // light text
-  const a = L.appearance(orbit, { bgMode: 'solid', bgSolid: '#ffffff', glass: 'off' });
-  assert.ok(a.vars['on-bg']);
-  assert.ok(L.contrast(a.vars['on-bg'], '#ffffff') >= 4.5);
+// Text over the page background sits on a backing; the user's colors and the theme text never change.
+const backed = (th, a, hex) => {
+  const pct = a.vars['ga-bg'] ? parseInt(a.vars['ga-bg'], 10) / 100 : 0;
+  const fill = th.tokens['glass-panel'] || th.tokens.panel;
+  return L.flatten(`rgba(${[1, 3, 5].map((i) => parseInt(fill.slice(i, i + 2), 16)).join(',')},${pct})`, hex);
+};
+
+test('appearance: a hard-to-read solid color gets a backing, names what fails, and Fix it applies it', () => {
+  const th = readTheme('aurora'); // light text
+  const p = { bgMode: 'solid', bgSolid: '#ffffff', glass: 'off' };
+  const a = L.appearance(th, p);
+  assert.equal(a.vars['on-bg'], undefined);                       // text color is never changed
+  assert.equal(a.issues.length, 1);
+  assert.match(a.issues[0].text, /Summary line, toolbar and hints over your background color/);
   assert.equal(a.warnings.length, 1);
-  const b = L.appearance(readTheme('brand-light'), { bgMode: 'solid', bgSolid: '#101010' });
-  assert.equal(b.vars['on-bg'], '#ffffff');
+  const fixed = L.appearance(th, { ...p, contrast: { key: a.colorKey, choice: 'fix' } });
+  assert.equal(fixed.issues.length, 0);
+  assert.ok(L.contrast(th.tokens.ink, backed(th, fixed, '#ffffff')) >= 4.5);
+  assert.ok(L.contrast(th.tokens.mute, backed(th, fixed, '#ffffff')) >= 4.5);
+  const kept = L.appearance(th, { ...p, contrast: { key: a.colorKey, choice: 'keep' } });
+  assert.equal(kept.issues.length, 0);                            // dismissed for this color set
+  assert.equal(kept.layer.background, '#ffffff');
+  const other = L.appearance(th, { ...p, bgSolid: '#fefefe', contrast: { key: a.colorKey, choice: 'keep' } });
+  assert.equal(other.issues.length, 1);                           // a different color set asks again
 });
 
-test('appearance: a readable color keeps the theme text', () => {
+test('appearance: names the gradient end that fails', () => {
+  const th = readTheme('brand-light');
+  const a = L.appearance(th, { bgMode: 'gradient', bgGradA: '#ffffff', bgGradB: '#101010' });
+  assert.match(a.issues[0].text, /over the bottom of your gradient/);
+  const b = L.appearance(readTheme('aurora'), { bgMode: 'gradient', bgGradA: '#ffffff', bgGradB: '#101010' });
+  assert.match(b.issues[0].text, /over the top of your gradient/);
+});
+
+test('appearance: a readable color keeps the theme text and needs no backing', () => {
   const a = L.appearance(readTheme('brand-light'), { bgSolid: '#fff7e0' });
   assert.equal(a.vars['on-bg'], undefined);
+  assert.equal(a.vars['ga-bg'], undefined);
+  assert.deepEqual(a.issues, []);
   assert.equal(a.layer.background, '#fff7e0');
 });
 
-test('appearance: whatever color is picked, page text ends up at AA (200 colors, all themes)', () => {
+test('appearance: whatever color is picked, page text is AA once Fix it is on (200 colors, all themes)', () => {
   for (const n of ['brand-light', 'brand-dark', 'frost', 'aurora']) {
     const th = readTheme(n);
     for (let i = 0; i < 200; i++) {
       const hex = '#' + ((i * 2654435761) >>> 8 & 0xffffff).toString(16).padStart(6, '0');
-      const a = L.appearance(th, { bgMode: 'solid', bgSolid: hex });
-      const text = a.vars['on-bg'] || th.tokens.ink, mute = a.vars['on-bg-mute'] || th.tokens.mute;
-      assert.ok(L.contrast(text, hex) >= 4.5, `${n} ${hex} ink`);
-      assert.ok(L.contrast(mute, hex) >= 4.5, `${n} ${hex} mute`);
+      const p = { bgMode: 'solid', bgSolid: hex };
+      const first = L.appearance(th, p);
+      const a = L.appearance(th, { ...p, contrast: { key: first.colorKey, choice: 'fix' } });
+      assert.equal(a.issues.length, 0);
+      assert.ok(L.contrast(th.tokens.ink, backed(th, a, hex)) >= 4.5, `${n} ${hex} ink`);
+      assert.ok(L.contrast(th.tokens.mute, backed(th, a, hex)) >= 4.5, `${n} ${hex} mute`);
+    }
+  }
+});
+
+test('appearance: theme defaults need no prompt and still give gradient and glow text a backing', () => {
+  for (const n of ['brand-light', 'brand-dark', 'frost', 'aurora']) {
+    const th = readTheme(n);
+    for (const bg of [{ bgMode: 'gradient' }, { bgMode: 'glow' }, {}]) {
+      const a = L.appearance(th, bg);
+      assert.deepEqual(a.issues, [], n);
+      if (a.layer.mode !== 'solid') assert.ok(parseInt(a.vars['ga-bg'], 10) >= 35, `${n} ${a.layer.mode}`);
     }
   }
 });
 
 test('appearance: gradient is checked at both ends', () => {
   const th = readTheme('brand-light'); // dark text
-  const a = L.appearance(th, { bgMode: 'gradient', bgGradA: '#ffffff', bgGradB: '#000000' });
-  assert.match(a.layer.background, /^linear-gradient\(180deg, #ffffff, #000000\)$/);
-  for (const end of ['#ffffff', '#000000']) assert.ok(L.contrast(a.vars['on-bg'], end) >= 4.5 || a.warnings.length);
+  const p = { bgMode: 'gradient', bgGradA: '#ffffff', bgGradB: '#000000' };
+  const first = L.appearance(th, p);
+  assert.match(first.layer.background, /^linear-gradient\(180deg, #ffffff, #000000\)$/);
+  const a = L.appearance(th, { ...p, contrast: { key: first.colorKey, choice: 'fix' } });
+  for (const end of ['#ffffff', '#000000']) assert.ok(L.contrast(th.tokens.ink, backed(th, a, end)) >= 4.5, end);
   const easy = L.appearance(th, { bgMode: 'gradient', bgGradA: '#ffffff', bgGradB: '#e0f0f0' });
-  assert.equal(easy.vars['on-bg'], undefined);
+  assert.deepEqual(easy.issues, []);
 });
 
 test('appearance: image uses tint (default 70) and blur; low tint warns; bad names ignored', () => {
@@ -316,68 +364,96 @@ test('appearance: accent sets readable ink on it and warns when weak on the them
   assert.equal(L.appearance(readTheme('brand-light'), { accent: 'red; x' }).vars.accent, undefined);
 });
 
-// ── Board columns ───────────────────────────────────────────────────────────
+// ── Board columns (Board and Plan are one view) ─────────────────────────────
 // 2026-12-07 is a Monday.
-const keys = (day, o) => L.boardColumns(L.parse(day), o).map((c) => c.key);
+const keys = (day, o, wk) => L.boardColumns(L.parse(day), wk && L.parse(wk), o).map((c) => c.key);
 
-test('board columns on Monday: Today..Fri, weekend hidden, Later, No date', () => {
-  assert.deepEqual(keys('2026-12-07'), ['overdue', 'today', 'tomorrow', 'd:2026-12-09', 'd:2026-12-10', 'd:2026-12-11', 'later', 'nodate']);
+test('board columns on Monday: Overdue, Today..Fri, weekend hidden, Later', () => {
+  assert.deepEqual(keys('2026-12-07'), ['overdue', 'today', 'tomorrow', 'd:2026-12-09', 'd:2026-12-10', 'd:2026-12-11', 'later']);
 });
 
-test('board columns on Thursday, Friday, Sunday', () => {
-  assert.deepEqual(keys('2026-12-10'), ['overdue', 'today', 'tomorrow', 'later', 'nodate']);
-  assert.deepEqual(keys('2026-12-11'), ['overdue', 'today', 'later', 'nodate']);
-  assert.deepEqual(keys('2026-12-13'), ['overdue', 'today', 'later', 'nodate']);
+test('current week omits past weekdays', () => {
+  assert.deepEqual(keys('2026-12-10'), ['overdue', 'today', 'tomorrow', 'later']);
+  assert.deepEqual(keys('2026-12-11'), ['overdue', 'today', 'later']);
+  assert.deepEqual(keys('2026-12-13'), ['overdue', 'today', 'later']);
 });
 
 test('weekend rule: shown with tasks or with the toggle, never for past days', () => {
-  assert.deepEqual(keys('2026-12-07', { dues: new Set(['2026-12-12']) }).slice(-4), ['d:2026-12-11', 'd:2026-12-12', 'later', 'nodate']);
-  assert.deepEqual(keys('2026-12-07', { weekend: true }).slice(-5), ['d:2026-12-11', 'd:2026-12-12', 'd:2026-12-13', 'later', 'nodate']);
-  assert.deepEqual(keys('2026-12-13', { weekend: true }), ['overdue', 'today', 'later', 'nodate']); // Sunday: Sat is past
-  assert.deepEqual(keys('2026-12-12', { weekend: true }), ['overdue', 'today', 'tomorrow', 'later', 'nodate']); // Saturday: today and Sunday
-  assert.deepEqual(keys('2026-12-12'), ['overdue', 'today', 'later', 'nodate']); // today always shows, empty Sunday does not
-  assert.deepEqual(keys('2026-12-12', { dues: new Set(['2026-12-13']) }), ['overdue', 'today', 'tomorrow', 'later', 'nodate']);
+  assert.deepEqual(keys('2026-12-07', { dues: new Set(['2026-12-12']) }).slice(-3), ['d:2026-12-11', 'd:2026-12-12', 'later']);
+  assert.deepEqual(keys('2026-12-07', { weekend: true }).slice(-4), ['d:2026-12-11', 'd:2026-12-12', 'd:2026-12-13', 'later']);
+  assert.deepEqual(keys('2026-12-13', { weekend: true }), ['overdue', 'today', 'later']);
+  assert.deepEqual(keys('2026-12-12', { weekend: true }), ['overdue', 'today', 'tomorrow', 'later']);
+  assert.deepEqual(keys('2026-12-12'), ['overdue', 'today', 'later']);
+  assert.deepEqual(keys('2026-12-12', { dues: new Set(['2026-12-13']) }), ['overdue', 'today', 'tomorrow', 'later']);
 });
 
-test('Later starts the following Monday, whatever today is', () => {
-  for (const [day, from] of [['2026-12-07', '2026-12-14'], ['2026-12-10', '2026-12-14'], ['2026-12-13', '2026-12-14'], ['2026-12-14', '2026-12-21']]) {
-    assert.equal(L.boardColumns(L.parse(day)).find((c) => c.key === 'later').from, from, day);
-  }
+test('next week: Mon-Fri as d:date, Overdue still pinned, Today and Tomorrow keys only on those dates', () => {
+  assert.deepEqual(keys('2026-12-07', {}, '2026-12-14'), ['overdue', 'd:2026-12-14', 'd:2026-12-15', 'd:2026-12-16', 'd:2026-12-17', 'd:2026-12-18', 'later']);
+  assert.deepEqual(keys('2026-12-13', {}, '2026-12-14'), ['overdue', 'tomorrow', 'd:2026-12-15', 'd:2026-12-16', 'd:2026-12-17', 'd:2026-12-18', 'later']);
 });
 
-test('hiding Later / No date drops both columns', () => {
+test('week can not be before the current week', () => {
+  const t = L.parse('2026-12-10');
+  assert.equal(L.iso(L.clampWeek(L.parse('2026-11-30'), t)), '2026-12-07');
+  assert.equal(L.iso(L.clampWeek(L.parse('2026-12-16'), t)), '2026-12-14');
+  assert.equal(L.iso(L.clampWeek(t, t)), '2026-12-07');
+  assert.deepEqual(keys('2026-12-10', {}, '2026-11-02'), ['overdue', 'today', 'tomorrow', 'later']);
+});
+
+test('Later starts after the viewed week and holds After this week and No date; Before only on a later week', () => {
+  const later = (wk) => L.boardColumns(L.parse('2026-12-10'), wk && L.parse(wk), {}).find((c) => c.key === 'later');
+  assert.equal(later().from, '2026-12-14');
+  assert.deepEqual(later().sections, ['later', 'nodate']);
+  assert.equal(later('2026-12-14').from, '2026-12-21');
+  assert.deepEqual(later('2026-12-14').sections, ['later', 'nodate', 'before']);
+});
+
+test('Overdue and Later can each be switched off', () => {
   assert.deepEqual(keys('2026-12-07', { showLater: false }), ['overdue', 'today', 'tomorrow', 'd:2026-12-09', 'd:2026-12-10', 'd:2026-12-11']);
+  assert.ok(!keys('2026-12-07', { showOverdue: false }).includes('overdue'));
+  assert.equal(keys('2026-12-07', { showOverdue: true })[0], 'overdue');
+  assert.equal(keys('2026-12-07', {})[0], 'overdue');
 });
 
-test('boardKey puts every due date in exactly one existing column', () => {
+test('boardKey puts every due date in exactly one section, for any week viewed', () => {
   const today = L.parse('2026-12-10'); // Thursday
   assert.equal(L.boardKey(null, today), 'nodate');
   assert.equal(L.boardKey('2026-12-09', today), 'overdue');
   assert.equal(L.boardKey('2026-12-10', today), 'today');
   assert.equal(L.boardKey('2026-12-11', today), 'tomorrow');
-  assert.equal(L.boardKey('2026-12-12', today), 'd:2026-12-12');
   assert.equal(L.boardKey('2026-12-13', today), 'd:2026-12-13');
   assert.equal(L.boardKey('2026-12-14', today), 'later');
-  assert.equal(L.boardKey('2027-03-01', today), 'later');
-  // Sunday: tomorrow is Monday, which is Later
-  assert.equal(L.boardKey('2026-12-14', L.parse('2026-12-13')), 'later');
-  // every date for 60 days has a column when weekend is shown
-  for (let i = -5; i < 60; i++) {
-    const d = L.iso(L.add(today, i));
-    const cols = new Set(L.boardColumns(today, { weekend: true }).map((c) => c.key));
-    assert.ok(cols.has(L.boardKey(d, today)), d);
+  assert.equal(L.boardKey('2026-12-14', L.parse('2026-12-13')), 'later');   // Sunday: Monday is after the viewed week
+  const next = L.parse('2026-12-14');
+  assert.equal(L.boardKey('2026-12-09', today, next), 'overdue');     // overdue is pinned on every week
+  assert.equal(L.boardKey('2026-12-11', today, next), 'before');
+  assert.equal(L.boardKey('2026-12-15', today, next), 'd:2026-12-15');
+  assert.equal(L.boardKey('2026-12-21', today, next), 'later');
+  for (let w = 0; w < 5; w++) {
+    const wk = L.add(L.monday(today), 7 * w);
+    const cols = L.boardColumns(today, wk, { weekend: true });
+    const have = new Set(cols.map((c) => c.key));
+    for (let i = -5; i < 70; i++) {
+      const k = L.boardKey(L.iso(L.add(today, i)), today, wk);
+      assert.ok(have.has(L.columnOf(k)), `${w} ${i} ${k}`);
+      if (k !== 'overdue' && k !== 'later' && k !== 'before') assert.ok(i >= 0);
+    }
+    assert.ok(have.has(L.columnOf(L.boardKey(null, today, wk))));
   }
 });
 
-test('dropping on a column sets its date', () => {
+test('dropping sets the date: day, After this week, No date clears, Before and Overdue take no drops', () => {
   const today = L.parse('2026-12-07');
-  const col = (k) => L.boardColumns(today, { weekend: true }).find((c) => c.key === k);
-  assert.equal(L.dueForColumn(col('today'), today), '2026-12-07');
-  assert.equal(L.dueForColumn(col('tomorrow'), today), '2026-12-08');
-  assert.equal(L.dueForColumn(col('d:2026-12-10'), today), '2026-12-10');
-  assert.equal(L.dueForColumn(col('nodate'), today), null);
-  assert.equal(L.dueForColumn(col('overdue'), today), undefined);
-  assert.ok(L.dueForColumn(col('later'), today) >= '2026-12-14');
+  const col = (k, wk) => L.boardColumns(today, wk && L.parse(wk), { weekend: true }).find((c) => c.key === k);
+  assert.equal(L.dueForColumn(col('today')), '2026-12-07');
+  assert.equal(L.dueForColumn(col('tomorrow')), '2026-12-08');
+  assert.equal(L.dueForColumn(col('d:2026-12-10')), '2026-12-10');
+  assert.equal(L.dueForColumn(col('later'), 'nodate'), null);
+  assert.equal(L.dueForColumn(col('later'), 'later'), '2026-12-14');
+  assert.equal(L.dueForColumn(col('later', '2026-12-14'), 'later'), '2026-12-21');
+  assert.equal(L.dueForColumn(col('later', '2026-12-14'), 'before'), undefined);
+  assert.equal(L.dueForColumn(col('overdue')), undefined);
+  assert.equal(L.dueForColumn(col('d:2026-12-15', '2026-12-14')), '2026-12-15');   // Later into a day of next week
 });
 
 // ── Owner counts equal what the views show (T15 regression) ─────────────────
@@ -426,30 +502,16 @@ test('every open task lands in exactly one board bucket, so chip counts match th
     const ids = Object.values(parts).flat().map((t) => t.id);
     assert.equal(new Set(ids).size, ids.length);          // never twice
     // every bucket key is a column that exists once weekend and Later are on
-    const keysOn = new Set(L.boardColumns(T0, { weekend: true }).map((c) => c.key));
-    for (const k of Object.keys(parts)) assert.ok(keysOn.has(k), k);
+    const keysOn = new Set(L.boardColumns(T0, T0, { weekend: true }).map((c) => c.key));
+    for (const k of Object.keys(parts)) assert.ok(keysOn.has(L.columnOf(k)), k);
   }
 });
 
 test('weekend tasks still show without the toggle (their column appears)', () => {
   const open = L.filterTasks(SAMPLE, { owner: 'Katie' }).filter((t) => !t.done);
   const dues = new Set(open.map((t) => t.due));
-  const keys = new Set(L.boardColumns(T0, { dues }).map((c) => c.key));
-  for (const k of Object.keys(L.partition(open, T0))) assert.ok(keys.has(k), k);
-});
-
-test('Plan lanes: every open task is in exactly one lane for any week shown', () => {
-  for (let w = -3; w <= 6; w++) {
-    const wk = L.add(L.monday(T0), 7 * w);
-    for (let d = -40; d <= 120; d += 3) {
-      const due = L.iso(L.add(T0, d));
-      const lane = L.planLane(due, wk, T0);
-      const week = [...Array(7)].map((_, i) => 'd:' + L.iso(L.add(wk, i)));
-      assert.ok(['overdue', 'before', 'later', ...week].includes(lane), `${w} ${due} ${lane}`);
-      if (lane.startsWith('d:')) assert.ok(due >= L.iso(T0));  // open past days live in Backlog, not twice
-    }
-    assert.equal(L.planLane(null, wk, T0), 'nodate');
-  }
+  const have = new Set(L.boardColumns(T0, T0, { dues }).map((c) => c.key));
+  for (const k of Object.keys(L.partition(open, T0))) assert.ok(have.has(L.columnOf(k)), k);
 });
 
 // ── Owner chips and the person header (T16) ─────────────────────────────────
@@ -788,43 +850,70 @@ test('mergeReady: needs 2 ticked names and a valid target', () => {
 
 // ── Board fits the window (item 7) ──────────────────────────────────────────
 const BT = new Date(2026, 11, 7); // Monday
-test('boardTracks: empty day columns collapse; Overdue, Later and No date never do', () => {
-  const cols = L.boardColumns(BT, { dues: new Set(), weekend: false, showLater: true });
-  const tr = L.boardTracks(cols, { overdue: 0, today: 2, later: 0, nodate: 0 }, new Set());
-  const c = Object.fromEntries(tr.map((t) => [t.key, t.collapsed]));
-  assert.equal(c.overdue, false);
-  assert.equal(c.today, false);
-  assert.equal(c.tomorrow, true);
-  assert.equal(c.later, false);
-  assert.equal(c.nodate, false);
+const colsOf = (o, wk) => L.boardColumns(BT, wk, o);
+const layout = (cols, counts, o) => L.boardTracks(cols, counts, o);
+const collapsedKeys = (lay) => lay.tracks.filter((t) => t.collapsed).map((t) => t.key);
+
+test('Expand week on: nothing collapses, however empty or narrow; board scrolls when it can not fit', () => {
+  const cols = colsOf({ weekend: true });
+  for (const width of [900, 1200, 2560]) {
+    const lay = layout(cols, {}, { width, gap: 12, expandWeek: true });
+    assert.deepEqual(collapsedKeys(lay), []);
+    assert.equal(lay.min, L.COL_MIN_PX);
+  }
+  assert.equal(layout(cols, {}, { width: 900, gap: 12, expandWeek: true }).scroll, true);
+  assert.equal(layout(cols, {}, { width: 2560, gap: 12, expandWeek: true }).scroll, false);
 });
 
-test('boardTracks: a column the user opened stays open; a column with a task is open', () => {
-  const cols = L.boardColumns(BT, { dues: new Set(), showLater: false });
-  const tr = L.boardTracks(cols, { today: 0, tomorrow: 0, 'd:2026-12-09': 1 }, new Set(['tomorrow']));
-  const c = Object.fromEntries(tr.map((t) => [t.key, t.collapsed]));
-  assert.equal(c.today, true);
-  assert.equal(c.tomorrow, false);
-  assert.equal(c['d:2026-12-09'], false);
+test('Expand week off: empty days collapse only when columns do not fit, furthest day first, Today never', () => {
+  const cols = colsOf({ weekend: true });            // overdue, 7 days, later = 9 columns
+  const counts = { today: 0 };
+  const wide = layout(cols, counts, { width: 2560, gap: 12, expandWeek: false });
+  assert.deepEqual(collapsedKeys(wide), []);          // fits: no rail even though all are empty
+  const tight = layout(cols, counts, { width: 1300, gap: 12, expandWeek: false });
+  const gone = collapsedKeys(tight);
+  assert.ok(gone.length > 0 && !gone.includes('today'));
+  assert.ok(!gone.includes('overdue') && !gone.includes('later'));
+  const days = cols.filter((c) => c.kind === 'day').map((c) => c.key);
+  const idx = gone.map((k) => days.indexOf(k)).sort((a, b) => a - b);
+  assert.deepEqual(idx, [...Array(idx.length)].map((_, i) => days.length - idx.length + i)); // a tail of the week
+  assert.equal(tight.scroll, false);
 });
 
-test('trackTemplate: rails are 56px, others share the width, a rail dragged over opens', () => {
-  const tr = [{ key: 'a', collapsed: false }, { key: 'b', collapsed: true }, { key: 'c', collapsed: true }];
-  assert.equal(L.trackTemplate(tr), 'minmax(200px,1fr) 56px 56px');
-  assert.equal(L.trackTemplate(tr, 'c'), 'minmax(200px,1fr) 56px minmax(200px,1fr)');
+test('Expand week off: a column with tasks or opened by the user is never collapsed', () => {
+  const cols = colsOf({});
+  const lay = layout(cols, { 'd:2026-12-11': 2 }, { width: 900, gap: 12, expandWeek: false, expanded: new Set(['tomorrow']) });
+  const gone = collapsedKeys(lay);
+  assert.ok(!gone.includes('d:2026-12-11') && !gone.includes('tomorrow') && !gone.includes('today'));
+});
+
+test('Expand week off: no horizontal scroll from 900px up with 1, 2 or 5 non-empty days, with and without weekend', () => {
+  for (const weekend of [false, true]) {
+    const cols = colsOf({ weekend });
+    const days = cols.filter((c) => c.kind === 'day').map((c) => c.key);
+    for (const nonEmpty of [1, 2, 5]) {
+      const counts = {}; days.slice(0, nonEmpty).forEach((k) => { counts[k] = 3; });
+      for (const width of [900, 1000, 1200, 1440, 2560]) {
+        if (weekend && nonEmpty === 5 && width < 1100) continue;   // 7 busy day columns + Overdue + Later need ~1050px at the floor
+        const lay = layout(cols, counts, { width, gap: 12, expandWeek: false });
+        assert.equal(lay.scroll, false, `${weekend} ${nonEmpty} ${width}`);
+        assert.ok(lay.min >= L.COL_FLOOR_PX && lay.min <= L.COL_MIN_PX);
+      }
+    }
+  }
+});
+
+test('trackTemplate: rails 56px, columns minmax(min, 560px) so leftover width is not stretched; a dragged-over rail opens', () => {
+  const lay = { min: 168, tracks: [{ key: 'a', collapsed: false }, { key: 'b', collapsed: true }, { key: 'c', collapsed: true }] };
+  assert.equal(L.trackTemplate(lay), 'minmax(168px,560px) 56px 56px');
+  assert.equal(L.trackTemplate(lay, 'c'), 'minmax(168px,560px) 56px minmax(168px,560px)');
 });
 
 test('a drop on a collapsed rail sets that day (the rail is a normal day column)', () => {
-  const cols = L.boardColumns(BT, { showLater: false });
+  const cols = colsOf({ showLater: false });
   const tomorrow = cols.find((c) => c.key === 'tomorrow');
-  assert.equal(L.boardTracks(cols, {}, new Set()).find((t) => t.key === 'tomorrow').collapsed, true);
-  assert.equal(L.dueForColumn(tomorrow, BT), '2026-12-08');
-});
-
-test('boardColumns: Overdue can be switched off, default on', () => {
-  assert.equal(L.boardColumns(BT, {})[0].key, 'overdue');
-  assert.equal(L.boardColumns(BT, { showOverdue: true })[0].key, 'overdue');
-  assert.ok(!L.boardColumns(BT, { showOverdue: false }).some((c) => c.key === 'overdue'));
+  assert.equal(collapsedKeys(layout(cols, {}, { width: 600, gap: 12, expandWeek: false })).includes('tomorrow'), true);
+  assert.equal(L.dueForColumn(tomorrow), '2026-12-08');
 });
 
 test('boardMode: phone layout below 900px; actions collapse under 240px columns', () => {
@@ -833,6 +922,63 @@ test('boardMode: phone layout below 900px; actions collapse under 240px columns'
   assert.equal(L.boardMode(390), 'narrow');
   assert.equal(L.actionsCollapsed(239), true);
   assert.equal(L.actionsCollapsed(240), false);
+});
+
+// ── Reassign wording ────────────────────────────────────────────────────────
+test('Reassign, several owners: step 1 asks which to replace, marks current owners, offers Add another owner', () => {
+  const t = { id: 'x', owners: ['Jason', 'Katie Pitz'] };
+  const s1 = L.reassignStep1(t);
+  assert.equal(s1.title, 'Replace which owner?');
+  assert.deepEqual(s1.names, ['Jason', 'Katie Pitz']);
+  assert.equal(s1.mark, 'current');
+  assert.equal(s1.extra.label, 'Add another owner');
+  assert.equal(L.reassignTitle(t, 'replace', 'Katie Pitz'), 'Reassign Katie Pitz to…');
+  assert.equal(L.reassignTitle(t, 'add'), 'Add another owner');
+});
+
+test('Reassign, one owner: no step 1, straight to the new name; Assign keeps its title', () => {
+  const t = { id: 'x', owners: ['Pat'] };
+  assert.equal(L.reassignStep1(t), null);
+  assert.equal(L.reassignTitle(t, 'set'), 'Reassign Pat to…');
+  assert.equal(L.reassignStep1({ id: 'x', owners: ['Unassigned'] }), null);
+  assert.equal(L.reassignTitle({ id: 'x', owners: ['Unassigned'] }, 'set'), 'Assign to…');
+});
+
+// ── Initials circles ────────────────────────────────────────────────────────
+test('personHue is stable, ignores case and spacing, stays in the palette', () => {
+  assert.equal(L.personHue('Katie Pitz'), L.personHue('  katie   PITZ '));
+  assert.equal(L.personHue('Katie Pitz'), L.personHue('Katie Pitz'));
+  const seen = new Set();
+  for (const n of ['Katie Pitz', 'Jason', 'Lexi', 'Jonathan', 'Kate P', 'Marty', 'Mary', 'Eduardo', 'Katy', 'Core team', 'Pat', 'Quinn']) {
+    const h = L.personHue(n);
+    assert.ok(Number.isInteger(h) && h >= 1 && h <= L.AV_COUNT, n);
+    seen.add(h);
+  }
+  assert.ok(seen.size >= 5, 'names spread over the palette');
+});
+
+test('initials: first and last word, one letter for a single name', () => {
+  assert.equal(L.initials('Katie Pitz'), 'KP');
+  assert.equal(L.initials('jason'), 'J');
+  assert.equal(L.initials('Mary Jo Smith'), 'MS');
+  assert.equal(L.initials('  '), '?');
+});
+
+test('initials circle colors are AA in every theme (text on circle, circle on card and panel)', () => {
+  const fb = CSS_FALLBACK();
+  for (const n of fs.readdirSync(THEME_DIR).filter((f) => f.endsWith('.json')).map((f) => f.replace('.json', ''))) {
+    const th = readTheme(n), dark = th.scheme === 'dark';
+    const pick = (v) => { const m = v.match(/light-dark\((#[0-9a-f]{6}),(#[0-9a-f]{6})\)/i); return m ? m[dark ? 2 : 1] : v; };
+    const ink = pick(fb['av-ink']);
+    for (let i = 1; i <= L.AV_COUNT; i++) {
+      const bg = pick(fb['av-' + i]);
+      assert.ok(L.contrast(ink, bg) >= 4.5, `${n} av-${i} initials ${L.contrast(ink, bg).toFixed(2)}`);
+      for (const surf of ['card', 'panel']) {
+        const c = L.contrast(bg, th.tokens[surf]);
+        assert.ok(c === null || c >= 3, `${n} av-${i} on ${surf} ${c}`);
+      }
+    }
+  }
 });
 
 // ── Glass themes (item 8) ───────────────────────────────────────────────────
