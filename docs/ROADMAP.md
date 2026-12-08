@@ -99,11 +99,11 @@ From the dashboard's HANDOFF.md, if nothing has looked wrong since the deploy:
 
 ## Phase 3: Email-to-Joplin triage agent
 
-**Goal.** Each morning, the previous day's email across the three mailboxes becomes short per-thread summaries, each with a suggested Joplin notebook, that Jason can file ("park") or ignore from the dashboard. It replaces the old Python Gmail script.
+**Goal.** Each morning, the previous day's email across the two mailboxes becomes short per-thread summaries, each with a suggested Joplin notebook, that Jason can file ("park") or ignore from the dashboard. It replaces the old Python Gmail script.
 
 **Requirements already set:**
 
-- Mailboxes: fractional MedTech (jason@medtechcto.com), OrthoPreserve (Gmail), MedHive.
+- Mailboxes: fractional MedTech (jason@medtechcto.com) and OrthoPreserve (Gmail). MedHive mail is out of scope: it stays in the MedHive Microsoft 365 tenant and never comes into this system.
 - Per-thread summary written like an assistant's note, not a raw dump.
 - Notebook routing is suggested and learns from what Jason picks.
 - "Park" files the thread note into the chosen notebook. Later mail on a parked thread sometimes appends to the existing note instead of making a new one.
@@ -119,7 +119,6 @@ From the dashboard's HANDOFF.md, if nothing has looked wrong since the deploy:
 
 **Decisions needed before building:**
 
-- **MedHive mail.** It's a Microsoft 365 tenant. Pulling company mail into a home server may need MedHive's OK and an app registration in their tenant. Decide whether MedHive is in scope or stays out.
 - **Which model summarizes.** Local (Ollama on the laptop or server) keeps client mail off third-party APIs; a hosted model summarizes better. OrthoPreserve and other client mail argue for local or for a provider covered by your agreements. Bedrock stays reserved for Georgia Tech work.
 - **Where it runs.** On the media server next to the dashboard, as a scheduled container, with OAuth refresh tokens in a 600-mode env or secrets file outside git.
 - **Retention.** Whether digest notes are deleted after parking or kept as a log.
