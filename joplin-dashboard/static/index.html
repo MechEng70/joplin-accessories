@@ -114,22 +114,42 @@
       <span class="sheetbtns"><button class="chip primary" id="ppldone">Done</button></span>
     </header>
     <p class="sample" id="pplmsg"></p>
-    <h3 class="sub">Merge names</h3>
-    <p class="sample">Tick the names that mean one person, then say who they become. Every task that names them is rewritten in Joplin. You see a preview first, and can undo the last merge.</p>
-    <input type="search" id="pplSearch" class="psearch" maxlength="60" autocomplete="off" placeholder="Search people" aria-label="Search people">
-    <div class="plist pplist" id="pplMerge" role="group" aria-label="Names to merge"></div>
-    <label class="fld">Merge into<input type="text" id="pplTo" maxlength="60" autocomplete="off" list="pplNames" placeholder="Name they become"></label>
-    <datalist id="pplNames"></datalist>
-    <div class="apwarn" id="pplErr" role="alert"></div>
-    <p><button class="chip primary" id="pplPreview" disabled>Preview merge</button></p>
-    <div id="pplUndo" hidden>
-      <h3 class="sub">Last merge</h3>
-      <p class="sample" id="pplUndoTxt"></p>
-      <p><button class="chip" id="pplUndoBtn">Undo last merge</button></p>
+    <span class="seg" id="pplTabs" role="group" aria-label="People"><button data-v="merge" aria-pressed="true">Merge</button><button data-v="hide" aria-pressed="false">Hide</button></span>
+    <div id="pplPaneMerge">
+      <p class="sample">Tick two or more names that are the same person. Every task that names them is rewritten in Joplin. You choose the final name next, then see a preview before anything is written. The last merge can be undone.</p>
+      <div class="nltools"><input type="search" id="pplSearch" class="psearch" maxlength="60" autocomplete="off" placeholder="Search people" aria-label="Search people to merge"><span class="seg nsort" role="group" aria-label="Sort names"><button data-v="az">A–Z</button><button data-v="count">Most tasks</button></span></div>
+      <div class="tickrow" id="pplTicked" aria-label="Ticked names"></div>
+      <div class="nlwrap"><div class="plist nlscroll" id="pplMerge" role="group" aria-label="Names to merge"></div><nav class="jump" id="pplMergeJ" aria-label="Jump to letter"></nav></div>
+      <p><button class="chip primary" id="pplGo" disabled>Merge names…</button></p>
+      <div id="pplUndo" hidden>
+        <h3 class="sub">Last merge</h3>
+        <p class="sample" id="pplUndoTxt"></p>
+        <p><button class="chip" id="pplUndoBtn">Undo last merge</button></p>
+      </div>
     </div>
-    <h3 class="sub">Hide from the chips</h3>
-    <p class="sample">A hidden person is left off the owner chips and the People tab. Their tasks still show in every other view.</p>
-    <div class="plist pplist" id="pplHide" role="group" aria-label="Hidden people"></div>
+    <div id="pplPaneHide" hidden>
+      <p class="sample">A hidden person is left off the owner chips and the People tab. Their tasks still show in every other view. Tap a name to hide or show it.</p>
+      <div class="nltools"><input type="search" id="pplHideSearch" class="psearch" maxlength="60" autocomplete="off" placeholder="Search people" aria-label="Search people to hide"><span class="seg nsort" role="group" aria-label="Sort names"><button data-v="az">A–Z</button><button data-v="count">Most tasks</button></span></div>
+      <div class="nlwrap"><div class="plist nlscroll" id="pplHide" role="group" aria-label="Hidden people"></div><nav class="jump" id="pplHideJ" aria-label="Jump to letter"></nav></div>
+    </div>
+  </section>
+</div>
+
+<div class="sheetwrap" id="mgsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="mgh">
+    <header>
+      <h2 id="mgh">Merge names</h2>
+      <span class="sheetbtns"><button class="chip" id="mgcancel">Cancel</button><button class="chip primary" id="mgpreview" disabled>Preview</button></span>
+    </header>
+    <h3 class="sub">Merge into</h3>
+    <div class="radios" id="mgTargets"></div>
+    <h3 class="sub">Where</h3>
+    <div class="radios">
+      <label class="rd"><input type="radio" name="mgscope" value="all"> All notebooks</label>
+      <label class="rd"><input type="radio" name="mgscope" value="nb"> Only in:</label>
+    </div>
+    <div class="plist" id="mgNbs" role="group" aria-label="Notebooks"></div>
+    <div class="apwarn" id="mgErr" role="alert"></div>
   </section>
 </div>
 
@@ -141,11 +161,15 @@
     </header>
     <p class="sample" id="asub"></p>
     <input type="search" id="aSearch" class="psearch" maxlength="60" autocomplete="off" placeholder="Search people" aria-label="Search people">
-    <div class="plist" id="aList" role="group" aria-label="People"></div>
-    <button class="chip" id="aMore" type="button" hidden aria-expanded="false"></button>
-    <div class="plist" id="aRest" role="group" aria-label="Everyone else" hidden></div>
+    <div class="nltools" id="aTools"><span class="seg nsort" role="group" aria-label="Sort names"><button data-v="az">A–Z</button><button data-v="count">Most tasks</button></span></div>
+    <div class="nlwrap"><div class="nlscroll" id="aScroll">
+      <div class="plist" id="aList" role="group" aria-label="People"></div>
+      <button class="chip" id="aMore" type="button" hidden aria-expanded="false"></button>
+      <div class="plist" id="aRest" role="group" aria-label="Everyone else" hidden></div>
+    </div><nav class="jump" id="aJump" aria-label="Jump to letter"></nav></div>
     <label class="fld">New name…<input type="text" id="aNew" maxlength="60" autocomplete="off" placeholder="New name…"></label>
     <div class="apwarn" id="aErr" role="alert"></div>
+    <div class="simbox" id="aSim" hidden></div>
   </section>
 </div>
 

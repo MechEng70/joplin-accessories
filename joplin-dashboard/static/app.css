@@ -387,9 +387,25 @@ h3.sub small{font-weight:500}
 .pbtn{border:var(--border-w) solid var(--rule);background:var(--card);border-radius:var(--radius-ctl);min-height:44px;padding:0 12px;text-align:left;font-size:15px}
 .psearch{width:100%;min-height:44px;margin:4px 0 8px;padding:0 12px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--card);color:var(--ink);font-size:15px}
 #aMore{margin:8px 0}
-.pplist{max-height:240px;overflow:auto}
-.pplist .pbtn .num{opacity:.7;margin-left:6px}
+.nltools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.nltools .psearch{flex:1;min-width:140px;width:auto;margin:0}
+.nlwrap{display:flex;gap:4px;align-items:stretch}
+.nlscroll{flex:1;min-width:0;max-height:min(300px,45vh);overflow:auto;position:relative}
+.jump{display:flex;flex-direction:column;justify-content:space-between;max-height:min(300px,45vh);font-size:11px}
+.jump button{border:0;background:none;color:var(--accent);flex:1;min-width:24px;padding:0;line-height:1;font-weight:600}
+.jump button:disabled{opacity:.3}
+.pbtn{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.pbtn .num{opacity:.75;font-size:13px;white-space:nowrap}
+.tickrow{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;min-height:4px}
+.radios{display:grid;gap:4px;margin:4px 0}
+.rd{display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px}
+.rd input[type=text]{flex:1;min-height:40px;padding:0 10px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--card);color:var(--ink);font-size:15px}
+.simbox{margin:8px 0;padding:10px 12px;border:var(--border-w) solid var(--accent);border-radius:var(--radius-ctl)}
+.simbox .chip{margin:4px 6px 0 0}
+.chk label{display:flex;gap:8px;align-items:flex-start}
+ul.chk{list-style:none;padding-left:0}
 #pplUndo,.sheet .sub{margin-top:14px}
+#pplTabs{margin:6px 0 10px}
 .pbtn[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .nlist{margin:6px 0 12px;padding-left:20px}
 .nlist li{margin:4px 0;overflow-wrap:anywhere}

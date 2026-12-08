@@ -467,18 +467,50 @@
   // pickPerson resolves to a name, or null when cancelled. Used by Assign… and Assign all.
   let pickDone = null, pickSel = '';
   const ADD = '\u0001add';
-  let pickLists = { near: [], rest: [] }, pickExpanded = false;
-  const pbtn = (n) => `<button class="pbtn" data-p="${esc(n)}" aria-pressed="${n === pickSel}">${n === ADD ? 'Add a person' : esc(n)}</button>`;
+  // Shared by the picker, Merge and Hide: order, rows with "open · total", A to Z jump bar.
+  const nameSort = () => P.nsort || 'az';
+  const letterAttr = (n) => L.letterOf(n);
+  const nameRow = (n, pressed) => `<button class="pbtn" data-n="${esc(n.name)}" data-l="${letterAttr(n.name)}" aria-pressed="${pressed}"><span class="pn">${esc(n.name)}</span>${n.noStats ? '' : `<span class="num">${n.hidden ? 'Hidden · ' : ''}${n.open} · ${n.total}</span>`}</button>`;
+  const filterNames = (items, q) => { const k = String(q || '').trim().toLowerCase(); return k ? items.filter((i) => i.name.toLowerCase().includes(k)) : items; };
+  function paintJump(nav, items) {
+    nav.innerHTML = L.jumpBar(items).map((j) => `<button type="button" data-j="${j.letter}" aria-label="Jump to ${j.letter}"${j.has ? '' : ' disabled'}>${j.letter}</button>`).join('');
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.jump button[data-j]');
+    if (!b || b.disabled) return;
+    const sc = b.closest('.nlwrap').querySelector('.nlscroll');
+    const el = [...sc.querySelectorAll('[data-l]')].find((x) => x.dataset.l === b.dataset.j && x.offsetParent);
+    if (el) sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+  });
+  function paintSortTools() { document.querySelectorAll('.nsort button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === nameSort())); }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.nsort button');
+    if (!b) return;
+    P.nsort = b.dataset.v; saveP(); paintSortTools();
+    if (!$('asheet').hidden) pickDraw();
+    if (!$('pplsheet').hidden) paintPeople();
+  });
+
+  // Owner stats for every name, me included.
+  const ownerStats = () => L.peopleList(S.tasks, null, [], [], ownerStatsRaw());
+  const ownerStatsRaw = () => (S.data && S.data.owner_stats) || null;
+
+  let pickLists = { near: [], rest: [] }, pickExpanded = false, pickNames = false, pickSim = null;
   function pickDraw() {
-    const q = $('aSearch').value.trim();
-    const near = L.searchNames(pickLists.near, q), rest = L.searchNames(pickLists.rest, q);
-    const showRest = (pickExpanded || !!q) && rest.length > 0;
-    $('aList').innerHTML = near.map(pbtn).join('') || (q && !rest.length ? '<p class="sample">No match. Type a new name below.</p>' : '');
-    $('aRest').innerHTML = rest.map(pbtn).join('');
+    const q = $('aSearch').value;
+    const sortIt = (a) => L.sortNames(a, nameSort());
+    const nearAll = pickLists.near, me = nearAll.filter((i) => i.name === ME), others = sortIt(nearAll.filter((i) => i.name !== ME));
+    const near = filterNames(pickNames ? nearAll : [...me, ...others], q), rest = filterNames(sortIt(pickLists.rest), q);
+    const showRest = (pickExpanded || !!q.trim()) && rest.length > 0;
+    const row = (n) => n.name === ADD ? `<button class="pbtn" data-n="${esc(n.name)}" aria-pressed="${n.name === pickSel}"><span class="pn">Add a person</span></button>` : nameRow(n, n.name === pickSel);
+    $('aList').innerHTML = near.map(row).join('') || (q.trim() && !rest.length ? '<p class="sample">No match. Type a new name below.</p>' : '');
+    $('aRest').innerHTML = rest.map(row).join('');
     $('aRest').hidden = !showRest;
-    $('aMore').hidden = !pickLists.rest.length || !!q;
+    $('aMore').hidden = !pickLists.rest.length || !!q.trim();
     $('aMore').textContent = `Everyone else (${pickLists.rest.length})…`;
     $('aMore').setAttribute('aria-expanded', pickExpanded);
+    $('aJump').hidden = pickNames;
+    if (!pickNames) paintJump($('aJump'), [...near, ...(showRest ? rest : [])]);
   }
   // names: an exact list (no search, no scoping). scope: the tasks being assigned, to put their notebook's people first.
   function pickPerson({ title, sub, names, noNew, scope }) {
@@ -487,11 +519,21 @@
     $('aNew').value = '';
     $('aSearch').value = '';
     $('aErr').textContent = '';
+    $('aSim').hidden = true;
     pickSel = '';
     pickExpanded = false;
+    pickNames = !!names;
     $('aNew').parentElement.hidden = !!noNew;
-    $('aSearch').hidden = !!names;
-    pickLists = names ? { near: names, rest: [] } : L.pickerPeople(S.tasks, scope || [], ME, hiddenOwners());
+    $('aSearch').hidden = pickNames;
+    $('aTools').hidden = pickNames;
+    if (names) pickLists = { near: names.map((name) => ({ name, noStats: true })), rest: [] };
+    else {
+      const st = new Map(ownerStats().map((x) => [x.name, x]));
+      const item = (name) => st.get(name) || { name, open: 0, total: 0 };
+      const r = L.pickerPeople(S.tasks, scope || [], ME, hiddenOwners());
+      pickLists = { near: r.near.map(item), rest: r.rest.map(item) };
+    }
+    paintSortTools();
     pickDraw();
     $('adone').disabled = true;
     $('asheet').hidden = false;
@@ -502,19 +544,46 @@
   function closePick(v) { $('asheet').hidden = true; const r = pickDone; pickDone = null; if (r) r(v); }
   const pickChoice = () => ($('aNew').value.trim() ? $('aNew').value : pickSel);
   function pickRefresh() {
-    $('asheet').querySelectorAll('.pbtn').forEach((b) => b.setAttribute('aria-pressed', !$('aNew').value.trim() && b.dataset.p === pickSel));
+    $('asheet').querySelectorAll('.pbtn').forEach((b) => b.setAttribute('aria-pressed', !$('aNew').value.trim() && b.dataset.n === pickSel));
     $('adone').disabled = !pickChoice().trim();
     $('aErr').textContent = '';
+    $('aSim').hidden = true;
   }
-  $('asheet').addEventListener('click', (e) => { const b = e.target.closest('#aList .pbtn, #aRest .pbtn'); if (b) { pickSel = b.dataset.p; $('aNew').value = ''; pickRefresh(); } });
+  $('asheet').addEventListener('click', (e) => {
+    const b = e.target.closest('#aList .pbtn, #aRest .pbtn');
+    if (b) { pickSel = b.dataset.n; $('aNew').value = ''; pickRefresh(); }
+    if (e.target === $('asheet')) closePick(null);
+  });
   $('aMore').onclick = () => { pickExpanded = !pickExpanded; pickDraw(); };
   $('aSearch').oninput = pickDraw;
   $('aNew').oninput = pickRefresh;
   $('acancel').onclick = () => closePick(null);
-  $('asheet').addEventListener('click', (e) => { if (e.target === $('asheet')) closePick(null); });
+
+  // A typed name that looks like someone we already have: ask before creating a near-duplicate.
+  function showSimilar(name, sims) {
+    const tasks = (n) => plural(n.total, 'task');
+    pickSim = { name, sims };
+    $('aSim').innerHTML = `<p><b>${esc(name)}</b> looks like ${sims.slice(0, 3).map((x) => `<b>${esc(x.name)}</b> (${tasks(x)})`).join(', ')}.</p>
+      ${sims.slice(0, 3).map((x, i) => `<button class="chip" data-sim="use" data-i="${i}">Use ${esc(x.name)}</button>`).join('')}
+      <button class="chip" data-sim="anyway">Use ${esc(name)} anyway</button>
+      ${canWrite() ? '<button class="chip" data-sim="merge">Merge…</button>' : ''}`;
+    $('aSim').hidden = false;
+  }
+  $('aSim').onclick = (e) => {
+    const b = e.target.closest('[data-sim]');
+    if (!b || !pickSim) return;
+    const { name, sims } = pickSim;
+    if (b.dataset.sim === 'use') closePick(sims[+b.dataset.i].name);
+    else if (b.dataset.sim === 'anyway') closePick(name);
+    else { closePick(null); openMergeFlow({ ticked: [name, ...sims.map((x) => x.name)], scopeNb: S.nb }); }
+  };
   $('adone').onclick = () => {
     const c = L.checkOwnerName(pickChoice());
     if (!c.ok) { $('aErr').textContent = c.error; return; }
+    if ($('aNew').value.trim() && !pickNames) {
+      const sims = L.similarOwners(c.name, ownerStats());
+      if (sims.length) return showSimilar(c.name, sims);
+    }
     closePick(c.name);
   };
 
@@ -534,20 +603,27 @@
     change([{ task: t, op: 'owner', owner: name, mode, old }], mode === 'add' ? 'Added ' + name : (kind === 'assign' ? 'Assigned to ' : 'Reassigned to ') + name);
   }
 
-  // A confirm sheet that runs in three steps: confirm, progress, result. Reused by merge later.
-  let confirmResolve = null;
-  function openConfirm({ title, bodyHTML, okLabel }) {
+  // A confirm sheet that runs in three steps: confirm, progress, result. With keepOpen the sheet stays
+  // up after Confirm so progress and the result can be seen; Done (or Cancel before) closes it.
+  let confirmResolve = null, confirmKeep = false, confirmPhase = 'ask';
+  function openConfirm({ title, bodyHTML, okLabel, keepOpen }) {
     $('ch').textContent = title;
     $('cbody').innerHTML = bodyHTML;
     $('cok').textContent = okLabel;
     $('cok').disabled = false; $('ccancel').hidden = false;
+    confirmKeep = !!keepOpen; confirmPhase = 'ask';
     $('csheet').hidden = false;
     return new Promise((resolve) => { confirmResolve = resolve; });
   }
-  const confirmProgress = (html) => { $('cbody').innerHTML = html; $('cok').disabled = true; $('ccancel').hidden = true; };
-  const confirmResult = (html) => { $('cbody').innerHTML = html; $('cok').textContent = 'Done'; $('cok').disabled = false; $('ccancel').hidden = true; };
-  function closeConfirm(v) { $('csheet').hidden = true; const r = confirmResolve; confirmResolve = null; if (r) r(v); }
-  $('cok').onclick = () => closeConfirm(true);
+  const confirmProgress = (html) => { $('cbody').innerHTML = html; $('cok').disabled = true; $('ccancel').hidden = true; confirmPhase = 'busy'; };
+  const confirmResult = (html) => { $('cbody').innerHTML = html; $('cok').textContent = 'Done'; $('cok').disabled = false; $('ccancel').hidden = true; confirmPhase = 'done'; };
+  function closeConfirm(v) { $('csheet').hidden = true; $('cbody').onchange = null; const r = confirmResolve; confirmResolve = null; if (r) r(v); }
+  $('cok').onclick = () => {
+    if (confirmKeep && confirmPhase === 'ask') {
+      confirmPhase = 'busy'; $('cok').disabled = true; $('ccancel').hidden = true;
+      const r = confirmResolve; confirmResolve = null; if (r) r(true);
+    } else closeConfirm(true);
+  };
   $('ccancel').onclick = () => closeConfirm(false);
 
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -565,6 +641,7 @@
     const ex = plan.examples.map((x) => `<div class="exl"><del>${esc(x.old)}</del><ins>${esc(x.new)}</ins></div>`).join('');
     const swaps = reassign.slice(0, 5).map((r) => `<li>${esc(r.task.title)}<br><span class="sample">${esc(r.from.join(' & '))} → ${esc(name)}</span></li>`).join('');
     const ok = await openConfirm({
+      keepOpen: true,
       title: verb + (verb === 'Assign all shown' ? '' : ' ' + plural(plan.lines, 'task')),
       okLabel: `${verb === 'Assign all shown' ? 'Assign' : verb} ${plural(plan.lines, 'task')}`,
       bodyHTML: `<p><b class="num">${plan.lines}</b> task${plan.lines === 1 ? '' : 's'} in <b class="num">${plan.notes.length}</b> note${plan.notes.length === 1 ? '' : 's'} will get <b>Owner: ${esc(plan.owner)}</b>. Nothing is written until you confirm.</p>
@@ -934,7 +1011,7 @@
   $('nbedit').onclick = openNotebooks;
   $('nbcancel').onclick = closeNotebooks;
   $('nbsheet').addEventListener('click', (e) => { if (e.target === $('nbsheet')) closeNotebooks(); });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeAppearance(); if ($('csheet').hidden && $('asheet').hidden) closePeople(); if (!$('asheet').hidden) closePick(null); if (!$('csheet').hidden && !$('ccancel').hidden) closeConfirm(false); menu.style.display = 'none'; } });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeNotebooks(); closeAppearance(); if ($('csheet').hidden && $('asheet').hidden) { if (!$('mgsheet').hidden) closeMerge(); else closePeople(); } if (!$('asheet').hidden) closePick(null); if (!$('csheet').hidden && !$('ccancel').hidden) closeConfirm(false); menu.style.display = 'none'; } });
 
   $('nbdone').onclick = async () => {
     if (!draft) return;
@@ -959,26 +1036,35 @@
     load();
   };
 
-  // ── Settings > People: merge names, undo last merge, hide list ─────────────
-  let pplFrom = new Set();
+  // ── Settings > People: Merge tab, Hide tab, merge dialog, results ──────────
+  let pplTicked = [], pplTab = 'merge';
   const postJson = (url, body) => apiJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const closePeople = () => { $('pplsheet').hidden = true; };
+  const joplinHref = (id) => joplinLink(id);
 
   function paintPeople() {
-    const all = L.peopleList(S.tasks, ME, []);
-    const q = $('pplSearch').value.trim().toLowerCase();
-    $('pplMerge').innerHTML = all.filter((p) => !q || p.name.toLowerCase().includes(q))
-      .map((p) => `<button class="pbtn" data-n="${esc(p.name)}" aria-pressed="${pplFrom.has(p.name)}">${esc(p.name)}<span class="num">${p.count}</span></button>`).join('') || '<p class="sample">No names to show.</p>';
-    $('pplNames').innerHTML = all.map((p) => `<option value="${esc(p.name)}">`).join('');
-    const hid = L.peopleList(S.tasks, ME, hiddenOwners());
-    $('pplHide').innerHTML = hid.map((p) => `<button class="pbtn" data-n="${esc(p.name)}" aria-pressed="${p.hidden}">${esc(p.name)}<span class="num">${p.hidden ? 'hidden' : p.count}</span></button>`).join('') || '<p class="sample">No names yet.</p>';
-    pplReady();
+    const ex = pplTicked;
+    const merge = L.peopleList(S.tasks, ME, [], ex, ownerStatsRaw());
+    const byName = new Map(merge.map((p) => [p.name, p]));
+    const sorted = filterNames(L.sortNames(merge, nameSort()), $('pplSearch').value);
+    $('pplMerge').innerHTML = sorted.map((p) => nameRow(p, pplTicked.includes(p.name))).join('') || '<p class="sample">No names to show.</p>';
+    paintJump($('pplMergeJ'), sorted);
+    $('pplTicked').innerHTML = pplTicked.map((n) => { const p = byName.get(n) || { open: 0, total: 0 }; return `<button class="chip" data-n="${esc(n)}" aria-label="Untick ${esc(n)}">${esc(n)} <span class="num">${p.open} · ${p.total}</span> ×</button>`; }).join('');
+    const n = pplTicked.length;
+    $('pplGo').textContent = n >= 2 ? `Merge ${n} names…` : 'Merge names…';
+    $('pplGo').disabled = n < 2 || !canWrite();
+    const hid = filterNames(L.sortNames(L.peopleList(S.tasks, ME, hiddenOwners(), [], ownerStatsRaw()), nameSort()), $('pplHideSearch').value);
+    $('pplHide').innerHTML = hid.map((p) => nameRow(p, p.hidden)).join('') || '<p class="sample">No names to show.</p>';
+    paintJump($('pplHideJ'), hid);
+    paintSortTools();
   }
-  function pplReady() {
-    const r = L.mergeReady([...pplFrom], $('pplTo').value);
-    $('pplPreview').disabled = !r.ok || !canWrite();
-    $('pplErr').textContent = r.error || '';
+  function showPplTab(v) {
+    pplTab = v;
+    $('pplPaneMerge').hidden = v !== 'merge';
+    $('pplPaneHide').hidden = v !== 'hide';
+    document.querySelectorAll('#pplTabs button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === v));
   }
+  $('pplTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) showPplTab(b.dataset.v); };
 
   async function paintLastMerge() {
     let m = null;
@@ -991,30 +1077,31 @@
     $('pplUndoBtn').onclick = () => undoMerge(m).catch((e) => note('Could not undo: ' + e.message));
   }
 
-  async function openPeople() {
+  function openPeople(tab) {
     $('set').style.display = 'none';
     $('gear').setAttribute('aria-expanded', 'false');
     $('pplmsg').textContent = canWrite() ? '' : 'Read-only: you can look, but changes will not save.';
-    pplFrom = new Set();
-    $('pplSearch').value = '';
-    $('pplTo').value = '';
+    pplTicked = [];
+    $('pplSearch').value = ''; $('pplHideSearch').value = '';
+    showPplTab(tab || 'merge');
     paintPeople();
     $('pplsheet').hidden = false;
     paintLastMerge();
   }
-  $('pplEdit').onclick = openPeople;
+  $('pplEdit').onclick = () => openPeople();
   $('ppldone').onclick = closePeople;
   $('pplsheet').addEventListener('click', (e) => { if (e.target === $('pplsheet')) closePeople(); });
   $('pplSearch').oninput = paintPeople;
-  $('pplTo').oninput = pplReady;
+  $('pplHideSearch').oninput = paintPeople;
+  const untick = (n) => { pplTicked = pplTicked.filter((x) => x !== n); };
   $('pplMerge').onclick = (e) => {
     const b = e.target.closest('.pbtn');
     if (!b) return;
     const n = b.dataset.n;
-    if (pplFrom.has(n)) pplFrom.delete(n); else pplFrom.add(n);
-    b.setAttribute('aria-pressed', pplFrom.has(n));
-    pplReady();
+    if (pplTicked.includes(n)) untick(n); else pplTicked = [...pplTicked, n];
+    paintPeople();
   };
+  $('pplTicked').onclick = (e) => { const b = e.target.closest('[data-n]'); if (b) { untick(b.dataset.n); paintPeople(); } };
   $('pplHide').onclick = async (e) => {
     const b = e.target.closest('.pbtn');
     if (!b || !canWrite()) return;
@@ -1028,68 +1115,128 @@
     paintPeople();
     render();
   };
-  $('pplPreview').onclick = () => runMerge().catch((e) => note('Could not start: ' + e.message));
+  $('pplGo').onclick = () => openMergeFlow({ ticked: pplTicked, scopeNb: S.nb });
 
-  // Writes go one note at a time: one request per note, progress in between, skipped lines listed.
+  // ── Merge dialog: final name, scope ──
+  const OTHER = '\u0001other';
+  const mg = { ticked: [], to: '', other: '', scope: 'all', nbs: new Set() };
+  const notebooksSeen = () => { const m = new Map(); S.tasks.forEach((t) => { if (t.notebook_id && !m.has(t.notebook_id)) m.set(t.notebook_id, t.notebook_name || t.notebook_id); }); return [...m].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)); };
+  function openMergeFlow({ ticked, scopeNb }) {
+    if (!canWrite()) return note('Read-only: open your key link to edit');
+    mg.ticked = ticked.slice();
+    mg.to = L.mergeTargets(mg.ticked)[0];
+    mg.other = '';
+    mg.scope = scopeNb ? 'nb' : 'all';
+    mg.nbs = new Set(scopeNb ? [scopeNb] : []);
+    $('mgErr').textContent = '';
+    paintMergeDialog();
+    $('mgsheet').hidden = false;
+  }
+  const closeMerge = () => { $('mgsheet').hidden = true; };
+  const mgTarget = () => (mg.to === OTHER ? mg.other : mg.to);
+  function paintMergeDialog() {
+    const st = new Map(L.peopleList(S.tasks, ME, [], mg.ticked, ownerStatsRaw()).map((p) => [p.name, p]));
+    $('mgTargets').innerHTML = L.mergeTargets(mg.ticked).map((n) => { const p = st.get(n) || { open: 0, total: 0 }; return `<label class="rd"><input type="radio" name="mgto" value="${esc(n)}"${mg.to === n ? ' checked' : ''}> ${esc(n)} <span class="num">${p.open} · ${p.total}</span></label>`; }).join('') +
+      `<label class="rd"><input type="radio" name="mgto" value="${OTHER}"${mg.to === OTHER ? ' checked' : ''}> Other: <input type="text" id="mgOther" maxlength="60" autocomplete="off" aria-label="Other name" value="${esc(mg.other)}"></label>`;
+    document.querySelectorAll('input[name=mgscope]').forEach((r) => { r.checked = r.value === mg.scope; });
+    $('mgNbs').hidden = mg.scope !== 'nb';
+    $('mgNbs').innerHTML = notebooksSeen().map((n) => `<button class="pbtn" data-id="${esc(n.id)}" aria-pressed="${mg.nbs.has(n.id)}"><span class="pn">${esc(n.name)}</span></button>`).join('');
+    mgReady();
+  }
+  function mgReady() {
+    const r = L.mergeReady(mg.ticked, mgTarget());
+    const scopeOk = mg.scope === 'all' || mg.nbs.size > 0;
+    $('mgpreview').disabled = !r.ok || !scopeOk;
+    $('mgErr').textContent = r.error || (!scopeOk ? 'Pick at least one notebook' : '');
+  }
+  $('mgTargets').addEventListener('change', (e) => { if (e.target.name === 'mgto') { mg.to = e.target.value; mgReady(); } });
+  $('mgTargets').addEventListener('input', (e) => { if (e.target.id === 'mgOther') { mg.other = e.target.value; mg.to = OTHER; const r = $('mgTargets').querySelector(`input[value="${OTHER}"]`); if (r) r.checked = true; mgReady(); } });
+  document.querySelectorAll('input[name=mgscope]').forEach((r) => r.addEventListener('change', () => { mg.scope = r.value; $('mgNbs').hidden = mg.scope !== 'nb'; mgReady(); }));
+  $('mgNbs').onclick = (e) => { const b = e.target.closest('.pbtn'); if (!b) return; if (mg.nbs.has(b.dataset.id)) mg.nbs.delete(b.dataset.id); else mg.nbs.add(b.dataset.id); b.setAttribute('aria-pressed', mg.nbs.has(b.dataset.id)); mgReady(); };
+  $('mgcancel').onclick = closeMerge;
+  $('mgsheet').addEventListener('click', (e) => { if (e.target === $('mgsheet')) closeMerge(); });
+  $('mgpreview').onclick = () => runMerge().catch((e) => note('Could not start: ' + e.message));
+
+  // Writes go one note at a time: one request per note, progress in between, skipped lines kept with their note.
   async function runLoop(url, notes, body, step) {
-    const out = { changed: 0, skipped: [], failed: '' };
+    const out = { changed: 0, total: 0, skipped: [], failed: '' };
     for (let i = 0; i < notes.length; i++) {
       const n = notes[i];
+      out.total += n.count || 0;
       confirmProgress(`<p>${step} note ${i + 1} of ${notes.length}: ${esc(n.title)}</p><progress max="${notes.length}" value="${i}"></progress>`);
       try {
         const r = await postJson(url, body(n));
         out.changed += r.changed || r.restored || 0;
-        (r.skipped || []).forEach((x) => out.skipped.push({ note: n.title, ...x }));
+        (r.skipped || []).forEach((x) => out.skipped.push({ note: n.title, note_id: n.note_id, ...x }));
       } catch (e) { out.failed = `Stopped at "${n.title}": ${e.message}`; break; }
     }
     return out;
   }
-  const skippedHTML = (list) => list.length ? `<h3 class="sub">Skipped (${list.length})</h3><ul class="nlist">${list.map((x) => `<li>${esc(x.note)}: ${esc(x.text)}<br><span class="sample">${esc(x.reason)}</span></li>`).join('')}</ul>` : '';
+  const skippedHTML = (list) => list.length ? `<ul class="nlist">${list.map((x) => `<li>${esc(x.note)}: ${esc(x.text)}<br><a class="sample" href="${esc(joplinHref(x.note_id))}" rel="noopener">Open in Joplin</a></li>`).join('')}</ul>` : '';
+  // The panel after a merge or an undo: always shown, always says how many were done and how many skipped.
+  function resultPanel(res, verb, who, why) {
+    confirmResult(`<p><b class="num">${verb} ${res.changed} of ${res.total}</b> task${res.total === 1 ? '' : 's'}${who}.${res.skipped.length ? ` Skipped ${res.skipped.length} (${esc(why)}):` : ''}</p>
+      ${res.failed ? `<div class="apwarn">${esc(res.failed)}</div>` : ''}${skippedHTML(res.skipped)}`);
+  }
 
   async function runMerge() {
     if (Q.size()) return note('Wait a few seconds: changes are still saving');
-    const r = L.mergeReady([...pplFrom], $('pplTo').value);
+    const r = L.mergeReady(mg.ticked, mgTarget());
     if (!r.ok) return;
+    const body = { from: r.from, to: r.to };
+    if (mg.scope === 'nb') body.notebooks = [...mg.nbs];
     let plan;
-    try { plan = await postJson('/api/owners/merge/plan', { from: r.from, to: r.to }); }
+    try { plan = await postJson('/api/owners/merge/plan', body); }
     catch (e) { return note('Could not prepare: ' + e.message); }
-    const notes = plan.notes.map((n) => `<li>${esc(n.title)} <span class="num">× ${n.count}</span></li>`).join('');
+    closeMerge();
+    const groups = new Map();
+    plan.notes.forEach((n) => { if (!groups.has(n.notebook_id)) groups.set(n.notebook_id, { name: n.notebook_name, notes: [] }); groups.get(n.notebook_id).notes.push(n); });
     const ex = plan.examples.map((x) => `<div class="exl"><del>${esc(x.old)}</del><ins>${esc(x.new)}</ins></div>`).join('');
-    const ok = await openConfirm({
+    const sum = (list) => list.reduce((a, n) => ({ open: a.open + n.open, done: a.done + n.done, k: a.k + 1 }), { open: 0, done: 0, k: 0 });
+    const head = (c) => `<b class="num">${c.open} open + ${c.done} done</b> task${c.open + c.done === 1 ? '' : 's'} in <b class="num">${c.k}</b> note${c.k === 1 ? '' : 's'}`;
+    const ok0 = plan.notes;
+    const pending = openConfirm({
+      keepOpen: true,
       title: 'Merge names',
       okLabel: `Merge ${plural(plan.lines, 'task')}`,
-      bodyHTML: `<p><b>${esc(plan.from.join(', '))}</b> will become <b>${esc(plan.owner)}</b> on <b class="num">${plan.lines}</b> task${plan.lines === 1 ? '' : 's'} in <b class="num">${plan.notes.length}</b> note${plan.notes.length === 1 ? '' : 's'}, open and done. Nothing is written until you confirm.</p>
-        <h3 class="sub">Notes that will change</h3><ul class="nlist">${notes}</ul>
+      bodyHTML: `<p><b>${esc(plan.from.join(', '))}</b> will become <b>${esc(plan.owner)}</b>: <span id="mgCount">${head(sum(ok0))}</span>. Untick a note to leave it out. Nothing is written until you confirm.</p>
+        ${[...groups.values()].map((g) => `<h3 class="sub">${esc(g.name)}</h3><ul class="nlist chk">${g.notes.map((n) => `<li><label><input type="checkbox" data-note="${esc(n.note_id)}" checked> <span>${esc(n.title)} <span class="num">${n.open} open · ${n.done} done</span></span></label></li>`).join('')}</ul>`).join('')}
         ${ex ? `<h3 class="sub">Examples</h3>${ex}` : ''}
         ${plan.prefix_only ? `<p class="sample">${plural(plan.prefix_only, 'task')} name${plan.prefix_only === 1 ? 's' : ''} them only as a **Name:** prefix. A rewrite cannot change those. Use the alias map in settings.json for them.</p>` : ''}`,
     });
-    if (!ok) return;
-    const res = await runLoop('/api/owners/apply', plan.notes, (n) => ({ plan_id: plan.plan_id, note_id: n.note_id }), 'Updating');
-    confirmResult(`<p><b class="num">${res.changed}</b> task${res.changed === 1 ? '' : 's'} now owned by <b>${esc(plan.owner)}</b>.</p>
-      ${res.failed ? `<div class="apwarn">${esc(res.failed)}</div>` : ''}${skippedHTML(res.skipped)}`);
+    const chosen = () => { const on = new Set([...document.querySelectorAll('#cbody [data-note]')].filter((c) => c.checked).map((c) => c.dataset.note)); return plan.notes.filter((n) => on.has(n.note_id)); };
+    $('cbody').onchange = () => {
+      const c = chosen(), t = sum(c);
+      $('mgCount').innerHTML = head(t);
+      $('cok').textContent = `Merge ${plural(t.open + t.done, 'task')}`;
+      $('cok').disabled = !c.length;
+    };
+    if (!(await pending)) return;
+    const notes = chosen();
+    const res = await runLoop('/api/owners/apply', notes, (n) => ({ plan_id: plan.plan_id, note_id: n.note_id }), 'Updating');
+    resultPanel(res, 'Merged', ` into <b>${esc(plan.owner)}</b>`, 'changed in Joplin since the preview');
     await new Promise((resolve) => { confirmResolve = resolve; });
-    pplFrom = new Set();
-    $('pplTo').value = '';
+    pplTicked = [];
+    if (!$('pplsheet').hidden) paintLastMerge();
     await load(true);
-    paintPeople();
-    paintLastMerge();
+    if (!$('pplsheet').hidden) paintPeople();
   }
 
   async function undoMerge(m) {
     if (Q.size()) return note('Wait a few seconds: changes are still saving');
     const ok = await openConfirm({
+      keepOpen: true,
       title: 'Undo last merge',
       okLabel: 'Undo merge',
       bodyHTML: `<p>Put the old names back on <b class="num">${m.lines}</b> task${m.lines === 1 ? '' : 's'} in <b class="num">${m.notes.length}</b> note${m.notes.length === 1 ? '' : 's'} (${esc(m.label.replace(' -> ', ' became '))}). A task edited in Joplin since the merge is left as it is and listed.</p>`,
     });
     if (!ok) return;
     const res = await runLoop('/api/owners/undo', m.notes, (n) => ({ merge_id: m.merge_id, note_id: n.note_id }), 'Restoring');
-    confirmResult(`<p><b class="num">${res.changed}</b> task${res.changed === 1 ? '' : 's'} restored.</p>
-      ${res.failed ? `<div class="apwarn">${esc(res.failed)}</div>` : ''}${skippedHTML(res.skipped)}`);
+    resultPanel(res, 'Restored', '', 'changed in Joplin since the merge');
     await new Promise((resolve) => { confirmResolve = resolve; });
+    if (!$('pplsheet').hidden) paintLastMerge();
     await load(true);
-    paintPeople();
-    paintLastMerge();
+    if (!$('pplsheet').hidden) paintPeople();
   }
 
   // ── Appearance sheet ───────────────────────────────────────────────────────

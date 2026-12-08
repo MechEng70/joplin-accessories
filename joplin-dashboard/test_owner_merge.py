@@ -103,6 +103,8 @@ if __name__ == "__main__":
 
 
 # ── Endpoints (fake Joplin) ──────────────────────────────────────────────────
+from unittest import mock  # noqa: E402
+import joplin_dashboard as jd  # noqa: E402
 from test_owner_assign import Base  # noqa: E402
 
 M1 = ("- [ ] One (Owner: Katie, due: 2026-12-08) <!-- tid:aaa111 -->\n"
@@ -229,3 +231,124 @@ class MergeEndpointTests(Base):
 
     def test_undo_with_nothing_is_404(self):
         self.assertEqual(self.post("/api/owners/undo", note_id="n1").status_code, 404)
+
+
+class MixedAndWhitespaceTests(unittest.TestCase):
+    def test_mixed_separators_replace_only_the_named_person(self):
+        line = "- [ ] Do it (Owner: Core engineering team / Jonathan, Lexi, Katie) <!-- tid:aaa111 -->"
+        self.assertEqual(om.merge_line(line, ["Katie"], "Katie Pitz"),
+                         "- [ ] Do it (Owner: Core engineering team / Jonathan, Lexi, Katie Pitz) <!-- tid:aaa111 -->")
+
+    def test_undo_still_restores_when_joplin_added_a_trailing_nbsp(self):
+        old = "- [ ] Test A (Owner: Jason & Katie Pitz, due: 2026-12-08)"
+        new = "- [ ] Test A (Owner: Jason & Katie, due: 2026-12-08)"
+        back, done, skipped = om.undo_body(new + "\xa0\nnext\n", [{"old_line": old, "new_line": new}])
+        self.assertEqual((done, skipped), (1, []))
+        self.assertEqual(back, old + "\xa0\nnext\n")
+
+    def test_undo_still_skips_a_real_edit(self):
+        old, new = "- [ ] Test A (Owner: Katie Pitz)", "- [ ] Test A (Owner: Katie)"
+        back, done, skipped = om.undo_body("- [ ] Test A EDited (Owner: Katie)\n", [{"old_line": old, "new_line": new}])
+        self.assertEqual((done, len(skipped)), (0, 1))
+        self.assertEqual(back, "- [ ] Test A EDited (Owner: Katie)\n")
+
+    def test_apply_matches_a_planned_line_that_gained_an_nbsp(self):
+        planned = ["- [ ] One (Owner: Katie)"]
+        new, pairs, skipped = om.apply_to_body("- [ ] One (Owner: Katie)\xa0\n", planned, ["Katie"], "Katie Pitz")
+        self.assertEqual(skipped, [])
+        self.assertEqual(new, "- [ ] One (Owner: Katie Pitz)\xa0\n")
+
+
+class ScopeAndPickTests(Base):
+    """Three notebooks' worth of notes, to test names, scope and excluded notes."""
+    A = ("- [ ] a1 (Owner: Katie) <!-- tid:a11111 -->\n"
+         "- [x] a2 (Owner: Katy) <!-- tid:a22222 -->\n"
+         "- [ ] a3 (Owner: Kate P) <!-- tid:a33333 -->\n")
+    B = "- [ ] b1 (Owner: Katie) <!-- tid:b11111 -->\n"
+    C = "- [ ] c1 (Owner: Katy & Jason) <!-- tid:c11111 -->\n"
+
+    def setUp(self):
+        super().setUp()
+        j = self.joplin
+        j.notes = {"n1": {"id": "n1", "title": "A note", "body": self.A, "parent_id": "fa", "is_todo": 0},
+                   "n2": {"id": "n2", "title": "B note", "body": self.B, "parent_id": "fb", "is_todo": 0},
+                   "n3": {"id": "n3", "title": "C note", "body": self.C, "parent_id": "fb", "is_todo": 0}}
+        self.folders = [{"id": "fa", "title": "Alpha", "parent_id": ""}, {"id": "fb", "title": "Beta", "parent_id": ""}]
+        snap = {"notes": [dict(v) for v in j.notes.values()], "folders": self.folders, "fetched_at": None}
+        p = mock.patch.object(jd, "joplin_snapshot", lambda force=False: snap)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def plan(self, **kw):
+        body = {"from": ["Katie", "Katy", "Kate P"], "to": "Katie"}
+        body.update(kw)
+        return self.post("/api/owners/merge/plan", **body)
+
+    def test_three_names_into_one_of_them_counts_open_and_done(self):
+        j = self.plan().get_json()
+        self.assertEqual(j["from"], ["Katy", "Kate P"])         # the target is not a source
+        self.assertEqual((j["lines"], j["open"], j["done"], len(j["notes"])), (3, 2, 1, 2))
+        self.assertEqual({n["notebook_name"] for n in j["notes"]}, {"Alpha", "Beta"})
+        self.assertEqual(self.joplin.puts, [])
+
+    def test_merge_into_a_name_nobody_has_yet(self):
+        j = self.plan(to="Katie Pitz", **{"from": ["Katie", "Katy", "Kate P"]}).get_json()
+        self.assertEqual(j["lines"], 5)
+        for n in j["notes"]:
+            self.post("/api/owners/apply", plan_id=j["plan_id"], note_id=n["note_id"])
+        self.assertEqual(self.joplin.notes["n1"]["body"].count("Owner: Katie Pitz"), 3)
+        self.assertIn("(Owner: Katie Pitz & Jason)", self.joplin.notes["n3"]["body"])
+
+    def test_scope_limits_to_the_chosen_root_notebooks(self):
+        j = self.plan(notebooks=["fa"]).get_json()
+        self.assertEqual({n["note_id"] for n in j["notes"]}, {"n1"})
+        self.assertEqual(j["lines"], 2)
+        j = self.plan(notebooks=["fb"]).get_json()
+        self.assertEqual({n["note_id"] for n in j["notes"]}, {"n3"})
+
+    def test_bad_scope_is_400(self):
+        for bad in ([], "fa", [1]):
+            self.assertEqual(self.plan(notebooks=bad).status_code, 400)
+
+    def test_a_note_left_out_is_never_touched(self):
+        j = self.plan(to="Katie Pitz").get_json()
+        self.assertIn("n2", {n["note_id"] for n in j["notes"]})
+        for n in j["notes"]:
+            if n["note_id"] != "n2":
+                self.post("/api/owners/apply", plan_id=j["plan_id"], note_id=n["note_id"])
+        self.assertEqual(self.joplin.notes["n2"]["body"], self.B)
+        self.assertEqual([p[0] for p in self.joplin.puts].count("n2"), 0)
+
+    def test_undo_right_after_a_merge_restores_everything(self):
+        j = self.plan().get_json()
+        for n in j["notes"]:
+            self.post("/api/owners/apply", plan_id=j["plan_id"], note_id=n["note_id"])
+        m = self.c.get("/api/owners/last-merge").get_json()["merge"]
+        self.assertEqual(m["lines"], 3)
+        for n in m["notes"]:
+            r = self.post("/api/owners/undo", merge_id=m["merge_id"], note_id=n["note_id"]).get_json()
+            self.assertEqual(r["skipped"], [])
+        self.assertEqual(self.joplin.notes["n1"]["body"], self.A)
+        self.assertEqual(self.joplin.notes["n3"]["body"], self.C)
+
+    def test_undo_works_after_joplin_added_an_nbsp(self):
+        j = self.plan().get_json()
+        for n in j["notes"]:
+            self.post("/api/owners/apply", plan_id=j["plan_id"], note_id=n["note_id"])
+        b = self.joplin.notes["n3"]["body"]
+        self.joplin.notes["n3"]["body"] = b.rstrip("\n") + "\xa0\n"
+        m = self.c.get("/api/owners/last-merge").get_json()["merge"]
+        r = self.post("/api/owners/undo", merge_id=m["merge_id"], note_id="n3").get_json()
+        self.assertEqual((r["restored"], r["skipped"]), (1, []))
+        self.assertIn("Owner: Katy & Jason)", self.joplin.notes["n3"]["body"])
+
+
+class OwnerStatsTests(unittest.TestCase):
+    def test_counts_open_and_total_including_done_and_aliases(self):
+        tasks = [{"text": "a (Owner: Katie)", "checked": False}, {"text": "b (Owner: Katie)", "checked": True},
+                 {"text": "c (Owner: Jason & Kate)", "checked": True}, {"text": "d", "checked": False},
+                 {"text": "native", "checked": False, "native": True}]
+        r = jd.owner_stats(tasks, {"kate": "Katie"})
+        self.assertEqual(r["Katie"], {"open": 1, "total": 3})
+        self.assertEqual(r["Jason"], {"open": 0, "total": 1})
+        self.assertEqual(r["Unassigned"], {"open": 1, "total": 1})

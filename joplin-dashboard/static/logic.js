@@ -172,13 +172,72 @@
     return { near: [me, ...nearNames], rest: [...other].filter((n) => !near[n]).sort((a, b) => a.localeCompare(b)) };
   }
 
-  // Settings > People: every name on a task (not Unassigned, not me) with its task count and hidden flag.
-  function peopleList(tasks, me, hidden) {
+  // Every name on a task (not Unassigned, not `me` unless asked) with open and total counts and a hidden flag.
+  // extra: names to list even when no task has them yet (a merge target typed by hand).
+  // stats: the server's {name: {open, total}} over every task in the notes, done ones included. Without it
+  // the counts come from `tasks`, which only holds open tasks and those done today.
+  function peopleList(tasks, me, hidden, extra, stats) {
     const hide = new Set((hidden || []).map((n) => String(n).toLowerCase()));
-    const counts = {};
-    tasks.forEach((t) => (t.owners || []).forEach((o) => { if (o !== 'Unassigned' && o !== me) counts[o] = (counts[o] || 0) + 1; }));
-    return Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b))
-      .map((name) => ({ name, count: counts[name], hidden: hide.has(name.toLowerCase()) }));
+    const st = {};
+    (extra || []).forEach((n) => { if (n !== me) st[n] = st[n] || { open: 0, total: 0 }; });
+    if (stats) Object.keys(stats).forEach((o) => { if (o !== 'Unassigned' && o !== me) st[o] = { open: stats[o].open, total: stats[o].total }; });
+    else {
+      tasks.forEach((t) => (t.owners || []).forEach((o) => {
+        if (o === 'Unassigned' || o === me) return;
+        const e = st[o] || (st[o] = { open: 0, total: 0 });
+        e.total++;
+        if (!t.done) e.open++;
+      }));
+    }
+    return Object.keys(st).map((name) => ({ name, open: st[name].open, total: st[name].total, count: st[name].total, hidden: hide.has(name.toLowerCase()) }))
+      .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  }
+
+  // 'az': A to Z, case-insensitive. 'count': most open tasks first, then most in total, then A to Z.
+  function sortNames(items, mode) {
+    const az = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    return items.slice().sort(mode === 'count' ? (a, b) => (b.open || 0) - (a.open || 0) || (b.total || 0) - (a.total || 0) || az(a, b) : az);
+  }
+
+  const letterOf = (name) => { const c = String(name).trim().charAt(0).toUpperCase(); return c >= 'A' && c <= 'Z' ? c : '#'; };
+
+  // A to Z jump bar: every letter, with has=false for letters no name starts with ('#' only when needed).
+  function jumpBar(items) {
+    const have = new Set(items.map((i) => letterOf(i.name)));
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((letter) => ({ letter, has: have.has(letter) }));
+    if (have.has('#')) letters.push({ letter: '#', has: true });
+    return letters;
+  }
+
+  const editDistance = (a, b) => {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  };
+
+  // Existing owners a typed name looks like: case or spacing differences, same first name, one name
+  // inside the other, or a small typo. Only ever a hint: nothing is merged for the user.
+  // existing: [{name, open, total}]. Returns the same items with a reason, most tasks first.
+  function similarOwners(name, existing) {
+    const norm = (x) => String(x).toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean);
+    const nt = norm(name), nj = nt.join(''), nf = nt[0] || '';
+    const out = [];
+    (existing || []).forEach((e) => {
+      if (e.name === name || e.name === 'Unassigned') return;
+      const et = norm(e.name), ej = et.join('');
+      if (!nj || !ej) return;
+      let reason = '';
+      if (ej === nj) reason = 'same name, different spelling';
+      else if (et[0] === nf) reason = 'same first name';
+      else if (Math.min(nj.length, ej.length) >= 3 && (ej.includes(nj) || nj.includes(ej))) reason = 'one name contains the other';
+      else {
+        const m = Math.min(nj.length, ej.length), dist = editDistance(nj, ej);
+        if (m >= 3 && dist <= (m >= 8 ? 2 : 1)) reason = 'almost the same spelling';
+      }
+      if (reason) out.push({ ...e, reason });
+    });
+    return out.sort((a, b) => (b.total || 0) - (a.total || 0) || a.name.localeCompare(b.name));
   }
 
   // New hidden list after one toggle: case-insensitive, no duplicates, other entries kept as they are.
@@ -188,13 +247,19 @@
     return on ? [...rest, name] : rest;
   }
 
-  // Can the merge preview run? Needs at least one other name checked and a valid target.
-  function mergeReady(froms, to) {
+  // Merge targets offered for the ticked names: only those names, the fullest (longest) first and preselected.
+  function mergeTargets(ticked) {
+    return ticked.slice().sort((a, b) => b.length - a.length || a.localeCompare(b));
+  }
+
+  // Can the merge go ahead? At least 2 names ticked and a valid target ('to' is a ticked name or typed text).
+  function mergeReady(ticked, to) {
+    if ((ticked || []).length < 2) return { ok: false, error: '' };
     const t = String(to || '').trim();
     if (!t) return { ok: false, error: '' };
     const c = checkOwnerName(t);
     if (!c.ok) return { ok: false, error: c.error };
-    const src = (froms || []).filter((f) => f.toLowerCase() !== c.name.toLowerCase());
+    const src = ticked.filter((f) => f.toLowerCase() !== c.name.toLowerCase());
     return src.length ? { ok: true, from: src, to: c.name } : { ok: false, error: '' };
   }
 
@@ -485,7 +550,7 @@
     return prefersDark ? 'brand-dark' : 'brand-light';
   }
 
-  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerPeople, searchNames, peopleList, toggleHidden, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerPeople, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, planLane, boardColumns, boardKey, dueForColumn, appearance, textOnBackgrounds, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

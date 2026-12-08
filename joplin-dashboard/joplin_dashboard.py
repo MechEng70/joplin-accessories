@@ -890,6 +890,21 @@ def joplin_error_message(e):
     return f"Joplin error: {safe_err(e)}"
 
 
+def owner_stats(tasks, aliases):
+    """{display name: {open, total}} over every checkbox task read from the notes, done ones included.
+    Native Joplin to-dos have no owner field and are left out."""
+    out = {}
+    for t in tasks:
+        if t.get("native"):
+            continue
+        for name in te.apply_aliases(te.normalize_owners(tp.extract_owners(t["text"])), aliases):
+            e = out.setdefault(name, {"open": 0, "total": 0})
+            e["total"] += 1
+            if not t["checked"]:
+                e["open"] += 1
+    return out
+
+
 def build_dashboard(force_refresh=False):
     """Everything the dashboard shows. Raises if Joplin can't be read."""
     today = local_today()
@@ -934,6 +949,7 @@ def build_dashboard(force_refresh=False):
         },
         "tasks":      flat_tasks,
         "hidden_owners": hidden_owners(settings),
+        "owner_stats": owner_stats(tasks, owner_aliases(settings)),
         "joplin_host":         urlsplit(JOPLIN_BASE).netloc,
         "calendar_configured": bool(GCAL_ICAL_URL),
         "notebooks":  nb_info,
@@ -1301,7 +1317,8 @@ def api_owners_apply():
 # ── Merge names: same plan/apply flow, plus undo from the log ─────────────────
 
 def _scope_notes(snap):
-    """Notes a merge may touch: the ones the task list reads (same exclusions)."""
+    """Notes a merge may touch: the ones the task list reads (same exclusions).
+    [(note, root_notebook_id, root_notebook_name)]."""
     chains = folder_chains(snap["folders"] or [])
     out = []
     for note in snap["notes"] or []:
@@ -1310,8 +1327,11 @@ def _scope_notes(snap):
         chain = chains.get(note.get("parent_id") or "", [])
         if chain and chain[0]["title"] in EXCLUDED_NOTEBOOKS:
             continue
-        out.append(note)
+        out.append((note, chain[0]["id"] if chain else "", chain[0]["title"] if chain else "Other"))
     return out
+
+
+_DONE_LINE_RE = re.compile(r"^\s*- \[x\]")
 
 
 @app.route("/api/owners/merge/plan", methods=["POST"])
@@ -1322,20 +1342,28 @@ def api_owners_merge_plan():
         froms, to = owner_merge.clean_names(data.get("from"), data.get("to"))
     except ValueError as e:
         return jsonify({"ok": False, "error": str(e)}), 400
+    scope = data.get("notebooks")
+    if scope is not None and (not isinstance(scope, list) or not scope or not all(isinstance(x, str) for x in scope)):
+        return jsonify({"ok": False, "error": "Pick at least one notebook, or merge in all notebooks"}), 400
     try:
-        snap = joplin_snapshot()
+        snap = joplin_snapshot(force=True)  # the preview must show what the notes say now
         notes = _scope_notes(snap)
     except Exception as e:
         return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
     aliases = owner_aliases(load_settings())
     per_note, examples, prefix = {}, [], 0
-    for n in notes:
+    for n, root_id, root_name in notes:
+        if scope is not None and root_id not in scope:
+            continue
         body = n.get("body") or ""
         hits = owner_merge.matching_lines(body, froms, to, aliases)
         prefix += owner_merge.prefix_only_count(body, froms)
         if not hits:
             continue
+        done = sum(1 for _, old, _ in hits if _DONE_LINE_RE.match(old))
         per_note[n["id"]] = {"note_id": n["id"], "title": n.get("title") or n["id"], "count": len(hits),
+                             "open": len(hits) - done, "done": done,
+                             "notebook_id": root_id, "notebook_name": root_name,
                              "lines": [old for _, old, _ in hits]}
         for _, old, new in hits:
             if len(examples) < 3:
@@ -1344,10 +1372,13 @@ def api_owners_merge_plan():
         return jsonify({"ok": False, "error": "No task has any of those names in its Owner field"}), 400
     pid = owner_bulk.PLANS.put({"kind": "merge", "froms": froms, "to": to,
                                 "per_note": {k: v["lines"] for k, v in per_note.items()}})
+    rows = sorted(({k: v for k, v in x.items() if k != "lines"} for x in per_note.values()),
+                  key=lambda x: (x["notebook_name"].lower(), x["title"].lower()))
     return jsonify({"ok": True, "plan_id": pid, "from": froms, "owner": to,
-                    "lines": sum(v["count"] for v in per_note.values()), "prefix_only": prefix,
-                    "notes": [{k: v for k, v in x.items() if k != "lines"} for x in per_note.values()],
-                    "examples": examples, "skipped": []})
+                    "lines": sum(v["count"] for v in per_note.values()),
+                    "open": sum(v["open"] for v in per_note.values()),
+                    "done": sum(v["done"] for v in per_note.values()),
+                    "prefix_only": prefix, "notes": rows, "examples": examples, "skipped": []})
 
 
 def _apply_merge_note(plan_id, plan, note_id):

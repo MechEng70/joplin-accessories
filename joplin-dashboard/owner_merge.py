@@ -13,6 +13,31 @@ def _same(a, b):
     return te.owner_key(a).strip().lower() == te.owner_key(b).strip().lower()
 
 
+def _norm(line):
+    """A line compared loosely: non-breaking spaces and runs of spaces count as one space, ends trimmed.
+    Joplin's editor can add a trailing non-breaking space to a line we wrote."""
+    return " ".join(line.replace("\xa0", " ").split())
+
+
+def _find(lines, want, used):
+    """Index of the unused line equal to want: exact first, then equal ignoring space differences."""
+    body = lambda l: l.rstrip("\r\n")  # noqa: E731
+    for i, l in enumerate(lines):
+        if i not in used and body(l) == want:
+            return i
+    w = _norm(want)
+    for i, l in enumerate(lines):
+        if i not in used and _norm(body(l)) == w:
+            return i
+    return None
+
+
+def _tail(line):
+    """Trailing spaces (and non-breaking spaces) of a line, line ending excluded."""
+    c = line.rstrip("\r\n")
+    return c[len(c.rstrip(" \xa0\t")):]
+
+
 def clean_names(froms, to):
     """(froms, to): names cleaned, 'to' removed from froms, duplicates dropped. ValueError on bad input."""
     to = te.clean_owner_name(to)
@@ -77,7 +102,7 @@ def apply_to_body(body, expected_old_lines, froms, to, aliases=None):
     lines = (body or "").splitlines(keepends=True)
     pairs, skipped, used = [], [], set()
     for want in expected_old_lines:
-        idx = next((i for i, l in enumerate(lines) if i not in used and l.rstrip("\r\n") == want), None)
+        idx = _find(lines, want, used)
         if idx is None:
             skipped.append(want)
             continue
@@ -100,12 +125,14 @@ def undo_body(body, records):
     lines = (body or "").splitlines(keepends=True)
     done, skipped, used = 0, [], set()
     for r in reversed(records):
-        idx = next((i for i, l in enumerate(lines) if i not in used and l.rstrip("\r\n") == r["new_line"]), None)
+        idx = _find(lines, r["new_line"], used)
         if idx is None:
             skipped.append(r["new_line"])
             continue
         used.add(idx)
-        eol = lines[idx][len(lines[idx].rstrip("\r\n")):]
-        lines[idx] = r["old_line"] + eol
+        cur = lines[idx]
+        eol = cur[len(cur.rstrip("\r\n")):]
+        exact = cur.rstrip("\r\n") == r["new_line"]
+        lines[idx] = (r["old_line"] if exact else r["old_line"].rstrip(" \xa0\t") + _tail(cur)) + eol
         done += 1
     return "".join(lines), done, skipped

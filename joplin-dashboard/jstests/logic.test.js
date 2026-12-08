@@ -692,10 +692,62 @@ test('applyBulkLocal: owners shown at once for written notes, skipped lines unto
 });
 
 // ── Settings > People (T20) ─────────────────────────────────────────────────
-test('peopleList: counts every task incl. done, no Unassigned or me, hidden flagged', () => {
-  const t = [mk('1', ['Katie']), mk('2', ['Katie', 'Jason']), mk('3', ['Laura'], null, { done: true }), mk('4', ['Unassigned'])];
+test('peopleList: open and total counts incl. done, no Unassigned or me, hidden flagged, extra names listed', () => {
+  const t = [mk('1', ['Katie']), mk('2', ['Katie', 'Jason']), mk('3', ['Laura'], null, { done: true }), mk('4', ['Unassigned']), mk('5', ['Katie'], null, { done: true })];
   assert.deepEqual(L.peopleList(t, 'Jason', ['laura']), [
-    { name: 'Katie', count: 2, hidden: false }, { name: 'Laura', count: 1, hidden: true }]);
+    { name: 'Katie', open: 2, total: 3, count: 3, hidden: false }, { name: 'Laura', open: 0, total: 1, count: 1, hidden: true }]);
+  assert.deepEqual(L.peopleList(t, 'Jason', [], ['Katie Pitz']).map((p) => [p.name, p.open, p.total]), [['Katie', 2, 3], ['Laura', 0, 1], ['Katie Pitz', 0, 0]]);
+});
+
+test('peopleList: server stats (with done tasks) win over the visible tasks, me left out', () => {
+  const r = L.peopleList([mk('1', ['Katie'])], 'Jason', [], ['New'], { Katie: { open: 9, total: 70 }, Jason: { open: 5, total: 5 }, Unassigned: { open: 1, total: 1 } });
+  assert.deepEqual(r.map((p) => [p.name, p.open, p.total]), [['Katie', 9, 70], ['New', 0, 0]]);
+});
+
+test('sortNames: A to Z ignores case; count mode is most open first', () => {
+  const l = [{ name: 'zed', open: 1, total: 9 }, { name: 'Amy', open: 5, total: 5 }, { name: 'bob', open: 5, total: 7 }];
+  assert.deepEqual(L.sortNames(l, 'az').map((x) => x.name), ['Amy', 'bob', 'zed']);
+  assert.deepEqual(L.sortNames(l, 'count').map((x) => x.name), ['bob', 'Amy', 'zed']);
+});
+
+test('jumpBar: all 26 letters, dimmed when no name starts with it, # for other starts', () => {
+  const j = L.jumpBar([{ name: 'Amy' }, { name: 'katie' }, { name: '3M team' }]);
+  assert.equal(j.length, 27);
+  assert.deepEqual(j.filter((x) => x.has).map((x) => x.letter), ['A', 'K', '#']);
+  assert.equal(L.jumpBar([{ name: 'Amy' }]).length, 26);
+  assert.equal(L.letterOf('  élan'), '#');
+});
+
+test('mergeTargets: fullest name first', () => {
+  assert.deepEqual(L.mergeTargets(['Katie', 'Katie Pitz', 'Kate P']), ['Katie Pitz', 'Kate P', 'Katie']);
+});
+
+const EX = [{ name: 'Jason', open: 3, total: 3 }, { name: 'Katie', open: 1, total: 1 }, { name: 'Jonathan', open: 2, total: 4 }, { name: 'Marty', open: 1, total: 1 }, { name: 'Laura', open: 1, total: 1 }];
+const sim = (n) => L.similarOwners(n, EX).map((x) => x.name);
+
+test('similarOwners: Katie Pitz looks like Katie, katie like Katie', () => {
+  assert.deepEqual(sim('Katie Pitz'), ['Katie']);
+  assert.deepEqual(sim('katie'), ['Katie']);
+  assert.deepEqual(sim('  KATIE  '), ['Katie']);
+  assert.equal(L.similarOwners('katie', EX)[0].reason, 'same name, different spelling');
+});
+
+test('similarOwners: Jon looks like Jonathan, Mary like Marty (flag only)', () => {
+  assert.deepEqual(sim('Jon'), ['Jonathan']);
+  assert.deepEqual(sim('Mary'), ['Marty']);
+  assert.deepEqual(sim('Jason Smith'), ['Jason']);
+});
+
+test('similarOwners: an exact existing name, Unassigned and unrelated names are not flagged', () => {
+  assert.deepEqual(sim('Katie'), []);
+  assert.deepEqual(sim('Zed'), []);
+  assert.deepEqual(sim('Priya'), []);
+  assert.deepEqual(L.similarOwners('Katie Pitz', [{ name: 'Unassigned', total: 1 }]), []);
+});
+
+test('similarOwners: most tasks first', () => {
+  const r = L.similarOwners('Jon', [{ name: 'Jonas', open: 1, total: 1 }, { name: 'Jonathan', open: 2, total: 4 }]);
+  assert.deepEqual(r.map((x) => x.name), ['Jonathan', 'Jonas']);
 });
 
 test('toggleHidden: adds once, removes any casing, keeps the rest', () => {
@@ -705,10 +757,11 @@ test('toggleHidden: adds once, removes any casing, keeps the rest', () => {
   assert.deepEqual(L.toggleHidden(undefined, 'B', true), ['B']);
 });
 
-test('mergeReady: needs a valid target and a different source name', () => {
-  assert.equal(L.mergeReady([], 'Katie Pitz').ok, false);
-  assert.equal(L.mergeReady(['Katie'], '').ok, false);
-  assert.match(L.mergeReady(['Katie'], 'A, B').error, /commas/);
-  assert.equal(L.mergeReady(['Katie Pitz'], 'katie pitz').ok, false);
-  assert.deepEqual(L.mergeReady(['Katie', 'katie pitz'], ' Katie Pitz '), { ok: true, from: ['Katie'], to: 'Katie Pitz' });
+test('mergeReady: needs 2 ticked names and a valid target', () => {
+  assert.equal(L.mergeReady(['Katie'], 'Katie').ok, false);
+  assert.equal(L.mergeReady(['Katie', 'Kate P'], '').ok, false);
+  assert.match(L.mergeReady(['Katie', 'Kate P'], 'A, B').error, /commas/);
+  assert.equal(L.mergeReady(['Katie Pitz', 'katie pitz'], 'Katie Pitz').ok, false);
+  assert.deepEqual(L.mergeReady(['Katie', 'Katie Pitz', 'Kate P'], ' Katie Pitz '), { ok: true, from: ['Katie', 'Kate P'], to: 'Katie Pitz' });
+  assert.deepEqual(L.mergeReady(['Katie', 'Kate P'], 'K Pitz'), { ok: true, from: ['Katie', 'Kate P'], to: 'K Pitz' });
 });
