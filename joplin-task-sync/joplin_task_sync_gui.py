@@ -71,8 +71,9 @@ class MainWindow(Gtk.ApplicationWindow):
         super().__init__(application=app, title="Joplin Task Sync")
         self.set_default_size(500, 660)
 
-        self._sync_running     = False
-        self._nb_rows: dict    = {}   # title → (Gtk.CheckButton, nb_id)
+        self._sync_running       = False
+        self._full_reset_pending = False
+        self._nb_rows: dict      = {}   # title → (Gtk.CheckButton, nb_id)
         self._prev_excluded: set = set()
 
         self._build_ui()
@@ -93,6 +94,15 @@ class MainWindow(Gtk.ApplicationWindow):
         self._sync_btn.add_css_class("suggested-action")
         self._sync_btn.connect("clicked", self._on_sync_clicked)
         header.pack_start(self._sync_btn)
+
+        self._reset_btn = Gtk.Button(label="⚠  Full Reset")
+        self._reset_btn.add_css_class("destructive-action")
+        self._reset_btn.set_tooltip_text(
+            "Wipe cached task state and rebuild from your notes.\n"
+            "Use after reloading Joplin or creating a new profile."
+        )
+        self._reset_btn.connect("clicked", self._on_full_reset_clicked)
+        header.pack_end(self._reset_btn)
 
         # Root container
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -290,10 +300,44 @@ class MainWindow(Gtk.ApplicationWindow):
         self._set_syncing(True)
         threading.Thread(target=self._sync_thread, daemon=True).start()
 
-    def _sync_thread(self) -> None:
+    # ── Full reset ───────────────────────────────────────────────────────
+
+    def _on_full_reset_clicked(self, _btn) -> None:
+        if self._sync_running:
+            return
+        dlg = Gtk.AlertDialog()
+        dlg.set_modal(True)
+        dlg.set_message("Full Reset?")
+        dlg.set_detail(
+            "This wipes the cached task state and rebuilds everything from your "
+            "notes. Use after reloading Joplin or creating a new profile.\n\n"
+            "• Your notes are NOT deleted.\n"
+            "• The old state file is backed up automatically.\n"
+            "• Orphaned 'Unknown' task lists/boards are removed."
+        )
+        dlg.set_buttons(["Cancel", "Full Reset"])
+        dlg.set_cancel_button(0)
+        dlg.set_default_button(0)
+        dlg.choose(self, None, self._on_full_reset_response)
+
+    def _on_full_reset_response(self, dlg, result) -> None:
+        try:
+            idx = dlg.choose_finish(result)
+        except Exception:
+            return
+        if idx != 1:
+            return
+        self._full_reset_pending = True
+        self._set_syncing(True)
+        self._set_status("Full reset running…")
+        threading.Thread(
+            target=self._sync_thread, args=(["--full-reset"],), daemon=True
+        ).start()
+
+    def _sync_thread(self, extra_args=None) -> None:
         try:
             proc = subprocess.Popen(
-                [sys.executable, str(SYNC_SCRIPT)],
+                [sys.executable, str(SYNC_SCRIPT), *(extra_args or [])],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -311,12 +355,17 @@ class MainWindow(Gtk.ApplicationWindow):
         msg = "✓ Sync complete." if code == 0 else f"✗ Sync failed (exit {code})."
         self._set_status(msg)
         self._set_syncing(False)
+        if self._full_reset_pending:
+            self._full_reset_pending = False
+            # Notebook list may have changed after a reset — refresh it.
+            self._load_notebooks()
 
     # ── Helpers ───────────────────────────────────────────────────────────
 
     def _set_syncing(self, running: bool) -> None:
         self._sync_running = running
         self._sync_btn.set_sensitive(not running)
+        self._reset_btn.set_sensitive(not running)
         if running:
             self._spinner.start()
         else:

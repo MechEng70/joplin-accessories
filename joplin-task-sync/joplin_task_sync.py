@@ -70,6 +70,7 @@ CONFIG_FILE = STATE_DIR / "config.json"
 TASK_LIST_TITLE = "00 - Task List"
 KANBAN_TITLE    = "00 - Kanban Board"
 KANBAN_DONE_COLUMN = "Done"          # Cards dragged here are marked complete
+NUM_DAYS_LOOKAHEAD = 21                # Number of days to show in weekly board
 
 WEEKLY_BOARD_TITLE    = "00 - Weekly Board"
 TASK_LIST_AT_ROOT = True
@@ -273,6 +274,28 @@ class JoplinClient:
 def build_notebook_map(client: JoplinClient) -> dict:
     return {nb["id"]: nb for nb in client.get_all_notebooks()}
 
+def delete_ghost_mgmt_notes(client: JoplinClient) -> int:
+    """
+    Delete management notes (Task List / Kanban / Weekly Board) whose parent
+    notebook no longer exists — orphans left behind when Joplin is reloaded or
+    a new profile reassigns notebook IDs. These render as the mysterious
+    'Unknown' notebook. Returns the number of notes deleted.
+    """
+    live    = set(build_notebook_map(client))
+    deleted = 0
+    for title in (TASK_LIST_TITLE, KANBAN_TITLE, WEEKLY_BOARD_TITLE):
+        for n in client.search_notes_by_title(title):
+            if n.get("parent_id") not in live:
+                try:
+                    client.delete_note(n["id"])
+                    deleted += 1
+                    log.info(f"Deleted ghost '{title}' ({n['id'][:8]}) — dead parent notebook.")
+                except Exception as e:
+                    log.warning(f"Could not delete ghost {n['id'][:8]}: {e}")
+    if deleted:
+        log.info(f"Ghost cleanup: removed {deleted} orphaned management note(s).")
+    return deleted
+
 def get_root_notebook(nb_id: str, nb_map: dict) -> dict:
     cur = nb_map.get(nb_id)
     if cur is None:
@@ -330,6 +353,24 @@ def parse_tasks(body: str) -> list[dict]:
 def _norm(text: str) -> str:
     """Normalize for fuzzy text matching (strip bold markers, lower, strip)."""
     return re.sub(r'\*+', '', text).strip().lower()
+
+def _norm_ws(text: str) -> str:
+    """Collapse whitespace only — used to detect real content edits while
+    ignoring the reflow/whitespace changes a WYSIWYG editor introduces."""
+    return re.sub(r'\s+', ' ', text).strip()
+
+def _desc_anchor(text: str) -> str:
+    """
+    Stable description of a task with the volatile Owner/Due metadata and any
+    owner name-prefix removed. Used to re-match a task-list line to its task
+    when the <!-- tid --> comment was stripped by the WYSIWYG editor and the
+    only thing that changed is the owner or due date (the description stays put).
+    """
+    t = re.sub(r'\s*\(Owner:[^)]*\)', '', text)          # (Owner: ... [, Due: ...])
+    t = re.sub(r'\s*\(Due:[^)]*\)', '', t)               # standalone (Due: ...)
+    t = re.sub(r'^\*\*[^*]+\*\*\s*', '', t)              # **Name:** prefix
+    t = re.sub(r'^[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?\s*:\s*', '', t)  # Name: prefix
+    return _norm(t)
 
 def _task_line(indent: str, checked: bool, text: str, tid: str) -> str:
     return f"{indent}- [{'x' if checked else ' '}] {text} <!-- tid:{tid} -->"
@@ -398,10 +439,9 @@ def get_or_create_task_list(client: JoplinClient, root_nb_id: str,
             log.info(f"Found existing '{TASK_LIST_TITLE}' in '{root_nb_name}'.")
             return c["id"]
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     note    = client.create_note(
         TASK_LIST_TITLE,
-        f"# {root_nb_name} — Task List\n*Last synced: {now_str}*\n\n---\n",
+        f"# {root_nb_name} — Task List\n\n---\n",
         root_nb_id,
     )
     state["notebook_task_lists"][root_nb_id] = note["id"]
@@ -416,8 +456,7 @@ def build_task_list_body(root_nb_name: str, source_groups: dict, now_str: str) -
     Sections are sorted by source note title DESCENDING (newest date first).
     """
     body = (
-        f"# {root_nb_name} — Task List\n"
-        f"*Last synced: {now_str}*\n\n"
+        f"# {root_nb_name} — Task List\n\n"
         "---\n"
     )
     date_str = datetime.now().strftime("%Y-%m-%d")
@@ -722,10 +761,8 @@ def _column_label(owner: str, emoji_map: dict) -> str:
 
 
 def _empty_kanban(root_nb_name: str) -> str:
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     return (
-        f"**{root_nb_name} — Kanban Board**\n"
-        f"*Last synced: {now_str}*\n\n"
+        f"**{root_nb_name} — Kanban Board**\n\n"
         "*No active tasks.*\n\n"
         "```kanban-settings\n"
         "# Do not remove this block\n"
@@ -782,7 +819,6 @@ def build_kanban_body(
 
     lines = [
         f"**{root_nb_name} — Kanban Board**",
-        f"*Last synced: {now_str}*",
         "",
     ]
 
@@ -846,10 +882,8 @@ def _weekly_card_lines(card: dict) -> list[str]:
 
 
 def _empty_weekly_board(root_nb_name: str) -> str:
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     return (
-        f"**{root_nb_name} — Weekly Board**\n"
-        f"*Last synced: {now_str}*\n\n"
+        f"**{root_nb_name} — Weekly Board**\n\n"
         "*No active tasks.*\n\n"
         "```kanban-settings\n"
         "# Do not remove this block\n"
@@ -896,15 +930,15 @@ def build_weekly_board_body(
     Build a per-notebook weekly board body from active task data.
 
     Column layout (left → right):
-      📥 No Due Date   — undated tasks, overdue tasks, and tasks > 14 days out
-      YYYY-MM-DD ddd   — one column per day for the rolling 14-day window
+      📥 No Due Date   — undated tasks, overdue tasks, and tasks > NUM_DAYS_LOOKAHEAD days out
+      YYYY-MM-DD ddd   — one column per day for the rolling NUM_DAYS_LOOKAHEAD-day window
       ✅ Done          — drag target for completion
 
     Mirrors build_kanban_body but organises by due date instead of owner.
     Within each column, cards are sorted by source note title.
     """
     today      = date.today()
-    window     = [today + timedelta(days=i) for i in range(14)]
+    window     = [today + timedelta(days=i) for i in range(NUM_DAYS_LOOKAHEAD)]
     window_set = {d.strftime("%Y-%m-%d") for d in window}
 
     dated:   dict[str, list] = {_date_column_name(d): [] for d in window}
@@ -936,7 +970,7 @@ def build_weekly_board_body(
                 elif due_n in window_set:
                     dated[_date_column_name(due_date)].append(card)
                 else:
-                    no_date.append(card)   # far future (>14 days)
+                    no_date.append(card)   # far future (>NUM_DAYS_LOOKAHEAD days)
             else:
                 no_date.append(card)
 
@@ -945,7 +979,6 @@ def build_weekly_board_body(
 
     lines = [
         f"**{root_nb_name} — Weekly Board**",
-        f"*Last synced: {now_str}*",
         "",
     ]
 
@@ -961,7 +994,7 @@ def build_weekly_board_body(
         lines += _weekly_card_lines(card)
     lines.append("")
 
-    # 14-day date columns
+    # NUM_DAYS_LOOKAHEAD-day date columns
     for d in window:
         col = _date_column_name(d)
         lines.append(f"# {col}")
@@ -995,18 +1028,38 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     }
 
     body_cache: dict[str, str] = {}
+    baseline:   dict[str, str] = {}   # note body as it exists in Joplin now
     dirty:      set[str]       = set()
 
     def read_body(nid: str) -> str:
         if nid not in body_cache:
-            body_cache[nid] = client.get_note(nid)["body"]
+            current = client.get_note(nid)["body"]
+            body_cache[nid] = current
+            baseline.setdefault(nid, current)
         return body_cache[nid]
 
     def write_body(nid: str, body: str) -> None:
+        # Skip the write entirely when the body is byte-for-byte identical to
+        # what Joplin already holds. Rewriting an unchanged note bumps its
+        # revision and forces Joplin to re-sync the file to Dropbox (seen there
+        # as a delete/re-create by resource ID), which churns the Android app.
+        if nid not in baseline:
+            try:
+                baseline[nid] = client.get_note(nid)["body"]
+            except Exception:
+                baseline[nid] = None
+        if baseline.get(nid) == body:
+            body_cache[nid] = body
+            return
         body_cache[nid] = body
         dirty.add(nid)
 
     existing_tids: set = set(state["tasks"].keys())
+
+    # Snapshot each task's last-synced text BEFORE Phase 1 mutates rec["text"]
+    # from source notes. Phase 2d measures both the source note and the task
+    # list against this same baseline to tell which side the user edited.
+    prev_text: dict[str, str] = {tid: rec.get("text", "") for tid, rec in state["tasks"].items()}
 
     # -----------------------------------------------------------------------
     # Phase 1: Sweep updated source notes — inject tids, register new tasks
@@ -1035,6 +1088,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             continue
 
         body_cache[nid] = note.get("body", "")
+        baseline.setdefault(nid, body_cache[nid])
 
         # Inject missing tids
         new_body, modified = inject_tids(body_cache[nid], existing_tids)
@@ -1318,6 +1372,116 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
         except Exception as e:
             log.warning(f"Cannot scan weekly board {wb_nid}: {e}")
+
+    # -----------------------------------------------------------------------
+    # Phase 2d: Scan task lists for TEXT / owner / due edits on unchecked tasks.
+    #
+    # The task list is normally a derived view, but the user edits it directly
+    # in Joplin's WYSIWYG editor. Any such edit is propagated back to the source
+    # note (and therefore to the kanban/weekly boards when they rebuild).
+    #
+    # Matching: by tid first (survives ~99% of edits); if the WYSIWYG editor
+    # stripped the tid, fall back to the stable description anchor.
+    #
+    # Conflict rule: source edits already landed in rec["text"] during Phase 1.
+    # Both the source note and the task list are compared against prev_text
+    # (last-synced baseline). If ONLY the task list changed, it wins. If BOTH
+    # changed the same task, the note with the later updated_time wins.
+    # -----------------------------------------------------------------------
+    def _note_updated_time(nid: str) -> int:
+        try:
+            return client.get_note(nid).get("updated_time", 0)
+        except Exception:
+            return 0
+
+    processed_edit_tl_ids: set = set()
+    for root_nb_id in set(r["root_notebook_id"] for r in state["tasks"].values()):
+        tl_nid = state["notebook_task_lists"].get(root_nb_id)
+        if not tl_nid or tl_nid in processed_edit_tl_ids:
+            continue
+        processed_edit_tl_ids.add(tl_nid)
+
+        try:
+            tl_body = read_body(tl_nid)
+        except Exception:
+            continue
+
+        # Current task-list text per tid (unchecked lines only).
+        tl_by_tid: dict[str, str] = {}
+        tl_unmatched: list[dict]  = []
+        for t in parse_tasks(tl_body):
+            if t["checked"]:
+                continue
+            if t["tid"] and t["tid"] in state["tasks"]:
+                tl_by_tid.setdefault(t["tid"], t["text"])
+            else:
+                tl_unmatched.append(t)
+
+        # Fallback for tid-stripped lines: match by stable description anchor.
+        if tl_unmatched:
+            anchor_to_tids: dict[str, list] = {}
+            for tid, rec in state["tasks"].items():
+                if rec.get("completed") or rec.get("root_notebook_id") != root_nb_id:
+                    continue
+                key = _desc_anchor(prev_text.get(tid, rec.get("text", "")))
+                anchor_to_tids.setdefault(key, []).append(tid)
+            for t in tl_unmatched:
+                cands = anchor_to_tids.get(_desc_anchor(t["text"]), [])
+                if len(cands) == 1:
+                    tl_by_tid.setdefault(cands[0], t["text"])
+                elif len(cands) > 1:
+                    log.warning(
+                        f"  Task-list edit ambiguous (tid stripped, "
+                        f"{len(cands)} identical descriptions): "
+                        f"'{t['text'][:50]}' — skipped."
+                    )
+
+        for tid, tl_text in tl_by_tid.items():
+            rec = state["tasks"][tid]
+            if rec.get("completed"):
+                continue
+
+            base             = prev_text.get(tid, rec.get("text", ""))
+            source_changed   = _norm_ws(rec.get("text", "")) != _norm_ws(base)
+            tasklist_changed = _norm_ws(tl_text) != _norm_ws(base)
+
+            if not tasklist_changed:
+                continue
+
+            # Both sides changed the same task → later updated_time wins.
+            if source_changed and _norm_ws(rec["text"]) != _norm_ws(tl_text):
+                tl_time  = _note_updated_time(tl_nid)
+                src_time = _note_updated_time(rec["source_note_id"])
+                if tl_time < src_time:
+                    log.info(
+                        f"  Task [{tid}] changed in BOTH; source note is newer "
+                        f"— source wins, task-list edit discarded."
+                    )
+                    continue
+                log.info(
+                    f"  Task [{tid}] changed in BOTH; task list is newer "
+                    f"— task-list edit wins."
+                )
+
+            new_text = tl_text.strip()
+            src_nid  = rec["source_note_id"]
+            try:
+                src_body = read_body(src_nid)
+                new_src, src_changed = update_task_line_in_body(src_body, tid, new_text, False)
+                if src_changed:
+                    write_body(src_nid, new_src)
+                    log.info(f"  Task [{tid}] edited in task list → source note updated: '{new_text[:60]}'")
+                else:
+                    log.warning(
+                        f"  Task [{tid}] edited in task list but tid not found in "
+                        f"source note {src_nid} — cannot propagate."
+                    )
+            except Exception as e:
+                log.warning(f"  Could not update source note for [{tid}]: {e}")
+
+            rec["text"] = new_text
+            kanban_synced_tids.add(tid)
+
     # -----------------------------------------------------------------------
     # Phase 3: Re-verify and reconcile all active tasks against source notes.
     #
@@ -1465,8 +1629,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             log.info(f"Rebuilding weekly board for '{root_nb_name}'.")
         else:
             tl_body = (
-                f"# {root_nb_name} — Task List\n"
-                f"*Last synced: {now_str}*\n\n"
+                f"# {root_nb_name} — Task List\n\n"
                 "---\n\n"
                 "*No active tasks.*\n"
             )
@@ -1484,7 +1647,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     # (Phase 2c uses this on the next run to detect weekly board drag-and-drop)
     # -----------------------------------------------------------------------
     window_set = {
-        (date.today() + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(14)
+        (date.today() + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(NUM_DAYS_LOOKAHEAD)
     }
     today = date.today()
     for tid, rec in state["tasks"].items():
@@ -1508,6 +1671,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     # -----------------------------------------------------------------------
     if dirty:
         log.info(f"Writing {len(dirty)} modified note(s) to Joplin.")
+    else:
+        log.info("No note bodies changed — nothing written (no sync churn).")
     for nid in dirty:
         try:
             client.update_note(nid, body_cache[nid])
@@ -1525,7 +1690,12 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Joplin Task Sync")
     p.add_argument("--note-id", metavar="ID",    default=None)
     p.add_argument("--token",   metavar="TOKEN", default=None)
-    p.add_argument("--reset",   action="store_true")
+    p.add_argument("--reset",   action="store_true",
+                   help="clear last_run only; rescan all notes (keeps task records)")
+    p.add_argument("--full-reset", action="store_true",
+                   help="wipe ALL derived state (tasks + notebook maps + last_run) and "
+                        "rebuild from scratch. Use after reloading Joplin / creating a new "
+                        "profile, which reassigns note and notebook IDs.")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
@@ -1543,6 +1713,29 @@ def main() -> None:
         sys.exit(1)
 
     state = load_state()
+
+    if args.full_reset:
+        # Back up the stale state, then wipe every derived field so the sync
+        # re-registers all tasks against the CURRENT note/notebook IDs.
+        try:
+            if STATE_FILE.exists():
+                stamp  = datetime.now().strftime("%Y%m%d-%H%M%S")
+                backup = STATE_FILE.with_suffix(f".bak-{stamp}.json")
+                backup.write_text(STATE_FILE.read_text())
+                log.info(f"Backed up old state to {backup}")
+        except OSError as e:
+            log.warning(f"Could not back up state: {e}")
+        state = {
+            "last_run": None,
+            "notebook_task_lists":    {},
+            "notebook_kanban_boards": {},
+            "notebook_weekly_boards": {},
+            "tasks":     {},
+            "conflicts": [],
+        }
+        log.info("FULL RESET: all derived state cleared. Rebuilding from notes.")
+        if not args.dry_run:
+            delete_ghost_mgmt_notes(client)
 
     if args.reset:
         state["last_run"] = None
