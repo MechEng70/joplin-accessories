@@ -1,6 +1,6 @@
 # Joplin accessories roadmap
 
-Owner: Jason. Last updated 2026-12-07, after the dashboard v2.0.0 deploy.
+Owner: Jason. Last updated 2026-12-09, after the Task Sync conflict fix.
 
 This file lives at the root of `~/Documents/git/joplin-accessories/docs/` because it spans more than one project (dashboard, Task Sync, email agent). Each project keeps its own HANDOFF.md for build details; this file holds the order of work, the reasons, and the Claude Code prompts.
 
@@ -25,6 +25,8 @@ Working rules that carry over from the redesign:
 
 ## Phase 1: Move Task Sync to the server
 
+**Status 2026-12-09.** The conflict rule is done, in the laptop copy (`joplin-task-sync/joplin_task_sync.py`, tests in `test_task_sync.py`, `./check.sh`). Task Sync now keeps a per-line base in state.json and does a three-way merge by tid: source edit only = source wins; list/board edit only = written to the source; both = source wins and the losing list version goes to `conflicts.log`; neither = no write. Whitespace-only differences are no change, and unchanged notes are never rewritten. It also has `--once --dry-run` and backs up state.json and config.json to `backups/` before every real run. What remains is the move to the server: items 1, 2, 3 and 5 below, and the parts of the prompt that aren't the conflict rule or the dry-run mode.
+
 **Why.** Conflict copies happen when the same note changes in two Joplin clients before they sync. Today the laptop's Task Sync writes through desktop Joplin while the dashboard writes through headless Joplin. Running both against the same headless Joplin makes them one client with one database, so they can't conflict with each other. Task Sync also keeps running when the laptop is asleep.
 
 **What changes.**
@@ -32,7 +34,7 @@ Working rules that carry over from the redesign:
 1. **Shared parser.** The dashboard's `task_parser.py` (owner splitting on `&`, `+`, `/`, commas and " and "; embedded and placeholder due dates; tid markers) becomes the one parser both tools import, so the per-notebook lists and the dashboard always agree. Move it (and `task_edit.py` if Task Sync writes lines) into a small shared module in the repo, with one test suite.
 2. **Fix Task Sync's due-date comma bug** found during the redesign (details in the dashboard's `memory/project_task_architecture.md` and HANDOFF). The shared parser should fix it by construction; keep a regression test.
 3. **Container.** Task Sync runs headless in Docker on the `joplin` network, talking to `http://joplin:80`, looping every 15 minutes, with the same SQLITE_BUSY retry as the dashboard. State, config and logs in a `/data` bind mount.
-4. **Conflict rule.** When a source note's checkbox or due date changed since the last run, the source wins and the generated lists are rebuilt from it. Generated notes never write back over a newer source edit. Only rewrite a generated note when its content actually changed, to cut sync churn.
+4. **Conflict rule.** Done 2026-12-09 (see Status). Carry the per-line bases in state.json across to the server copy; the server's first run must not see a state.json without `base_version`, or it will run the migration again (harmless, but it writes no source notes that run).
 5. **Cutover.** Stop the laptop timer before the server copy's first run, so the two never overlap.
 
 **Claude Code prompt** (run in `~/Documents/git/joplin-accessories`):
@@ -56,13 +58,9 @@ docs/ROADMAP.md: move Joplin Task Sync to the media server.
      the "joplin" Docker network); state, config and log under /data.
    - Loop every 15 min inside the container (no systemd, no GTK), with
      the dashboard's SQLITE_BUSY retry.
-   - Conflict rule: if a source note's checkbox or due date changed
-     since the last run, the source wins and generated lists are
-     rebuilt from it; generated notes never overwrite a newer source
-     edit. Only write a generated note when its content changed.
-     Tests for both.
-   - A --once --dry-run mode that prints what it would write without
-     writing.
+   - Keep the three-way merge, conflicts.log, backups and the
+     existing --once --dry-run (all done 2026-12-09, with tests).
+     Add only the loop around --once.
 4. Write docs/TASK-SYNC-DEPLOY.md in the same style as the dashboard's
    DEPLOY.md: back up the headless Joplin DB first, copy state.json and
    config.json from ~/.local/share/joplin-task-sync/ into the server
