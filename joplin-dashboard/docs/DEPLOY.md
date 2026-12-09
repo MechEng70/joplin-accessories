@@ -92,7 +92,7 @@ Laptop browser, hard refresh (Ctrl+Shift+R) first:
 - [ ] Loads in a few seconds; opens on Today; title and subtitle are your branding.
 - [ ] Still logged in (no READ-ONLY badge). If not, open `/login?key=<DASHBOARD_KEY>` once.
 - [ ] Header tiles (Due today, Overdue, This week, Unassigned) show numbers equal to the Board and Tasks counts (Tasks > Due: Overdue and Today sections match the tiles).
-- [ ] Today: Schedule shows today's meetings; Start here card appears only when something is overdue or due today.
+- [ ] Today: Schedule shows today's meetings with past muted, current filled with Now and "ends in N min", the next one outlined, and a thin Now line that moves within a minute; all-day events show an All day badge; Start here card appears only when something is overdue or due today.
 - [ ] Board: this week; week arrows and Jump to date work; Overdue toggle works.
 - [ ] Tasks: Group by Due, Notebook and Person; Person lists Jason first; search narrows the list; sections fold and stay folded after a reload. `#people` opens Tasks.
 - [ ] Settings > People: Jason is in the Merge and Hide lists.

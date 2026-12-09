@@ -256,6 +256,42 @@
     };
   }
 
+  // ── Today: Schedule states ─────────────────────────────────────────────────
+  // events: [{title, start_h, end_h, all_day, ...}] (hours as decimals); nowH: the time now, same units.
+  //   past     ended (end <= now). All-day events are never past.
+  //   current  start <= now < end. Every overlapping one. Never for all-day or 6-hour-plus blocks.
+  //   next     the first timed event that starts after now, whether or not something is current.
+  //   badge    'All day' for all-day events, 'Ongoing' for a 6-hour-plus block that is under way.
+  // line: where the thin Now line goes. {kind:'across', index, frac} through the first current event at its
+  // proportional height; {kind:'between', index} before items[index] (items.length = at the bottom); null
+  // when there is no timed event at all.
+  const LONG_BLOCK_H = 6;
+  function scheduleModel(events, nowH) {
+    const evs = (events || []).slice().sort((a, b) => (b.all_day - a.all_day) || a.start_h - b.start_h || a.end_h - b.end_h);
+    const long = (e) => e.all_day || e.end_h - e.start_h >= LONG_BLOCK_H;
+    const mins = (h) => Math.max(1, Math.round(h * 60));
+    const items = evs.map((e) => {
+      const past = !e.all_day && e.end_h <= nowH;
+      const current = !long(e) && e.start_h <= nowH && nowH < e.end_h;
+      const badge = e.all_day ? 'All day' : long(e) && !past && e.start_h <= nowH ? 'Ongoing' : null;
+      return { ...e, past, current, next: false, badge, endsIn: current ? mins(e.end_h - nowH) : null, startsIn: null };
+    });
+    const nx = items.find((i) => !i.all_day && !i.past && i.start_h > nowH);
+    if (nx) { nx.next = true; nx.startsIn = mins(nx.start_h - nowH); }
+    let line = null;
+    if (items.some((i) => !i.all_day)) {
+      const cur = items.findIndex((i) => i.current);
+      if (cur >= 0) line = { kind: 'across', index: cur, frac: (nowH - items[cur].start_h) / (items[cur].end_h - items[cur].start_h) };
+      else {
+        const i = items.findIndex((x) => !x.all_day && x.start_h > nowH);
+        line = { kind: 'between', index: i < 0 ? items.length : i };
+      }
+    }
+    return { items, line };
+  }
+  // "17 min", "1 h 20 min", "2 h".
+  const fmtMins = (n) => (n < 60 ? `${n} min` : `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ''}`);
+
   // Header tile click. On Today, Due today and Overdue scroll to that column (no tab change);
   // everything else opens the Board on the current week.
   function kpiTarget(view, id) {
@@ -859,7 +895,7 @@
     return { prefs, changed };
   }
 
-  const api = { migratePrefs, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { migratePrefs, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

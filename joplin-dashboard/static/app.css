@@ -232,8 +232,22 @@ main{zoom:var(--z,1);padding-bottom:96px}
 .agenda .m{border-left:calc(var(--border-w) * 3) solid var(--accent);padding-left:10px}
 .agenda .m b{display:block;font-weight:600}
 .agenda .m span{color:var(--mute);font-size:14px}
-.agenda li.now time{color:var(--accent)}
 .agenda li.t .m{border-color:var(--amber)}
+/* Schedule states. Past: muted. Current: opaque soft accent fill (so contrast never depends on glass or the backdrop). Next: accent outline. */
+.agenda li{position:relative}
+.agenda li.past{opacity:.55}
+.agenda li.current{background:color-mix(in srgb,var(--accent) 12%,var(--card));border-radius:var(--radius-ctl);padding:12px 10px}
+.agenda li.current time,.agenda li.current .m b{color:var(--ink)}
+.agenda li.current time small,.agenda li.current .m>span{color:var(--body)}
+.agenda li.next{outline:2px solid var(--accent);outline-offset:-2px;border-radius:var(--radius-ctl);padding:12px 10px}
+.agenda .m>span{display:block}
+.agenda .m .st{display:inline-block;margin:2px 6px 2px 0;padding:1px 8px;border-radius:var(--radius-chip);font-size:11px;font-weight:700;line-height:1.5;background:var(--accent);color:var(--accent-ink)}
+.agenda .m .st.lng{background:var(--card);color:var(--ink);border:var(--border-w) solid var(--rule)}
+.agenda li.nowline{display:flex;align-items:center;gap:8px;padding:0;height:16px;border:0}
+.agenda li.nowline::after{content:"";flex:1;border-top:2px solid var(--accent)}
+.agenda li.nowline span,.agenda .nowacross span{font-family:var(--font-num);font-size:11px;font-weight:700;line-height:1.4;padding:0 6px;border-radius:var(--radius-chip);background:var(--accent);color:var(--accent-ink)}
+.agenda .nowacross{position:absolute;left:0;right:0;height:0;border-top:2px solid var(--accent);pointer-events:none}
+.agenda .nowacross span{position:absolute;right:4px;top:-10px}
 .g-agenda{grid-area:a}.g-do{grid-area:d}.g-coming{grid-area:c}
 .coming .card{padding:8px 10px}
 .coming .card .acts{display:none}
@@ -330,7 +344,6 @@ h3.sub small{font-weight:500}
 /* Text on the page background */
 .tgrid h2,.wktitle,.coming h3.sub,.agenda time,.agenda .m b{color:var(--on-bg)}
 .tgrid .sample,.agenda .m span,.agenda time small,.coming h3.sub small,#v-today .empty,.coming .empty{color:var(--on-bg-mute)}
-.agenda li.now time{color:var(--accent)}
 
 /* Appearance sheet */
 .apsec{border-top:var(--border-w) solid var(--rule);padding:14px 0 4px;margin-top:10px}

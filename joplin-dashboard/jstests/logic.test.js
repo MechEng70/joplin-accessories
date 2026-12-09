@@ -1468,3 +1468,104 @@ test('phone Board pills: padded ends, edge fade classes, scroll-padding', () => 
   assert.match(APP_CSS, /#v-board \.pick\.fr\{[^}]*mask-image/);
   assert.match(APP_CSS, /scroll-padding-inline:20px/);
 });
+
+// ── Today: Schedule states (fixed clock) ────────────────────────────────────
+const H = (h, m) => h + m / 60;
+const ev = (title, a, b, extra) => ({ title, start_h: a, end_h: b, all_day: false, ...extra });
+const REF = [ev('Standup', H(7, 30), H(7, 45)), ev('Sprint', H(8, 0), H(8, 30)), ev('Causality', H(8, 30), H(12, 0)), ev('Review', H(9, 15), H(10, 15)),
+  ev('Georgia Tech', H(12, 30), H(13, 0)), ev('Call', H(13, 0), H(14, 0)), ev('Workshop', H(14, 0), H(16, 0))];
+const sched = (events, nowH) => L.scheduleModel(events, nowH);
+const flags = (m) => m.items.map((i) => (i.past ? 'p' : '') + (i.current ? 'c' : '') + (i.next ? 'n' : '') + (i.badge ? 'b' : ''));
+
+test('schedule at 12:13: 7:30 to 12:00 past, nothing current, 12:30 is Next in 17 min, line in the gap', () => {
+  const m = sched(REF, H(12, 13));
+  assert.deepEqual(flags(m), ['p', 'p', 'p', 'p', 'n', '', '']);
+  assert.deepEqual(m.items.map((i) => i.title), ['Standup', 'Sprint', 'Causality', 'Review', 'Georgia Tech', 'Call', 'Workshop']);
+  assert.equal(m.items[4].startsIn, 17);
+  assert.deepEqual(m.line, { kind: 'between', index: 4 });   // after 12:00, before 12:30
+});
+
+test('schedule: current is start <= now < end, past is end <= now, edges are exact', () => {
+  assert.deepEqual(flags(sched(REF, H(12, 30))).slice(3), ['p', 'c', 'n', '']);   // 12:30 starts: current; the 1:00 call is Next
+  const m = sched(REF, H(12, 0));
+  assert.equal(m.items[2].past, true);                                              // ends at 12:00: past at 12:00
+  assert.equal(m.items[4].next, true);
+  assert.equal(sched(REF, H(8, 0)).items[1].current, true);
+  assert.equal(sched(REF, H(8, 30)).items[1].past, true);                           // 8:00-8:30 ended, 8:30 event begins
+  assert.equal(sched(REF, H(8, 30)).items[2].current, true);
+});
+
+test('schedule: overlapping events are all current; the line crosses the first at its proportional height; ends in N min', () => {
+  const m = sched(REF, H(9, 30));
+  assert.deepEqual(flags(m), ['p', 'p', 'c', 'c', 'n', '', '']);
+  assert.equal(m.items[2].endsIn, 150);                      // Causality ends 12:00
+  assert.equal(m.items[3].endsIn, 45);
+  assert.equal(m.items[4].startsIn, 180);                    // Next still shown while others are current
+  assert.equal(m.line.kind, 'across');
+  assert.equal(m.line.index, 2);
+  assert.ok(Math.abs(m.line.frac - (H(9, 30) - 8.5) / 3.5) < 1e-9);
+});
+
+test('schedule: before the first event the first is Next and the line is above it; after the last all are past, no Next, line at the bottom', () => {
+  const before = sched(REF, H(6, 0));
+  assert.deepEqual(flags(before), ['n', '', '', '', '', '', '']);
+  assert.deepEqual(before.line, { kind: 'between', index: 0 });
+  const after = sched(REF, H(17, 0));
+  assert.deepEqual(flags(after), Array(7).fill('p'));
+  assert.ok(!after.items.some((i) => i.next || i.current));
+  assert.deepEqual(after.line, { kind: 'between', index: 7 });
+});
+
+test('schedule: all-day and 6-hour-plus blocks never get Current or Next, never go past (all-day); they show a badge', () => {
+  const ooo = ev('Out of office', 8, 17);                    // 9 hours, timed
+  const day = ev('Holiday', 0, 24, { all_day: true });
+  const six = ev('Training', 9, 15);                         // exactly 6 hours: long
+  const m = sched([REF[4], ooo, day, six], H(12, 13));
+  assert.deepEqual(m.items.map((i) => i.title), ['Holiday', 'Out of office', 'Training', 'Georgia Tech']);   // all-day first
+  const by = Object.fromEntries(m.items.map((i) => [i.title, i]));
+  assert.deepEqual([by.Holiday.current, by.Holiday.past, by.Holiday.next, by.Holiday.badge], [false, false, false, 'All day']);
+  assert.deepEqual([by['Out of office'].current, by['Out of office'].badge], [false, 'Ongoing']);
+  assert.deepEqual([by.Training.current, by.Training.badge], [false, 'Ongoing']);
+  assert.equal(by['Georgia Tech'].next, true);
+  assert.equal(sched([ooo], H(18, 0)).items[0].past, true);  // a long timed block does end
+  assert.equal(sched([ooo], H(18, 0)).items[0].badge, null);
+  assert.equal(sched([ev('Long later', 14, 22)], H(12, 0)).items[0].badge, null);   // not under way yet: no badge, can be Next
+  assert.equal(sched([ev('Long later', 14, 22)], H(12, 0)).items[0].next, true);
+  assert.equal(sched([ev('Five and a half', 9, 14.5)], H(10, 0)).items[0].current, true);   // under 6 h: normal
+});
+
+test('schedule: only all-day events means no Now line; no events is empty', () => {
+  assert.equal(sched([ev('Holiday', 0, 24, { all_day: true })], H(12, 0)).line, null);
+  assert.deepEqual(sched([], 12), { items: [], line: null });
+  assert.deepEqual(sched(undefined, 12), { items: [], line: null });
+});
+
+test('schedule: a current event with a long block still gets the line between events, not across the block', () => {
+  const m = sched([ev('Out of office', 8, 17), ev('Call', 13, 14)], H(12, 0));
+  assert.deepEqual(m.line, { kind: 'between', index: 1 });
+});
+
+test('schedule: minutes are never 0 and read as min or h min', () => {
+  assert.equal(sched([ev('A', 12, 13)], 11.999).items[0].startsIn, 1);
+  assert.equal(L.fmtMins(1), '1 min');
+  assert.equal(L.fmtMins(59), '59 min');
+  assert.equal(L.fmtMins(60), '1 h');
+  assert.equal(L.fmtMins(80), '1 h 20 min');
+  assert.equal(L.fmtMins(125), '2 h 5 min');
+});
+
+test('schedule styles: Current fill is opaque and AA in all four themes; badges use the AA accent pair; past is 55%', () => {
+  const css = APP_CSS;
+  assert.match(css, /\.agenda li\.past\{opacity:\.55\}/);
+  const fillRule = css.match(/\.agenda li\.current\{background:color-mix\(in srgb,var\(--accent\) (\d+)%,var\(--card\)\)/);
+  assert.ok(fillRule, 'current fill uses accent mixed into the opaque card color');
+  const pct = Number(fillRule[1]) / 100;
+  const mix = (a, b) => { const f = (c) => c.slice(1).match(/\w\w/g).map((h) => parseInt(h, 16)); const A = f(a), B = f(b); return '#' + A.map((x, i) => Math.round(x * pct + B[i] * (1 - pct)).toString(16).padStart(2, '0')).join(''); };
+  for (const file of fs.readdirSync(THEME_DIR).filter((n) => n.endsWith('.json'))) {
+    const t = JSON.parse(fs.readFileSync(path.join(THEME_DIR, file), 'utf8')).tokens;
+    const fill = mix(t.accent, t.card);
+    for (const fg of ['ink', 'body']) assert.ok(L.contrast(t[fg], fill) >= L.AA, `${file} ${fg} on the Current fill: ${L.contrast(t[fg], fill).toFixed(2)}`);
+    assert.ok(L.contrast(t['accent-ink'], t.accent) >= L.AA, `${file} badge text on accent`);
+    assert.ok(L.contrast(t.ink, t.card) >= L.AA, `${file} long-block badge`);
+  }
+});

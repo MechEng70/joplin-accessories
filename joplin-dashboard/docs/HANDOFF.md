@@ -74,6 +74,10 @@ Triggered by: bulk assign to Jason looked like it removed Jason from People/Hide
 - Siva: the live data has no "Shiva" owner; "Siva" already had 21 tasks. The 16:37 reassign (note "Meeting Notes - 2026-12-04 14:30", notebook Causality, tid `smnupp`) used the existing spelling. Nothing to merge unless Jason says otherwise.
 - Not run on the server. Deploy steps: `docs/DEPLOY.md`.
 
+## Schedule states (Today)
+
+`Logic.scheduleModel(events, nowH)` (pure, fixed-clock tests) and `renderSchedule()` in app.js. Past (end <= now): 55% opacity. Current (start <= now < end, every overlap): opaque fill `color-mix(accent 12%, card)` with a Now badge and "ends in N min". Next (first timed event starting after now, shown even when something is current): accent outline and "Next · in N min" ("1 h 20 min" past an hour). Now line: thin accent line with the time, between events at the current moment or across the current event at its proportional height; at the bottom after the last event; none when there are only all-day events. All-day events and blocks of 6 hours or more (`LONG_BLOCK_H`) never get the Current fill or Next; they show "All day" / "Ongoing". Repaints every minute (15 s check, skipped while the tab is hidden, catches up on show). Phone: the Schedule section scrolls the current or next event into view once per visit. Contrast: the fill is opaque, so glass levels do not change it; a test checks ink and body text on it and the badge pair in all four themes.
+
 ## Deploy record (v2.0.0, 2026-12-07)
 
 Live at `https://dash.glithero.icu`. Smoke tests passed on desktop and phone (Jason): ZZ done and undo, writes reached Joplin through the headless sync, Firefox without the cookie shows READ-ONLY, Home Assistant `sensor.joplin_dashboard_summary` updating, docker logs clean. No rollback.

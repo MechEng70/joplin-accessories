@@ -474,6 +474,48 @@
     } catch (_) { const n = new Date(); return n.getHours() + n.getMinutes() / 60; }
   }
 
+  // Schedule: past events muted, current filled with a Now badge, the next one outlined, and a thin Now line.
+  // Repainted every minute (see the tick below), so it never needs a refresh.
+  function renderSchedule() {
+    const cal = (S.data && S.data.calendar) || {};
+    const nowH = nowHour();
+    const m = L.scheduleModel(cal.today || [], nowH);
+    const nowT = clock12(nowH);
+    const nowLabel = `${nowT.t} ${nowT.ap}`;
+    const rows = m.items.map((e, i) => {
+      const s = clock12(e.start_h), en = clock12(e.end_h);
+      const cls = ['ev', e.past && 'past', e.current && 'current', e.next && 'next', e.badge && 'long'].filter(Boolean).join(' ');
+      const badges = (e.current ? `<span class="st">Now</span>` : '') + (e.next ? `<span class="st">Next · in ${L.fmtMins(e.startsIn)}</span>` : '')
+        + (e.badge ? `<span class="st lng">${e.badge}</span>` : '');
+      const across = m.line && m.line.kind === 'across' && m.line.index === i
+        ? `<i class="nowacross" style="top:${(m.line.frac * 100).toFixed(1)}%" aria-hidden="true"><span>${nowLabel}</span></i>` : '';
+      const li = `<li class="${cls}" data-ev="${i}"${e.current ? ' aria-current="time"' : ''}><time>${e.all_day ? 'All day' : `${s.t}<small>${s.ap}</small>`}</time>
+        <div class="m" style="border-color:${esc(e.color || '')}"><b>${esc(e.title)}</b>${badges ? `<div class="sts">${badges}</div>` : ''}${e.all_day ? '' : `<span>until ${en.t} ${en.ap}${e.current ? ` · ends in ${L.fmtMins(e.endsIn)}` : ''}</span>`}</div>${across}</li>`;
+      return m.line && m.line.kind === 'between' && m.line.index === i ? `<li class="nowline" aria-hidden="true"><span>${nowLabel}</span></li>` + li : li;
+    });
+    if (m.line && m.line.kind === 'between' && m.line.index === m.items.length) rows.push(`<li class="nowline" aria-hidden="true"><span>${nowLabel}</span></li>`);
+    const html = rows.join('');
+    if ($('agenda')._h !== html) { $('agenda')._h = html; $('agenda').innerHTML = html; }
+    // Phone: bring the current or next event into view once per visit to the Schedule section.
+    const focus = m.items.findIndex((e) => e.current) >= 0 ? m.items.findIndex((e) => e.current) : m.items.findIndex((e) => e.next);
+    if (S.view !== 'today' || S.tsec !== 'schedule' || !isPhone()) { if (S.tsec !== 'schedule') S.schedFocus = false; return; }
+    if (!S.schedFocus && focus >= 0) {
+      S.schedFocus = true;
+      requestAnimationFrame(() => { const el = $('agenda').querySelector(`[data-ev="${focus}"]`); if (el) el.scrollIntoView({ block: 'center' }); });
+    }
+  }
+  // Every minute, without a refresh. Quiet while the tab is hidden; visibilitychange catches up.
+  let lastMinute = -1;
+  const schedTick = (force) => {
+    if (document.hidden || S.view !== 'today' || !S.data) return;
+    const m = Math.floor(nowHour() * 60);
+    if (m === lastMinute && !force) return;
+    lastMinute = m;
+    renderSchedule();
+  };
+  setInterval(schedTick, 15000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedTick(true); });
+
   const TSECS = [['schedule', 'Schedule'], ['today', 'Due today'], ['overdue', 'Overdue'], ['coming', 'Coming up']];
   S.tsec = 'today';
   function renderToday() {
@@ -488,15 +530,8 @@
     $('overList').innerHTML = m.overdue.items.map((t) => (m.start && m.start.task.id === t.id ? card(t) : cardHTML(t))).join('') || '<div class="empty">Nothing overdue.</div>';
 
     const cal = (S.data && S.data.calendar) || {};
-    const evs = (cal.today || []).slice().sort((a, b) => (b.all_day - a.all_day) || a.start_h - b.start_h);
-    const nowH = nowHour();
-    // Schedule is calendar events only; tasks live in Due today and Overdue.
-    $('agenda').innerHTML = evs.map((e) => {
-      const live = !e.all_day && nowH >= e.start_h && nowH < e.end_h;
-      const s = clock12(e.start_h), en = clock12(e.end_h);
-      return `<li class="${live ? 'now' : ''}"><time>${e.all_day ? 'All day' : `${s.t}<small>${s.ap}</small>`}</time>
-        <div class="m" style="border-color:${esc(e.color || '')}"><b>${esc(e.title)}</b>${e.all_day ? '' : `<span>until ${en.t} ${en.ap}</span>`}</div></li>`;
-    }).join('');
+    const evs = cal.today || [];
+    renderSchedule();
     const grp = (items, name, hint) => items.length ? `<h3 class="sub">${name} <small>${hint}</small></h3><div class="list">${items.map((t) => cardHTML(t)).join('')}</div>` : '';
     $('comingList').innerHTML = grp(m.coming.tomorrow, 'Tomorrow', fmt(add(S.today, 1), SHORT_DATE)) + grp(m.coming.week, 'This week', colHeaderHint('week')) || '<div class="empty">Nothing coming up.</div>';
     let msg = '';
