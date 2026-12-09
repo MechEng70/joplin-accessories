@@ -16,13 +16,13 @@
 <nav class="side" id="side" aria-label="Views">
   <button id="s-today" data-view="today" aria-selected="false">Today</button>
   <button id="s-board" data-view="board" aria-selected="false">Board</button>
-  <button id="s-people" data-view="people" aria-selected="false">People</button>
+  <button id="s-tasks" data-view="tasks" aria-selected="false">Tasks</button>
 </nav>
 
 <nav class="bnav" id="bnav" aria-label="Views">
   <button id="b-today" data-view="today" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Today</span></button>
   <button id="b-board" data-view="board" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/></svg><span>Board</span></button>
-  <button id="b-people" data-view="people" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.4c2.2.7 3.5 2.6 3.5 5.6"/></svg><span>People</span></button>
+  <button id="b-tasks" data-view="tasks" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12"/><path d="M3.5 6l1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17"/></svg><span>Tasks</span></button>
 </nav>
 
 <header class="top">
@@ -42,7 +42,7 @@
   <div class="tabs" role="tablist">
     <button role="tab" id="t-today" aria-selected="true">Today</button>
     <button role="tab" id="t-board" aria-selected="false">Board</button>
-    <button role="tab" id="t-people" aria-selected="false">People</button>
+    <button role="tab" id="t-tasks" aria-selected="false">Tasks</button>
   </div>
 </header>
 
@@ -75,8 +75,13 @@
   </div>
 </main>
 
-<main id="v-people">
-  <div id="pplList"></div>
+<main id="v-tasks">
+  <div class="tktool">
+    <span class="seg" id="tkGroup" role="group" aria-label="Group by"><button data-tkg="due" aria-pressed="true">Due</button><button data-tkg="notebook" aria-pressed="false">Notebook</button><button data-tkg="person" aria-pressed="false">Person</button></span>
+    <input type="search" id="tkSearch" class="psearch" maxlength="60" autocomplete="off" placeholder="Search tasks" aria-label="Search tasks">
+    <span class="tkn num" id="tkCount" aria-live="polite"></span>
+  </div>
+  <div id="tkList"></div>
 </main>
 
 <div class="menu" id="menu" role="menu"></div>
@@ -125,7 +130,7 @@
       </div>
     </div>
     <div id="pplPaneHide" hidden>
-      <p class="sample">A hidden person is left off the owner chips and the People tab. Their tasks still show in every other view. Tap a name to hide or show it.</p>
+      <p class="sample">A hidden person is left off the owner chips. Their tasks still show in every view. Tap a name to hide or show it.</p>
       <div class="nltools"><input type="search" id="pplHideSearch" class="psearch" maxlength="60" autocomplete="off" placeholder="Search people" aria-label="Search people to hide"><span class="seg nsort" role="group" aria-label="Sort names"><button data-v="az">A–Z</button><button data-v="count">Most tasks</button></span></div>
       <div class="nlwrap"><div class="plist nlscroll" id="pplHide" role="group" aria-label="Hidden people"></div><nav class="jump" id="pplHideJ" aria-label="Jump to letter"></nav></div>
     </div>

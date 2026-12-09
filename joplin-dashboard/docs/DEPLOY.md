@@ -91,10 +91,13 @@ Laptop browser, hard refresh (Ctrl+Shift+R) first:
 
 - [ ] Loads in a few seconds; opens on Today; title and subtitle are your branding.
 - [ ] Still logged in (no READ-ONLY badge). If not, open `/login?key=<DASHBOARD_KEY>` once.
-- [ ] Header tiles (Due today, Overdue, This week, Unassigned) show numbers equal to the Board and People counts.
+- [ ] Header tiles (Due today, Overdue, This week, Unassigned) show numbers equal to the Board and Tasks counts (Tasks > Due: Overdue and Today sections match the tiles).
 - [ ] Today: Schedule shows today's meetings; Start here card appears only when something is overdue or due today.
 - [ ] Board: this week; week arrows and Jump to date work; Overdue toggle works.
-- [ ] People: Jason first, hidden people absent.
+- [ ] Tasks: Group by Due, Notebook and Person; Person lists Jason first; search narrows the list; sections fold and stay folded after a reload. `#people` opens Tasks.
+- [ ] Settings > People: Jason is in the Merge and Hide lists.
+- [ ] Assign all shown on Unassigned: the preview lists Speaker 1/2, Not identified, (no owner) as groups with ticks; unticking a line leaves it as it was (use the ZZ test note).
+- [ ] Typing Siva when Shiva exists (or Katy when Katie exists) shows the "looks like" warning.
 - [ ] Settings > Appearance: Frost is selected (or your saved theme), glass levels change the look, Aurora and Brand Dark switch cleanly, no "Skipped" warning.
 - [ ] Settings > Notebook colors still shows your saved colors and visibility; Branding shows your title.
 - [ ] A browser that had Orbit saved comes up in Frost, not blank or unstyled.
@@ -109,10 +112,10 @@ Phone over Tailscale (Android Chrome), after closing the old tab or clearing sit
 
 - [ ] Page loads at the Tailscale name or address on port 5050, and at the dash.glithero.icu address if you use it on the phone.
 - [ ] Header: all four tiles fit on one row with no scrolling; Today's four section pills fit with no clipping.
-- [ ] Bottom nav (Today, Board, People) works; swipe between Board days works.
+- [ ] Bottom nav (Today, Board, Tasks) works; swipe between Board days works.
 - [ ] Board: day pills scroll sideways, the first and last pill are not clipped, the active pill is fully in view; week title reads like `Dec 7 – 13`; the filter sheet has Overdue, Show weekend and Later (no Expand week).
 - [ ] Card: swipe right = Done, swipe left = Defer sheet, amber Undo appears for 4 seconds; the ⋯ menu works.
-- [ ] People > Reassign > Add a person: the input stays above the keyboard.
+- [ ] Tasks > Reassign > Add a person: the input stays above the keyboard.
 - [ ] Settings > Appearance opens as a sheet and scrolls.
 
 ## 5. Rollback (server), if anything is wrong

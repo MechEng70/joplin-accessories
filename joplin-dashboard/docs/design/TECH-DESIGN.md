@@ -32,7 +32,7 @@ Theme file: `{"name": "...", "id": "...", "scheme": "light|dark", "tokens": {...
 
 **Density.** `[data-density=compact]` scales `--pad`, `--gap`, card padding tokens.
 
-**Sidebar.** `>1000px` and `nav=sidebar`: left rail with Today, Board, People; top tabs hidden. CSS-only switch via `data-nav`, so phone can never show it.
+**Sidebar.** `>1000px` and `nav=sidebar`: left rail with Today, Board, Tasks; top tabs hidden. CSS-only switch via `data-nav`, so phone can never show it.
 
 ## B. Owners (items 1-3, 5-7)
 
@@ -61,7 +61,15 @@ Plans are re-derived server-side from `merge_id` + note (plan stored in memory w
 ## C. Views (items 4, 5, 6, 8)
 
 - **Open in Joplin.** Card title / ↗ icon. Desktop: `joplin://x-callback-url/openNote?id=<id>`. Phone: read-only sheet from `GET /api/note/<id>` (title, body, line number of the task by tid or text), highlighted line, "Copy Joplin link". Body is rendered as text (escaped), never as HTML.
-- **People tab.** Open tasks not owned by Jason, grouped person > notebook; Unassigned first; sorted overdue first then oldest due. Group header "Name · Notebook · N open (M overdue)". Pure `Logic.peopleGroups(tasks, today)`. Phone: collapsed list of people with counts, tap to expand.
+- **Tasks tab** (replaces People; `#people` redirects to `#tasks`). Every open task that matches the owner and notebook filters (`Logic.filterTasks`, the same filter as the header tiles, chips and Board) and the search box (task text), whatever its date. `Logic.tasksModel(tasks, today, {group, owner, nb, q, me})` returns `{total, sections}`; every list is oldest due first, no date last. Group by is a segmented control, default Due, kept per device (`dashPrefs.tkGroup`):
+  - *Due:* Overdue, Today, This week (tomorrow to Sunday), Later (after Sunday), No date. Overdue and Today equal the header tiles; Today + This week equals the This week tile.
+  - *Notebook:* one section per notebook, A to Z, with its color dot.
+  - *Person:* one section per owner, Jason first then A to Z (Unassigned sorts with the rest). A shared task is under each named owner and counted once in `total` (the chip rule). With an owner chip picked, only that person's section. Hidden owners are not skipped here, so every task is somewhere.
+  - Sections fold with a count; folded ids are kept per device (`dashPrefs.tkClosed`, ids `group:key`).
+  - Rows are the normal cards: Done circle, text, due chip (red when overdue, always shown), notebook dot and path, owners, Defer, Reassign and the menu. Select mode and Assign all shown act on what is listed (`visible()`, search included). Phone: one column, actions in the menu.
+  - Settings > People: the Hide and Merge lists include Jason (`Logic.peopleList` has no self filter).
+  - Bulk assign preview: lines whose owner text counts as Unassigned (`task_parser._UNASSIGNED_OWNERS`) are listed as written, grouped by that text (`(no owner)` when the line has none), each with a tick. `/api/owners/plan` returns `placeholders`; `/api/owners/apply` takes `exclude` (list of `note_id:tid`), which can only leave planned lines out.
+  - Look-alike names: names of 4+ letters that differ by one inserted, dropped or changed letter (Siva/Shiva), or share the first three letters and differ by two edits (Katie/Katy), get the "looks like" warning in Reassign, Add a person and bulk assign. Any name part counts, so Siva also matches Shiva Kumar.
 - **Person header** (Today/Board): "Katie Pitz · 8 open, 2 overdue" when a person chip is active.
 - **Today.** Greeting + live clock (1 s tick, paused when tab hidden) + date; KPI strip (Due today, This week, Overdue, Done today, Unassigned) each clickable and applying a view+filter; Highest-impact card for Jason (oldest overdue, then due today, then soonest) with Done and Defer. `Logic.highestImpact(tasks, today)`.
 
@@ -82,7 +90,7 @@ Per brief. Card actions: Done and +1 day inline; ⋯ menu holds Mon, Defer..., A
 
 ## G. Board and Plan are one view (fixes before T21)
 
-The Plan tab is gone. Tabs are Today, Board, People; `#plan` redirects to `#board`. The Board has Plan's week navigation.
+The Plan tab is gone. Tabs are Today, Board, Tasks (was People); `#plan` redirects to `#board`, `#people` to `#tasks`. The Board has Plan's week navigation.
 
 **Toolbar.** Left: `‹ This week ›` (‹ disabled on the current week, nothing earlier than the current week can be shown or jumped to), the Overdue toggle, the title "Week of Dec 7 – 13". Right: Jump to date, Expand week, Show weekend, Later. Toggles are per device (`dashPrefs`: `bdOverdue`, `expand`, `weekend`, `bdLater`), the same on every week. Overdue and Expand week default ON (an unset pref means on). On: filled accent with a check. Off: outline. `aria-pressed` on all four.
 

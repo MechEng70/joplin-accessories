@@ -685,28 +685,137 @@ test('Assign all shown button is live with unassigned tasks and disabled without
   }
 });
 
-test('peopleGroups: person > notebook, Unassigned first, shared under each person, Jason excluded', () => {
-  const mk = (id, owners, due, nb, extra) => ({ id, owners, due, notebook_id: nb, notebook_name: 'NB ' + nb, done: false, title: id, ...extra });
-  const tasks = [
-    mk('a', ['Jason'], '2026-12-01', 'x'),
-    mk('b', ['Jason', 'Katie'], '2026-12-09', 'x'),
-    mk('c', ['Katie'], null, 'x'),
-    mk('d', ['Katie'], '2026-12-05', 'y'),
-    mk('e', ['Katie'], '2026-12-03', 'y'),
-    mk('f', ['Unassigned'], '2026-12-20', 'x'),
-    mk('g', ['Mary'], '2026-12-01', 'x', { done: true }),
-    mk('h', ['Claude'], '2026-12-01', 'x'),
-    mk('i', ['Katie', 'Mary'], '2026-12-02', 'x'),
-  ];
-  const g = L.peopleGroups(tasks, TODAY, { me: 'Jason', hidden: ['claude'] });
-  assert.deepEqual(g.map((x) => x.name), ['Unassigned', 'Katie', 'Mary']);
-  const katie = g[1];
-  assert.deepEqual([katie.open, katie.overdue], [5, 3]);
-  assert.deepEqual(katie.notebooks.map((n) => [n.id, n.open, n.overdue]), [['x', 3, 1], ['y', 2, 2]]);
-  assert.deepEqual(katie.notebooks[0].tasks.map((t) => t.id), ['i', 'b', 'c']); // oldest due first, no date last
-  assert.deepEqual(katie.notebooks[1].tasks.map((t) => t.id), ['e', 'd']);
-  assert.equal(g[2].open, 1); // Mary: done task not counted, shared task is
-  assert.ok(!g.some((x) => x.name === 'Jason'));
+// ── Tasks tab ───────────────────────────────────────────────────────────────
+// TODAY is Monday 2026-12-07: this week runs to Sunday 12-13.
+const tk = (id, owners, due, nb, extra) => ({ id, owners, due, notebook_id: nb, notebook_name: 'NB ' + nb, notebook_color: '#' + nb, done: false, title: id, ...extra });
+const TK = [
+  tk('a', ['Jason'], '2026-12-01', 'x'),
+  tk('b', ['Jason', 'Katie'], '2026-12-09', 'x'),
+  tk('c', ['Katie'], null, 'x'),
+  tk('d', ['Katie'], '2026-12-05', 'y'),
+  tk('e', ['Katie'], '2026-12-07', 'y'),
+  tk('f', ['Unassigned'], '2026-12-20', 'x'),
+  tk('g', ['Mary'], '2026-12-01', 'x', { done: true }),
+  tk('h', ['Claude'], '2026-12-13', 'y'),
+  tk('i', ['Katie', 'Mary'], '2026-12-02', 'x', { title: 'Invoice Katie' }),
+  tk('j', ['Jason'], '2026-12-14', 'y'),
+];
+const model = (o) => L.tasksModel(TK, TODAY, { me: 'Jason', owner: null, ...o });
+const secIds = (sec) => sec.tasks.map((t) => t.id);
+
+test('Tasks, group by Due: Overdue, Today, This week, Later, No date; empty sections left out', () => {
+  const m = model({ group: 'due' });
+  assert.deepEqual(m.sections.map((s) => s.name), ['Overdue', 'Today', 'This week', 'Later', 'No date']);
+  assert.deepEqual(m.sections.map((s) => secIds(s)), [['a', 'i', 'd'], ['e'], ['b', 'h'], ['j', 'f'], ['c']]);
+  assert.deepEqual(m.sections.map((s) => [s.count, s.overdue]), [[3, 3], [1, 0], [2, 0], [2, 0], [1, 0]]);
+  assert.equal(m.total, 9);   // the done task is not here
+  assert.deepEqual(model({ group: 'due', nb: 'y' }).sections.map((s) => s.key), ['overdue', 'today', 'week', 'later']);
+});
+
+test('Tasks, due boundaries: Sunday is This week, Monday after is Later, today is Today', () => {
+  const g = (d) => L.dueGroup(d, TODAY);
+  assert.deepEqual(['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-13', '2026-12-14', null].map(g), ['overdue', 'today', 'week', 'week', 'later', 'nodate']);
+});
+
+test('Tasks, group by Notebook: A to Z, color kept, overdue first then due date then no date', () => {
+  const m = model({ group: 'notebook' });
+  assert.deepEqual(m.sections.map((s) => [s.name, s.color]), [['NB x', '#x'], ['NB y', '#y']]);
+  assert.deepEqual(secIds(m.sections[0]), ['a', 'i', 'b', 'f', 'c']);
+  assert.deepEqual(secIds(m.sections[1]), ['d', 'e', 'h', 'j']);
+});
+
+test('Tasks, group by Person: Jason first, then A to Z; a shared task is under each named owner, once in the total', () => {
+  const m = model({ group: 'person' });
+  assert.deepEqual(m.sections.map((s) => s.name), ['Jason', 'Claude', 'Katie', 'Mary', 'Unassigned']);
+  assert.deepEqual(secIds(m.sections[0]), ['a', 'b', 'j']);
+  assert.deepEqual(secIds(m.sections.find((s) => s.name === 'Katie')), ['i', 'd', 'e', 'b', 'c']);
+  assert.deepEqual(secIds(m.sections.find((s) => s.name === 'Mary')), ['i']);   // the done task is not counted
+  assert.equal(m.sections.reduce((n, s) => n + s.count, 0), 11);              // b and i are in two sections
+  assert.equal(m.total, 9);                                                   // ...and once under Everyone
+});
+
+test('Tasks, Jason first even when the A to Z order would put others ahead', () => {
+  const t = [tk('1', ['Amy'], null, 'x'), tk('2', ['Jason'], null, 'x'), tk('3', ['Zed'], null, 'x')];
+  assert.deepEqual(L.tasksModel(t, TODAY, { group: 'person', me: 'Jason' }).sections.map((s) => s.name), ['Jason', 'Amy', 'Zed']);
+});
+
+test('Tasks, owner chip: Person shows only that person (shared tasks under them), the others group normally', () => {
+  const m = model({ group: 'person', owner: 'Katie' });
+  assert.deepEqual(m.sections.map((s) => s.name), ['Katie']);
+  assert.equal(m.total, 5);
+  assert.deepEqual(model({ group: 'due', owner: 'Katie' }).sections.map((s) => s.key), ['overdue', 'today', 'week', 'nodate']);
+  assert.equal(model({ owner: 'Unassigned' }).total, 1);
+});
+
+test('Tasks, filters combine: owner chip + notebook + search', () => {
+  assert.equal(model({ owner: 'Katie', nb: 'y' }).total, 2);
+  assert.equal(model({ owner: 'Katie', nb: 'y', q: 'D' }).total, 1);           // d only: e's title has no D
+  assert.equal(model({ nb: 'x', q: 'invoice' }).total, 1);                       // case-insensitive, task text
+  assert.equal(model({ q: '  invoice  ' }).total, 1);
+  assert.equal(model({ owner: 'Jason', q: 'invoice' }).total, 0);
+  assert.deepEqual(model({ owner: 'Jason', q: 'zzz', group: 'person' }).sections, []);
+  assert.equal(model({ q: '' }).total, 9);
+});
+
+test('Tasks, hide completed has no effect: only open tasks are listed either way', () => {
+  assert.equal(model({ hideDone: true }).total, model({ hideDone: false }).total);
+});
+
+test('Tasks counts agree with the header tiles and the Board for the same filters', () => {
+  for (const f of [{ owner: null, nb: null }, { owner: 'Jason', nb: null }, { owner: 'Katie', nb: 'y' }, { owner: null, nb: 'x' }]) {
+    const view = L.filterTasks(TK, f);
+    const k = L.kpis(view, TODAY, L.filterTasks(TK, { owner: null, nb: f.nb }));
+    const by = Object.fromEntries(L.tasksModel(TK, TODAY, { group: 'due', ...f }).sections.map((s) => [s.key, s.count]));
+    assert.equal(by.overdue || 0, k.overdue, 'overdue ' + JSON.stringify(f));
+    assert.equal(by.today || 0, k.today, 'today ' + JSON.stringify(f));
+    assert.equal((by.today || 0) + (by.week || 0), k.week, 'week ' + JSON.stringify(f));
+    const board = L.partition(view, TODAY, L.monday(TODAY));
+    assert.equal(by.overdue || 0, (board.overdue || []).length);
+    assert.equal(L.tasksModel(TK, TODAY, { group: 'person', ...f }).total, view.filter((t) => !t.done).length);
+    assert.equal(L.tasksModel(TK, TODAY, { group: 'notebook', ...f }).sections.reduce((n, s) => n + s.count, 0), view.filter((t) => !t.done).length);
+  }
+});
+
+test('Tasks: bulk assign to Jason, then Jason is in Tasks > Person, Hide and Merge', () => {
+  const t = [tk('1', ['Unassigned'], null, 'x', { note_id: 'n' }), tk('2', ['Unassigned'], null, 'x', { note_id: 'n' }), tk('3', ['Katie'], null, 'x', { note_id: 'm' })];
+  L.applyBulkLocal(t, t.slice(0, 2), new Set(['n']), new Set(), 'Jason');   // what the page does after the write
+  assert.deepEqual(L.tasksModel(t, TODAY, { group: 'person', me: 'Jason' }).sections.map((s) => [s.name, s.count]), [['Jason', 2], ['Katie', 1]]);
+  const stats = { Jason: { open: 2, total: 2 }, Katie: { open: 1, total: 1 }, Unassigned: { open: 0, total: 0 } };   // the server's owner_stats
+  assert.deepEqual(L.peopleList(t, [], [], stats).map((p) => p.name), ['Jason', 'Katie']);                       // Merge list
+  assert.deepEqual(L.peopleList(t, ['jason'], [], stats).filter((p) => p.hidden).map((p) => p.name), ['Jason']);  // Hide list
+  assert.ok(L.peopleList(t, [], [], null).some((p) => p.name === 'Jason'));                                       // without server stats too
+});
+
+test('Tasks prefs: group by defaults to Due, bad values fall back; collapse toggles per section id', () => {
+  assert.equal(L.taskGroup({}), 'due');
+  assert.equal(L.taskGroup(null), 'due');
+  assert.equal(L.taskGroup({ tkGroup: 'person' }), 'person');
+  assert.equal(L.taskGroup({ tkGroup: 'nope' }), 'due');
+  const id = L.sectionId('due', 'overdue');
+  assert.equal(id, 'due:overdue');
+  assert.deepEqual(L.toggleClosed(undefined, id), ['due:overdue']);
+  assert.deepEqual(L.toggleClosed(['due:overdue', 'person:Katie'], id), ['person:Katie']);
+  assert.notEqual(L.sectionId('notebook', 'x'), L.sectionId('person', 'x'));   // each grouping keeps its own state
+});
+
+test('#people redirects to #tasks; #plan still goes to Board; unknown goes to Today', () => {
+  assert.deepEqual(L.VIEWS, ['today', 'board', 'tasks']);
+  assert.equal(L.viewFromHash('#people'), 'tasks');
+  assert.equal(L.viewFromHash('people'), 'tasks');
+  assert.equal(L.viewFromHash('#tasks'), 'tasks');
+  assert.equal(L.viewFromHash('#plan'), 'board');
+  assert.equal(L.viewFromHash('#board'), 'board');
+  assert.equal(L.viewFromHash(''), 'today');
+  assert.equal(L.viewFromHash('#nope'), 'today');
+});
+
+test('bulk preview: leaving lines out drops them from the line and note counts', () => {
+  const plan = { lines: 5, notes: [{ note_id: 'n1', title: 'A', count: 3 }, { note_id: 'n2', title: 'B', count: 2 }] };
+  assert.deepEqual(L.bulkRemaining(plan, new Set()), { lines: 5, notes: plan.notes });
+  assert.deepEqual(L.bulkRemaining(plan, new Set(['n1:aaa111', 'n1:bbb222'])), { lines: 3, notes: [{ note_id: 'n1', title: 'A', count: 1 }, { note_id: 'n2', title: 'B', count: 2 }] });
+  assert.deepEqual(L.bulkRemaining(plan, new Set(['n2:x', 'n2:y'])).notes.map((n) => n.note_id), ['n1']);   // a note with nothing left is not written
+  assert.equal(L.bulkRemaining(plan, new Set(['n1:a', 'n1:b', 'n1:c', 'n2:d', 'n2:e'])).lines, 0);
+  assert.equal(L.lineKey({ note_id: 'n1', id: 'abc123' }), 'n1:abc123');
 });
 
 // ── Scoped owner picker (issue b) and bulk local update (issue a) ───────────
@@ -774,16 +883,17 @@ test('applyBulkLocal: owners shown at once for written notes, skipped lines unto
 });
 
 // ── Settings > People (T20) ─────────────────────────────────────────────────
-test('peopleList: open and total counts incl. done, no Unassigned or me, hidden flagged, extra names listed', () => {
+test('peopleList: open and total counts incl. done, no Unassigned, Jason listed like anyone, hidden flagged, extra names listed', () => {
   const t = [mk('1', ['Katie']), mk('2', ['Katie', 'Jason']), mk('3', ['Laura'], null, { done: true }), mk('4', ['Unassigned']), mk('5', ['Katie'], null, { done: true })];
-  assert.deepEqual(L.peopleList(t, 'Jason', ['laura']), [
-    { name: 'Katie', open: 2, total: 3, count: 3, hidden: false }, { name: 'Laura', open: 0, total: 1, count: 1, hidden: true }]);
-  assert.deepEqual(L.peopleList(t, 'Jason', [], ['Katie Pitz']).map((p) => [p.name, p.open, p.total]), [['Katie', 2, 3], ['Laura', 0, 1], ['Katie Pitz', 0, 0]]);
+  assert.deepEqual(L.peopleList(t, ['laura']), [
+    { name: 'Katie', open: 2, total: 3, count: 3, hidden: false }, { name: 'Jason', open: 1, total: 1, count: 1, hidden: false },
+    { name: 'Laura', open: 0, total: 1, count: 1, hidden: true }]);
+  assert.deepEqual(L.peopleList(t, [], ['Katie Pitz']).map((p) => [p.name, p.open, p.total]), [['Katie', 2, 3], ['Jason', 1, 1], ['Laura', 0, 1], ['Katie Pitz', 0, 0]]);
 });
 
-test('peopleList: server stats (with done tasks) win over the visible tasks, me left out', () => {
-  const r = L.peopleList([mk('1', ['Katie'])], 'Jason', [], ['New'], { Katie: { open: 9, total: 70 }, Jason: { open: 5, total: 5 }, Unassigned: { open: 1, total: 1 } });
-  assert.deepEqual(r.map((p) => [p.name, p.open, p.total]), [['Katie', 9, 70], ['New', 0, 0]]);
+test('peopleList: server stats (with done tasks) win over the visible tasks, Jason included, Unassigned left out', () => {
+  const r = L.peopleList([mk('1', ['Katie'])], [], ['New'], { Katie: { open: 9, total: 70 }, Jason: { open: 5, total: 5 }, Unassigned: { open: 1, total: 1 } });
+  assert.deepEqual(r.map((p) => [p.name, p.open, p.total]), [['Katie', 9, 70], ['Jason', 5, 5], ['New', 0, 0]]);
 });
 
 test('sortNames: A to Z ignores case; count mode is most open first', () => {
@@ -825,6 +935,26 @@ test('similarOwners: an exact existing name, Unassigned and unrelated names are 
   assert.deepEqual(sim('Zed'), []);
   assert.deepEqual(sim('Priya'), []);
   assert.deepEqual(L.similarOwners('Katie Pitz', [{ name: 'Unassigned', total: 1 }]), []);
+});
+
+test('similarOwners: one letter inserted, dropped or changed on names of 4+ letters (Siva/Shiva)', () => {
+  const ex = [{ name: 'Shiva', open: 1, total: 4 }, { name: 'Shiva Kumar', open: 1, total: 2 }, { name: 'Priya', open: 1, total: 1 }];
+  assert.deepEqual(L.similarOwners('Siva', ex).map((x) => x.name), ['Shiva', 'Shiva Kumar']);      // insert, also against the first name of two
+  assert.deepEqual(L.similarOwners('Shiva', [{ name: 'Siva', total: 1 }]).map((x) => x.name), ['Siva']);   // delete
+  assert.deepEqual(L.similarOwners('Priyo', ex).map((x) => x.name), ['Priya']);                 // substitute
+  assert.deepEqual(L.similarOwners('Dana Shiv', [{ name: 'Shiva Kumar', total: 1 }]).map((x) => x.name), ['Shiva Kumar']);   // any name part
+  assert.equal(L.similarOwners('Siva', ex)[0].reason, 'almost the same spelling');
+});
+
+test('similarOwners: Katie/Katy (same first three letters, two edits) and 4+ letter limit', () => {
+  assert.deepEqual(L.similarOwners('Katy', [{ name: 'Katie', total: 3 }]).map((x) => x.name), ['Katie']);
+  assert.deepEqual(L.similarOwners('Katie', [{ name: 'Katy', total: 3 }]).map((x) => x.name), ['Katy']);
+  assert.deepEqual(L.similarOwners('Katy Lee', [{ name: 'Katie Pitz', total: 3 }]).map((x) => x.name), ['Katie Pitz']);
+  assert.deepEqual(L.similarOwners('Jon', [{ name: 'Jan', total: 1 }]).map((x) => x.name), ['Jan']);   // the old whole-name rule (3+ letters) still applies
+  assert.deepEqual(L.similarOwners('Al Xu', [{ name: 'Ed Xi', total: 1 }]), []);                       // short names are not token-matched
+  assert.deepEqual(L.similarOwners('Mark', [{ name: 'Lane', total: 1 }]), []);                         // two edits, different start
+  assert.deepEqual(L.similarOwners('Dane', [{ name: 'Dana', total: 1 }]).map((x) => x.name), ['Dana']);   // one substitution flags, by design
+  assert.deepEqual(L.similarOwners('Dale', [{ name: 'Dana', total: 1 }]), []);                              // two edits and a different start: no
 });
 
 test('similarOwners: most tasks first', () => {
@@ -1037,8 +1167,8 @@ test('header tile clicks: on Today Due today and Overdue scroll; everything else
   assert.deepEqual(L.kpiTarget('today', 'overdue'), { kind: 'scroll', section: 'overdue' });
   assert.equal(L.kpiTarget('today', 'week').kind, 'board');
   assert.equal(L.kpiTarget('today', 'unassigned').owner, 'Unassigned');
-  for (const v of ['board', 'people']) for (const id of ['today', 'overdue', 'week', 'unassigned']) assert.equal(L.kpiTarget(v, id).kind, 'board', v + id);
-  assert.equal(L.kpiTarget('people', 'overdue').overdueOn, true);
+  for (const v of ['board', 'tasks']) for (const id of ['today', 'overdue', 'week', 'unassigned']) assert.equal(L.kpiTarget(v, id).kind, 'board', v + id);
+  assert.equal(L.kpiTarget('tasks', 'overdue').overdueOn, true);
 });
 
 test('summary line carries the greeting', () => {
@@ -1089,7 +1219,7 @@ test('phone breakpoints: Board phone layout below 900px, header and bottom nav a
 
 test('bottom nav: three tabs with icons and labels, fixed, safe-area aware, desktop hidden', () => {
   const nav = HTML.match(/<nav class="bnav"[\s\S]*?<\/nav>/)[0];
-  for (const v of ['today', 'board', 'people']) assert.match(nav, new RegExp(`id="b-${v}"[\\s\\S]*?<svg`));
+  for (const v of ['today', 'board', 'tasks']) assert.match(nav, new RegExp(`id="b-${v}"[\\s\\S]*?<svg`));
   assert.ok(!/b-plan/.test(nav));
   const rule = APP_CSS.match(/\.bnav\{([^}]*)\}/g).join('');
   assert.match(rule, /display:none/);

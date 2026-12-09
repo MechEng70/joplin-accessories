@@ -8,7 +8,7 @@
   // Branding (server-side, same on every device). Always set as text, never as HTML.
   let BR = { title: 'Joplin tasks', subtitle: '', logo: null };
   try { BR = JSON.parse($('brand').textContent); } catch (_) { /* use the defaults */ }
-  const VIEW_NAME = { today: 'Today', board: 'Board', people: 'People' };
+  const VIEW_NAME = { today: 'Today', board: 'Board', tasks: 'Tasks' };
   function applyBrand(b) {
     BR = b;
     $('ttl').textContent = b.title;
@@ -21,7 +21,7 @@
   }
 
   const ME = 'Jason';
-  const VIEWS = ['today', 'board', 'people'];
+  const VIEWS = L.VIEWS;
   const UNDO_MS = 4000;
   const STALE_MS = 5 * 60 * 1000;
   const NB_DEFAULT_COLOR = '#888780'; // allow-color: default for a notebook with no color set (user data)
@@ -34,7 +34,7 @@
     owner: ME, nb: null,
     view: 'today', mbucket: null, wk: null,
     dragging: false, dirty: false,
-    selecting: false, sel: new Set(), openPeople: new Set(),
+    selecting: false, sel: new Set(), q: '',
   };
   S.wk = monday(S.today);
   const canWrite = () => !!(S.data && S.data.can_write);
@@ -66,8 +66,8 @@
   function filtered(ignoreOwner) {
     return L.filterTasks(S.tasks, { owner: ignoreOwner ? null : S.owner, nb: S.nb, hideDone: P.hide });
   }
-  // People ignores the owner chip: it lists everyone.
-  const visible = () => (S.view === 'people' ? filtered(true) : filtered());
+  // What the current view lists: the filters, plus the search box on Tasks. Select mode and Assign all use it.
+  const visible = () => (S.view === 'tasks' ? L.searchTasks(filtered(), S.q) : filtered());
   const open = (list) => list.filter((t) => !t.done);
   const bucketOf = (t) => L.bucket(t.due, S.today);
 
@@ -223,7 +223,15 @@
     return `<span class="mi">${fmt(parse(t.due), n <= 6 ? { weekday: 'short' } : SHORT_DATE)}</span>`;
   }
 
-  function cardHTML(t, hideDue, allOwners, fullDate) {
+  // Tasks tab: the date is always shown, red when overdue.
+  function dueChipHTML(t) {
+    if (!t.due) return t.due_text ? `<span class="mi ft" title="Due text in the note">"${esc(t.due_text)}"</span>` : '';
+    const n = diffDays(S.today, parse(t.due));
+    if (n < 0) return `<span class="mi age">${fmt(parse(t.due), SHORT_DATE)} · ${-n}d overdue</span>`;
+    return `<span class="mi">${n === 0 ? 'Today' : fmt(parse(t.due), SHORT_DATE)}</span>`;
+  }
+
+  function cardHTML(t, hideDue, allOwners, fullDate, tasksTab) {
     const others = t.owners.includes(ME) && !allOwners ? '' : `<span class="mi">${esc(t.owners.join(', '))}</span>`;
     const picked = S.selecting && S.sel.has(t.id);
     const oa = L.ownerAction(t);
@@ -233,7 +241,7 @@
     return `<article class="card${t.done ? ' done' : ''}${picked ? ' picked' : ''}" data-id="${esc(t.id)}">
       ${ck}
       <div class="tx" data-act="open" title="Open in Joplin">${mdInline(t.title)}<button class="opn" data-act="open" aria-label="Open in Joplin" title="Open in Joplin">↗</button></div>
-      <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${hideDue && t.due ? '' : whenHTML(t, fullDate)}</div>
+      <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${tasksTab ? dueChipHTML(t) : hideDue && t.due ? '' : whenHTML(t, fullDate)}</div>
       <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button>${oa ? `<button data-act="owner">${oa === 'assign' ? 'Assign…' : 'Reassign…'}</button>` : ''}</div>
       <button class="dots" data-act="dots" aria-label="More actions" title="More actions">⋯</button>
     </article>`;
@@ -502,20 +510,27 @@
     document.querySelectorAll('#v-today .tcol').forEach((c) => c.classList.toggle('active', c.dataset.tsec === S.tsec));
   }
 
-  // ── People ─────────────────────────────────────────────────────────────────
-  function renderPeople() {
-    const groups = L.peopleGroups(filtered(true), S.today, { me: ME, hidden: hiddenOwners() });
-    $('pplList').innerHTML = groups.map((g) => {
-      const open = S.openPeople.has(g.name);
-      const od = g.overdue ? ` <span class="od">(${g.overdue} overdue)</span>` : '';
-      return `<section class="pg${open ? ' open' : ''}${g.name === 'Unassigned' ? ' un' : ''}">
-        <button class="pgh" data-pg="${esc(g.name)}" aria-expanded="${open}"><span class="pgn">${avatar(g.name)}${esc(g.name)}</span><span class="pgc num">${g.open} open${od}</span></button>
-        <div class="pgb">${g.notebooks.map((nb) => `<div class="pgnb">
-          <h3 class="sub"><span class="dot" style="background:${esc(nb.color || NB_DEFAULT_COLOR)}"></span>${esc(g.name)} · ${esc(nb.name)} · <span class="num">${nb.open} open${nb.overdue ? ` (${nb.overdue} overdue)` : ''}</span></h3>
-          <div class="list">${nb.tasks.map((t) => cardHTML(t, false, true)).join('')}</div></div>`).join('')}</div>
+  // ── Tasks ──────────────────────────────────────────────────────────────────
+  // Every open task for the current filters, in sections. Group by and which sections are folded are kept per device.
+  const tkGroup = () => L.taskGroup(P);
+  const tkClosed = (id) => (P.tkClosed || []).includes(id);
+  function renderTasks() {
+    const group = tkGroup();
+    document.querySelectorAll('#tkGroup button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tkg === group));
+    const m = L.tasksModel(S.tasks, S.today, { group, owner: S.owner, nb: S.nb, q: S.q, me: ME, hideDone: P.hide });
+    $('tkCount').textContent = plural(m.total, 'open task');
+    $('tkList').innerHTML = m.sections.map((sec) => {
+      const id = L.sectionId(group, sec.key), shut = tkClosed(id);
+      const dot = group === 'notebook' ? `<span class="dot" style="background:${esc(sec.color || NB_DEFAULT_COLOR)}"></span>` : group === 'person' ? avatar(sec.name) : '';
+      const od = sec.overdue && !(group === 'due' && sec.key === 'overdue') ? ` <span class="od">(${sec.overdue} overdue)</span>` : '';
+      return `<section class="tk${shut ? '' : ' open'}${sec.key === 'overdue' && group === 'due' ? ' over' : ''}">
+        <h2 class="tkh"><button class="tkt" data-tk="${esc(id)}" aria-expanded="${!shut}">${dot}<span class="tkn1">${esc(sec.name)}</span><span class="tkc num">${sec.count}${od}</span></button></h2>
+        ${shut ? '' : `<div class="list tkl">${sec.tasks.map((t) => cardHTML(t, false, true, false, true)).join('')}</div>`}
       </section>`;
-    }).join('') || '<div class="empty">No one else has open tasks.</div>';
+    }).join('') || `<div class="empty">${S.q.trim() ? 'No task matches that search.' : 'No open tasks for these filters.'}</div>`;
   }
+  $('tkSearch').oninput = (e) => { S.q = e.target.value; render(); };
+  $('tkGroup').onclick = (e) => { const b = e.target.closest('[data-tkg]'); if (b) { P.tkGroup = b.dataset.tkg; saveP(); render(); } };
 
   // ── Header, filters, settings status ───────────────────────────────────────
   function fmtClock(isoStr) {
@@ -598,7 +613,7 @@
 
   // Owner stats for every name, me included (only used for the "looks like" check and merge lists).
   const ownerStatsRaw = () => (S.data && S.data.owner_stats) || null;
-  const ownerStats = () => L.peopleList(S.tasks, null, [], [], ownerStatsRaw());
+  const ownerStats = () => L.peopleList(S.tasks, [], [], ownerStatsRaw());
   const statsByNb = () => (S.data && S.data.owner_stats_nb) || {};
 
   let pickLists = { near: [], restCount: 0, nbs: [] }, pickNames = false, pickSim = null, pickMark = '';
@@ -774,41 +789,73 @@
     const notes = plan.notes.map((n) => `<li>${esc(n.title)} <span class="num">× ${n.count}</span></li>`).join('');
     const ex = plan.examples.map((x) => `<div class="exl"><del>${esc(x.old)}</del><ins>${esc(x.new)}</ins></div>`).join('');
     const swaps = reassign.slice(0, 5).map((r) => `<li>${esc(r.task.title)}<br><span class="sample">${esc(r.from.join(' & '))} → ${esc(name)}</span></li>`).join('');
-    const ok = await openConfirm({
+    // Lines that count as Unassigned but carry some other text ("Speaker 2", "Not identified"): shown as
+    // written, grouped, each with a tick. An unticked line is left exactly as it is.
+    const phHTML = (plan.placeholders || []).map((g, gi) => `<div class="phg">
+        <label class="phh"><input type="checkbox" data-xg="${gi}" checked> <b>${esc(g.label)}</b> <span class="num">${plural(g.lines.length, 'line')}</span></label>
+        <details><summary>Show lines</summary><ul class="phl">${g.lines.map((l) => `<li><label><input type="checkbox" data-xk="${esc(l.key)}" data-g="${gi}" checked> <span>${esc(l.text)}<br><span class="sample">${esc(l.note)}</span></span></label></li>`).join('')}</ul></details>
+      </div>`).join('');
+    const okText = (n) => `${verb === 'Assign all shown' ? 'Assign' : verb} ${plural(n, 'task')}`;
+    const asked = openConfirm({
       keepOpen: true,
       title: verb + (verb === 'Assign all shown' ? '' : ' ' + plural(plan.lines, 'task')),
-      okLabel: `${verb === 'Assign all shown' ? 'Assign' : verb} ${plural(plan.lines, 'task')}`,
-      bodyHTML: `<p><b class="num">${plan.lines}</b> task${plan.lines === 1 ? '' : 's'} in <b class="num">${plan.notes.length}</b> note${plan.notes.length === 1 ? '' : 's'} will get <b>Owner: ${esc(plan.owner)}</b>. Nothing is written until you confirm.</p>
+      okLabel: okText(plan.lines),
+      bodyHTML: `<p><b class="num" id="bxLines">${plan.lines}</b> task${plan.lines === 1 ? '' : 's'} in <b class="num" id="bxNotes">${plan.notes.length}</b> note${plan.notes.length === 1 ? '' : 's'} will get <b>Owner: ${esc(plan.owner)}</b>. Nothing is written until you confirm.</p>
         ${plan.reassigned ? `<p><b class="num">${plan.assigned}</b> assigned, <b class="num">${plan.reassigned}</b> reassigned. A reassigned task loses its current owner.</p>` : ''}
+        ${phHTML ? `<h3 class="sub">Owner text that will be overwritten</h3><p class="sample">These lines count as Unassigned. Untick a line to leave its owner as it is.</p>${phHTML}` : ''}
         ${swaps ? `<h3 class="sub">Owners that will be replaced</h3><ul class="nlist">${swaps}</ul>${reassign.length > 5 ? `<p class="sample">and ${reassign.length - 5} more</p>` : ''}` : ''}
         <h3 class="sub">Notes that will change</h3><ul class="nlist">${notes}</ul>
         ${ex ? `<h3 class="sub">Examples</h3>${ex}` : ''}
         ${plan.skipped.length || native ? `<p class="sample">${plan.skipped.length + native} to-do note${plan.skipped.length + native === 1 ? '' : 's'} cannot take an owner and will not change.</p>` : ''}`,
     });
+    // Unticked lines, kept up to date as boxes change: the counts and the button follow.
+    let left = new Set();
+    const body = $('cbody');
+    const sync = () => {
+      left = new Set([...body.querySelectorAll('[data-xk]')].filter((x) => !x.checked).map((x) => x.dataset.xk));
+      body.querySelectorAll('[data-xg]').forEach((g) => {
+        const boxes = [...body.querySelectorAll(`[data-xk][data-g="${g.dataset.xg}"]`)];
+        g.checked = boxes.every((x) => x.checked);
+        g.indeterminate = !g.checked && boxes.some((x) => x.checked);
+      });
+      const r = L.bulkRemaining(plan, left);
+      $('bxLines').textContent = r.lines;
+      $('bxNotes').textContent = r.notes.length;
+      $('cok').textContent = okText(r.lines);
+      $('cok').disabled = r.lines === 0;
+    };
+    body.onchange = (e) => {
+      if (e.target.dataset.xg != null) body.querySelectorAll(`[data-xk][data-g="${e.target.dataset.xg}"]`).forEach((x) => { x.checked = e.target.checked; });
+      sync();
+    };
+    const ok = await asked;
+    body.onchange = null;
     if (!ok) return;
+    const writing = L.bulkRemaining(plan, left).notes;
+    const written = tasks.filter((t) => !left.has(L.lineKey(t)));
     let changed = 0;
     const skipped = [], doneNotes = new Set();
     let failed = '';
-    for (let i = 0; i < plan.notes.length; i++) {
-      const n = plan.notes[i];
-      confirmProgress(`<p>Updating note ${i + 1} of ${plan.notes.length}: ${esc(n.title)}</p><progress max="${plan.notes.length}" value="${i}"></progress>`);
+    for (let i = 0; i < writing.length; i++) {
+      const n = writing[i];
+      confirmProgress(`<p>Updating note ${i + 1} of ${writing.length}: ${esc(n.title)}</p><progress max="${writing.length}" value="${i}"></progress>`);
       try {
-        const r = await apiJson('/api/owners/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan_id: plan.plan_id, note_id: n.note_id }) });
+        const r = await apiJson('/api/owners/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan_id: plan.plan_id, note_id: n.note_id, exclude: [...left] }) });
         changed += r.changed;
         doneNotes.add(n.note_id);
         r.skipped.forEach((x) => skipped.push({ note: n.title, ...x }));
       } catch (e) { failed = `Stopped at "${n.title}": ${e.message}`; break; }
     }
-    confirmResult(`<p><b class="num">${changed}</b> task${changed === 1 ? '' : 's'} now owned by <b>${esc(plan.owner)}</b>.</p>
+    confirmResult(`<p><b class="num">${changed}</b> task${changed === 1 ? '' : 's'} now owned by <b>${esc(plan.owner)}</b>.${left.size ? ` ${plural(left.size, 'line')} left as they were.` : ''}</p>
       ${failed ? `<div class="apwarn">${esc(failed)}</div>` : ''}
       ${skipped.length ? `<h3 class="sub">Skipped (${skipped.length})</h3><ul class="nlist">${skipped.map((x) => `<li>${esc(x.note)}: ${esc(x.text)}<br><span class="sample">${esc(x.reason)}</span></li>`).join('')}</ul>` : ''}`);
-    L.applyBulkLocal(S.tasks, tasks, doneNotes, new Set(skipped.map((x) => x.text)), plan.owner);
+    L.applyBulkLocal(S.tasks, written, doneNotes, new Set(skipped.map((x) => x.text)), plan.owner);
     await new Promise((resolve) => { confirmResolve = resolve; });
     exitSelect();
     load(true);
   }
   function bulkAssign() {
-    const { tasks, native } = L.bulkTargets(filtered());
+    const { tasks, native } = L.bulkTargets(visible());
     return runBulkOwner({ tasks, reassign: [], native, pickTitle: 'Assign all shown to…', verb: 'Assign all shown' });
   }
   $('bulkAssign').onclick = () => bulkAssign().catch((e) => note('Could not start: ' + e.message));
@@ -853,7 +900,7 @@
     const greeting = hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
     $('ohtxt').textContent = today ? L.summaryLine(greeting, ME, S.owner, sum) + (cleanup ? ' · need an owner' : '')
       : S.owner ? L.ownerLine(S.owner, sum) + (cleanup ? ' · need an owner' : '') : '';
-    const bb = L.bulkButton(filtered());
+    const bb = L.bulkButton(visible());
     $('bulkAssign').hidden = !(cleanup && canWrite());
     $('bulkAssign').disabled = bb.disabled;
     $('bulkAssign').textContent = bb.label;
@@ -869,7 +916,7 @@
     renderSelect();
     if (S.view === 'today') renderToday();
     else if (S.view === 'board') renderBoard();
-    else renderPeople();
+    else renderTasks();
     if (window.scrollY !== y) window.scrollTo(0, y);
   }
 
@@ -911,8 +958,12 @@
     showView(v);
   }
   VIEWS.forEach((x) => { $('t-' + x).onclick = () => openTab(x); $('s-' + x).onclick = () => openTab(x); $('b-' + x).onclick = () => openTab(x); });
-  const fromHash = () => { const h = location.hash.slice(1); return h === 'plan' ? 'board' : VIEWS.includes(h) ? h : 'today'; };  // #plan was merged into Board
-  addEventListener('hashchange', () => { if (fromHash() !== S.view) openTab(fromHash()); });
+  const fromHash = () => L.viewFromHash(location.hash);  // #plan was merged into Board, #people became Tasks
+  addEventListener('hashchange', () => {
+  const v = fromHash();
+  if (v !== S.view) openTab(v);
+  else if (location.hash.slice(1) !== v) history.replaceState(null, '', '#' + v);   // #people to #tasks
+});
 
   // ── Select mode ────────────────────────────────────────────────────────────
   const selected = () => S.tasks.filter((t) => S.sel.has(t.id) && !t.done);
@@ -1081,8 +1132,8 @@
       }
     }
     if (!e.target.closest('#set,#gear')) { $('set').style.display = 'none'; $('gear').setAttribute('aria-expanded', 'false'); }
-    const pg = e.target.closest('[data-pg]');
-    if (pg) { const n = pg.dataset.pg; if (S.openPeople.has(n)) S.openPeople.delete(n); else S.openPeople.add(n); return render(); }
+    const tk = e.target.closest('[data-tk]');
+    if (tk) { P.tkClosed = L.toggleClosed(P.tkClosed, tk.dataset.tk); saveP(); return render(); }
     const rl = e.target.closest('[data-rail]');
     if (rl) { S.expanded.add(rl.dataset.rail); return render(); }
     const bk = e.target.closest('[data-bk]');
@@ -1253,7 +1304,7 @@
 
   function paintPeople() {
     const ex = pplTicked;
-    const merge = L.peopleList(S.tasks, ME, [], ex, ownerStatsRaw());
+    const merge = L.peopleList(S.tasks, [], ex, ownerStatsRaw());
     const byName = new Map(merge.map((p) => [p.name, p]));
     const sorted = filterNames(L.sortNames(merge, nameSort()), $('pplSearch').value);
     $('pplMerge').innerHTML = nameListHTML(sorted, (p) => pplTicked.includes(p.name)) || '<p class="sample">No names to show.</p>';
@@ -1262,7 +1313,7 @@
     const n = pplTicked.length;
     $('pplGo').textContent = n >= 2 ? `Merge ${n} names…` : 'Merge names…';
     $('pplGo').disabled = n < 2 || !canWrite();
-    const hid = filterNames(L.sortNames(L.peopleList(S.tasks, ME, hiddenOwners(), [], ownerStatsRaw()), nameSort()), $('pplHideSearch').value);
+    const hid = filterNames(L.sortNames(L.peopleList(S.tasks, hiddenOwners(), [], ownerStatsRaw()), nameSort()), $('pplHideSearch').value);
     $('pplHide').innerHTML = nameListHTML(hid, () => false) || '<p class="sample">No names to show.</p>';
     paintJump($('pplHideJ'), hid);
     paintSortTools();
@@ -1344,7 +1395,7 @@
   const closeMerge = () => { $('mgsheet').hidden = true; };
   const mgTarget = () => (mg.to === OTHER ? mg.other : mg.to);
   function paintMergeDialog() {
-    const st = new Map(L.peopleList(S.tasks, ME, [], mg.ticked, ownerStatsRaw()).map((p) => [p.name, p]));
+    const st = new Map(L.peopleList(S.tasks, [], mg.ticked, ownerStatsRaw()).map((p) => [p.name, p]));
     const tpill = (n) => { const p = st.get(n) || { open: 0, total: 0 }; return `<button class="pbtn" type="button" role="radio" aria-checked="${mg.to === n}" aria-pressed="${mg.to === n}" data-to="${esc(n)}" title="${esc(n)}">${avatar(n)}${IC_CHECK}<span class="pn">${esc(n)}</span><span class="num">${p.open} · ${p.total}</span></button>`; };
     $('mgTargets').innerHTML = L.mergeTargets(mg.ticked).map(tpill).join('') +
       `<span class="pbtn other" role="radio" aria-checked="${mg.to === OTHER}" aria-pressed="${mg.to === OTHER}" data-to="${OTHER}">${IC_CHECK}<span>Other:</span><input type="text" id="mgOther" maxlength="60" autocomplete="off" aria-label="Other name" placeholder="Type a name" value="${esc(mg.other)}"></span>`;
@@ -1643,7 +1694,7 @@
 
   // ── Swipe (phone) ──────────────────────────────────────────────────────────
   function swipe(dir) { // dir > 0: finger moved left, go forward
-    if (S.view === 'people') { if (dir < 0) openTab('board'); return; }
+    if (S.view === 'tasks') { if (dir < 0) openTab('board'); return; }
     if (S.view === 'today') {
       const order = TSECS.map((x) => x[0]), i = order.indexOf(S.tsec) + dir;
       if (i >= order.length) openTab('board'); else if (i >= 0) { S.tsec = order[i]; render(); }
@@ -1654,7 +1705,7 @@
     const order = L.phoneColumns(all, counts).map((c) => c.key);
     const i = order.indexOf(S.mbucket) + dir;
     if (i < 0) return openTab('today');
-    if (i < order.length) { S.mbucket = order[i]; render(); } else openTab('people');
+    if (i < order.length) { S.mbucket = order[i]; render(); } else openTab('tasks');
   }
   let sx = 0, sy = 0, st = 0, swipeOk = false;
   const NO_SWIPE = '.pick,.menu,.bar,.msel,.set,.sheetwrap,.btool,.card,.hkpi,input,select';

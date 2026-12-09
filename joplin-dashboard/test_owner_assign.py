@@ -286,6 +286,95 @@ class BulkAssignTests(Base):
         self.assertEqual(self.post("/api/owners/apply", plan_id=pid, note_id="n1").status_code, 404)
 
 
+PLACEHOLDER_BODY = ("- [ ] One (Owner: Speaker 2, Due: 2026-12-09) <!-- tid:p00001 -->\n"
+                    "- [ ] Two (Owner: speaker 2) <!-- tid:p00002 -->\n"
+                    "- [ ] Three (Owner: Not identified, Due: Not identified) <!-- tid:p00003 -->\n"
+                    "- [ ] Four <!-- tid:p00004 -->\n"
+                    "- [ ] Five (Owner: Consultant) <!-- tid:p00005 -->\n"
+                    "- [ ] Six (Owner: Katie) <!-- tid:p00006 -->\n")
+
+
+class PlaceholderPreviewTests(Base):
+    """Bulk assign shows the owner text it would overwrite, and lets single lines be left out."""
+
+    def setUp(self):
+        super().setUp()
+        self.joplin.notes["n3"] = {"id": "n3", "title": "Placeholders", "body": PLACEHOLDER_BODY, "is_todo": 0}
+        jd.joplin_snapshot()["notes"].append(dict(self.joplin.notes["n3"]))   # the plan reads the snapshot
+        self.tasks = [{"id": f"p0000{i}", "note_id": "n3", "text": ""} for i in range(1, 7)]
+
+    def plan(self, tasks=None):
+        return self.post("/api/owners/plan", assign_to="Jason", tasks=tasks or self.tasks).get_json()
+
+    def test_plan_groups_unassigned_lines_by_the_text_they_have_now(self):
+        j = self.plan()
+        groups = {g["label"]: [x["key"] for x in g["lines"]] for g in j["placeholders"]}
+        self.assertEqual(groups, {"Speaker 2": ["n3:p00001", "n3:p00002"], "Not identified": ["n3:p00003"],
+                                  "(no owner)": ["n3:p00004"], "Consultant": ["n3:p00005"]})
+        self.assertEqual([g["label"] for g in j["placeholders"]][0], "Speaker 2")   # biggest group first
+        first = j["placeholders"][0]["lines"][0]
+        self.assertEqual((first["note"], first["text"]), ("Placeholders", "One"))
+        self.assertNotIn("n3:p00006", [x["key"] for g in j["placeholders"] for x in g["lines"]])   # Katie is a reassign
+        self.assertEqual((j["assigned"], j["reassigned"]), (5, 1))
+
+    def test_plan_writes_nothing(self):
+        self.plan()
+        self.assertEqual(self.joplin.puts, [])
+        self.assertEqual(self.log_rows(), [])
+
+    def test_leaving_lines_out_keeps_them_untouched_and_unlogged(self):
+        pid = self.plan()["plan_id"]
+        r = self.post("/api/owners/apply", plan_id=pid, note_id="n3", exclude=["n3:p00001", "n3:p00002", "n3:p00005"])
+        self.assertEqual(r.get_json()["changed"], 3)
+        body = self.joplin.notes["n3"]["body"]
+        self.assertIn("- [ ] One (Owner: Speaker 2, Due: 2026-12-09) <!-- tid:p00001 -->", body)
+        self.assertIn("(Owner: speaker 2)", body)
+        self.assertIn("(Owner: Consultant)", body)
+        self.assertIn("- [ ] Three (Owner: Jason, Due: Not identified) <!-- tid:p00003 -->", body)
+        self.assertIn("- [ ] Four (Owner: Jason) <!-- tid:p00004 -->", body)
+        self.assertEqual(sorted(x["new_line"].split("tid:")[1][:6] for x in self.log_rows()), ["p00003", "p00004", "p00006"])
+
+    def test_leaving_every_line_out_means_no_write(self):
+        pid = self.plan()["plan_id"]
+        keys = [f"n3:p0000{i}" for i in range(1, 7)]
+        self.assertEqual(self.post("/api/owners/apply", plan_id=pid, note_id="n3", exclude=keys).get_json()["changed"], 0)
+        self.assertEqual(self.joplin.puts, [])
+        self.assertEqual(self.log_rows(), [])
+
+    def test_exclude_cannot_add_lines_and_must_be_a_list_of_text(self):
+        pid = self.plan(self.tasks[:1])["plan_id"]
+        self.post("/api/owners/apply", plan_id=pid, note_id="n3", exclude=["n3:p00004", "other:zzz"])
+        self.assertIn("(Owner: Jason, Due: 2026-12-09)", self.joplin.notes["n3"]["body"])
+        self.assertIn("- [ ] Four <!-- tid:p00004 -->", self.joplin.notes["n3"]["body"])   # not planned, still untouched
+        pid = self.plan()["plan_id"]
+        for bad in ("x", [1], {"a": 1}, ["n3:p00001"] * 600):
+            self.assertEqual(self.post("/api/owners/apply", plan_id=pid, note_id="n3", exclude=bad).status_code, 400)
+
+
+class PlaceholderGroupTests(unittest.TestCase):
+    def test_groups_ignore_case_and_put_no_owner_after_a_tie(self):
+        rows = [{"key": "a", "note": "N", "text": "t", "from": "Speaker 1"}, {"key": "b", "note": "N", "text": "t", "from": None},
+                {"key": "c", "note": "N", "text": "t", "from": "speaker 1"}, {"key": "d", "note": "N", "text": "t", "from": "Team"},
+                {"key": "e", "note": "N", "text": "t", "from": ""}]
+        g = ob.group_placeholders(rows)
+        self.assertEqual([(x["label"], len(x["lines"])) for x in g], [("Speaker 1", 2), ("(no owner)", 2), ("Team", 1)])
+        self.assertEqual(ob.group_placeholders([]), [])
+
+    def test_line_key(self):
+        self.assertEqual(ob.line_key("n1", "abc123"), "n1:abc123")
+
+
+class OwnerTextTests(unittest.TestCase):
+    def test_raw_owner_text_or_none(self):
+        import task_edit as te
+        self.assertEqual(te.owner_text("- [ ] x (Owner: Speaker 1/2 \u2014 not individually assigned, Due: y) <!-- tid:abc123 -->"),
+                         "Speaker 1/2 \u2014 not individually assigned")
+        self.assertEqual(te.owner_text("- [ ] x (Owner: Katie) <!-- tid:abc123 -->"), "Katie")
+        self.assertIsNone(te.owner_text("- [ ] x <!-- tid:abc123 -->"))
+        self.assertIsNone(te.owner_text("- [ ] x (Due: 2026-12-09)"))
+        self.assertIsNone(te.owner_text("not a task"))
+
+
 class LogTests(unittest.TestCase):
     def test_append_and_read_round_trip_and_ignores_bad_lines(self):
         with tempfile.TemporaryDirectory() as d:

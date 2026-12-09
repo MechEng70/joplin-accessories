@@ -312,6 +312,14 @@ def _owner_value_span(body):
     return start, start + len(raw), raw
 
 
+def owner_text(line):
+    """The raw text after 'Owner:' on a task line as written (for example 'Speaker 2'), or None
+    when the line has no Owner field. Read only."""
+    m = split_line(line)[2]
+    span = _owner_value_span(m.group("body")) if m else None
+    return span[2].strip() or None if span else None
+
+
 def _owner_parts(value):
     """[[separator_before, name], ...]; the first separator is ''."""
     bits = _OWNER_SEP_RE.split(value)

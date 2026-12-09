@@ -1268,7 +1268,7 @@ def api_owners_plan():
         notes = {n["id"]: n for n in (joplin_snapshot()["notes"] or [])}
     except Exception as e:
         return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
-    items, skipped, per_note, examples = [], [], {}, []
+    items, skipped, per_note, examples, unassigned = [], [], {}, [], []
     kinds = {"assign": 0, "reassign": 0}
     for t in tasks:
         if t["tid"].startswith("todo-"):
@@ -1282,7 +1282,14 @@ def api_owners_plan():
             try:
                 lines = (note.get("body") or "").splitlines()
                 idx = te.locate_line(note.get("body") or "", t["tid"], t["text"])
-                kinds[_owner_change_kind(lines[idx])] += 1
+                kind = _owner_change_kind(lines[idx])
+                kinds[kind] += 1
+                if kind == "assign":
+                    m = te.split_line(lines[idx])[2]
+                    unassigned.append({"key": owner_bulk.line_key(t["note_id"], t["tid"]),
+                                       "note": per_note[t["note_id"]]["title"],
+                                       "text": clean_task_text(m.group("body")) if m else "",
+                                       "from": te.owner_text(lines[idx])})
                 new_line = te.set_owner_line(lines[idx], owner)
                 if len(examples) < 3 and new_line != lines[idx]:
                     examples.append({"note": per_note[t["note_id"]]["title"], "old": lines[idx], "new": new_line})
@@ -1293,7 +1300,8 @@ def api_owners_plan():
     pid = owner_bulk.PLANS.put({"kind": "assign", "owner": owner, "items": items})
     return jsonify({"ok": True, "plan_id": pid, "owner": owner, "lines": len(items),
                     "assigned": kinds["assign"], "reassigned": kinds["reassign"],
-                    "notes": list(per_note.values()), "examples": examples, "skipped": skipped})
+                    "notes": list(per_note.values()), "examples": examples, "skipped": skipped,
+                    "placeholders": owner_bulk.group_placeholders(unassigned)})
 
 
 @app.route("/api/owners/apply", methods=["POST"])
@@ -1306,6 +1314,11 @@ def api_owners_apply():
     note_id = str(data.get("note_id") or "")
     if plan.get("kind") == "merge":
         return _apply_merge_note(data["plan_id"], plan, note_id)
+    exclude = data.get("exclude")
+    if exclude is not None and (not isinstance(exclude, list) or not all(isinstance(x, str) for x in exclude)
+                                or len(exclude) > owner_bulk.MAX_TASKS):
+        return jsonify({"ok": False, "error": "exclude must be a list of line keys"}), 400
+    left_out = set(exclude or [])   # the client can only leave planned lines out, never add any
     items = [i for i in plan["items"] if i["note_id"] == note_id]
     if not items:
         return jsonify({"ok": False, "error": "That note is not part of the plan"}), 404
@@ -1319,6 +1332,8 @@ def api_owners_apply():
         body = note.get("body", "")
         cur, pairs, skipped = body, [], []
         for it in items:
+            if owner_bulk.line_key(note_id, it["tid"]) in left_out:
+                continue
             try:
                 idx = te.locate_line(cur, it["tid"], it["text"])
                 old = cur.splitlines()[idx]

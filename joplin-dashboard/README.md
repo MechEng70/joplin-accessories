@@ -3,7 +3,8 @@
 A small Flask app that shows tasks from Joplin notes and today's Google Calendar
 schedule. Three views: Today (agenda and today's tasks), Board (Overdue, then each
 day of the week you are viewing, then Later and No date; use the week arrows or Jump to
-date to plan ahead) and People. You can
+date to plan ahead) and Tasks (every open task for your filters, whatever its date, grouped by
+Due, Notebook or Person, with a search box). You can
 mark tasks done, change due dates (buttons, menu or drag), and every change is
 written back to the one task line in the Joplin note, with a 4 second undo.
 

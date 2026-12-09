@@ -343,18 +343,18 @@
       .sort((a, b) => notebooks[a].name.localeCompare(notebooks[b].name)).map((id) => ({ id, ...notebooks[id] }));
   }
 
-  // Every name on a task (not Unassigned, not `me` unless asked) with open and total counts and a hidden flag.
+  // Every name on a task (not Unassigned, `me` included) with open and total counts and a hidden flag.
   // extra: names to list even when no task has them yet (a merge target typed by hand).
   // stats: the server's {name: {open, total}} over every task in the notes, done ones included. Without it
   // the counts come from `tasks`, which only holds open tasks and those done today.
-  function peopleList(tasks, me, hidden, extra, stats) {
+  function peopleList(tasks, hidden, extra, stats) {
     const hide = new Set((hidden || []).map((n) => String(n).toLowerCase()));
     const st = {};
-    (extra || []).forEach((n) => { if (n !== me) st[n] = st[n] || { open: 0, total: 0 }; });
-    if (stats) Object.keys(stats).forEach((o) => { if (o !== 'Unassigned' && o !== me) st[o] = { open: stats[o].open, total: stats[o].total }; });
+    (extra || []).forEach((n) => { st[n] = st[n] || { open: 0, total: 0 }; });
+    if (stats) Object.keys(stats).forEach((o) => { if (o !== 'Unassigned') st[o] = { open: stats[o].open, total: stats[o].total }; });
     else {
       tasks.forEach((t) => (t.owners || []).forEach((o) => {
-        if (o === 'Unassigned' || o === me) return;
+        if (o === 'Unassigned') return;
         const e = st[o] || (st[o] = { open: 0, total: 0 });
         e.total++;
         if (!t.done) e.open++;
@@ -387,6 +387,14 @@
     return d[a.length][b.length];
   };
 
+  // Two single names (4+ letters each) look alike when one letter was inserted, dropped or changed
+  // (Siva/Shiva), or when they start the same three letters and differ by two edits (Katie/Katy).
+  const alikeTokens = (a, b) => {
+    if (a.length < 4 || b.length < 4) return false;
+    const d = editDistance(a, b);
+    return d <= 1 || (d <= 2 && a.slice(0, 3) === b.slice(0, 3));
+  };
+
   // Existing owners a typed name looks like: case or spacing differences, same first name, one name
   // inside the other, or a small typo. Only ever a hint: nothing is merged for the user.
   // existing: [{name, open, total}]. Returns the same items with a reason, most tasks first.
@@ -405,6 +413,7 @@
       else {
         const m = Math.min(nj.length, ej.length), dist = editDistance(nj, ej);
         if (m >= 3 && dist <= (m >= 8 ? 2 : 1)) reason = 'almost the same spelling';
+        else if (nt.some((a) => et.some((b) => alikeTokens(a, b)))) reason = 'almost the same spelling';   // "Siva" vs "Shiva Kumar"
       }
       if (reason) out.push({ ...e, reason });
     });
@@ -460,37 +469,77 @@
     return ids.size;
   }
 
+  // Bulk assign preview: lines the user left unticked. Keys are "note id:tid", the server's own.
+  const lineKey = (t) => t.note_id + ':' + t.id;
+  // Notes and line count left once `left` (a Set of keys) is out of the plan.
+  function bulkRemaining(plan, left) {
+    const gone = {};
+    left.forEach((k) => { const n = k.slice(0, k.indexOf(':')); gone[n] = (gone[n] || 0) + 1; });
+    const notes = plan.notes.map((n) => ({ ...n, count: n.count - (gone[n.note_id] || 0) })).filter((n) => n.count > 0);
+    return { lines: notes.reduce((a, n) => a + n.count, 0), notes };
+  }
+
   const bulkPayload = (tasks, name) => ({ assign_to: name, tasks: tasks.map((t) => ({ id: t.id, note_id: t.note_id, text: t.text })) });
 
   // New owner list for a task after a change, shown at once while the write is held for undo.
   // Mirrors the server: 'set' replaces all, 'replace' swaps one name, 'add' appends one.
-  // People tab: open tasks not owned by `me` alone, grouped person > notebook. A shared owner
-  // ("Jason & Katie") is under each named person except `me`. Unassigned first, then the most
-  // open tasks. Inside a notebook: oldest due first (so overdue first), no date last.
-  function peopleGroups(tasks, today, o) {
-    o = o || {};
-    const me = String(o.me || 'Jason').toLowerCase();
-    const hidden = new Set((o.hidden || []).map((n) => String(n).toLowerCase()));
-    const iso0 = iso(today);
-    const people = new Map();
-    for (const t of tasks) {
-      if (t.done) continue;
-      for (const name of t.owners || ['Unassigned']) {
-        if (name.toLowerCase() === me || hidden.has(name.toLowerCase())) continue;
-        if (!people.has(name)) people.set(name, new Map());
-        const nbs = people.get(name), id = t.notebook_id || '';
-        if (!nbs.has(id)) nbs.set(id, { id, name: t.notebook_name || '', path: t.notebook_path || '', color: t.notebook_color, tasks: [] });
-        nbs.get(id).tasks.push(t);
-      }
-    }
-    const tally = (list) => ({ open: list.length, overdue: list.filter((t) => t.due && t.due < iso0).length });
-    const groups = [...people].map(([name, nbs]) => {
-      const notebooks = [...nbs.values()].map((nb) => ({ ...nb, tasks: nb.tasks.slice().sort(byDue), ...tally(nb.tasks) }))
-        .sort((a, b) => a.name.localeCompare(b.name));
-      return { name, notebooks, ...tally(notebooks.flatMap((n) => n.tasks)) };
-    });
-    return groups.sort((a, b) => (b.name === 'Unassigned') - (a.name === 'Unassigned') || b.open - a.open || a.name.localeCompare(b.name));
+  // ── Tasks tab ──────────────────────────────────────────────────────────────
+  // Every open task that matches the owner and notebook filters (the same Logic.filterTasks the header
+  // tiles, chips and Board use) and the search box, whatever its date, in one of three groupings.
+  const VIEWS = ['today', 'board', 'tasks'];
+  const TASK_GROUPS = ['due', 'notebook', 'person'];
+  // Old links: #plan was merged into Board, #people became Tasks.
+  const viewFromHash = (h) => { const v = String(h || '').replace(/^#/, ''); return v === 'plan' ? 'board' : v === 'people' ? 'tasks' : VIEWS.includes(v) ? v : 'today'; };
+  const taskGroup = (prefs) => (prefs && TASK_GROUPS.includes(prefs.tkGroup) ? prefs.tkGroup : 'due');
+
+  // Due groups. This week is tomorrow through Sunday, so Today + This week is the header's This week tile
+  // and Later starts where the Board's current week ends.
+  const DUE_GROUPS = [['overdue', 'Overdue'], ['today', 'Today'], ['week', 'This week'], ['later', 'Later'], ['nodate', 'No date']];
+  function dueGroup(dueIso, today) {
+    if (!dueIso) return 'nodate';
+    const n = diffDays(today, parse(dueIso));
+    if (n < 0) return 'overdue';
+    if (n === 0) return 'today';
+    return diffDays(add(monday(today), 6), parse(dueIso)) <= 0 ? 'week' : 'later';
   }
+
+  // Type-ahead on the task text (case-insensitive substring).
+  const searchTasks = (tasks, q) => { const k = String(q || '').trim().toLowerCase(); return k ? tasks.filter((t) => String(t.title || '').toLowerCase().includes(k)) : tasks; };
+
+  // {total, sections: [{key, name, color, count, overdue, tasks}]}. total counts each task once. Sections
+  // with no tasks are left out. Every list is oldest due first, no date last, then by title.
+  //   due:      Overdue, Today, This week, Later, No date.
+  //   notebook: one per notebook, A to Z.
+  //   person:   one per owner, `me` first then A to Z. A shared task is under each named owner. With an
+  //             owner chip picked, only that person's section.
+  // o: {group, owner, nb, q, me, hideDone}.
+  function tasksModel(tasks, today, o) {
+    o = o || {};
+    const todayIso = iso(today);
+    const list = searchTasks(filterTasks(tasks, { owner: o.owner, nb: o.nb, hideDone: o.hideDone }).filter((t) => !t.done), o.q);
+    const secs = new Map();
+    const put = (key, name, color, t) => {
+      if (!secs.has(key)) secs.set(key, { key, name, color, tasks: [] });
+      secs.get(key).tasks.push(t);
+    };
+    const group = TASK_GROUPS.includes(o.group) ? o.group : 'due';
+    for (const t of list) {
+      if (group === 'due') { const k = dueGroup(t.due, today); put(k, DUE_GROUPS.find((g) => g[0] === k)[1], null, t); }
+      else if (group === 'notebook') put(t.notebook_id || '', t.notebook_name || 'No notebook', t.notebook_color || null, t);
+      else for (const name of t.owners && t.owners.length ? t.owners : ['Unassigned']) { if (!o.owner || name === o.owner) put(name, name, null, t); }
+    }
+    let out = [...secs.values()];
+    const az = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    if (group === 'due') out.sort((a, b) => DUE_GROUPS.findIndex((g) => g[0] === a.key) - DUE_GROUPS.findIndex((g) => g[0] === b.key));
+    else if (group === 'notebook') out.sort(az);
+    else out.sort((a, b) => ((b.key === o.me) - (a.key === o.me)) || az(a, b));
+    out = out.map((s) => ({ ...s, tasks: s.tasks.slice().sort(byDue), count: s.tasks.length, overdue: s.tasks.filter((t) => t.due && t.due < todayIso).length }));
+    return { total: list.length, sections: out };
+  }
+
+  // Collapsed sections, kept per device as ids "group:key". Returns the new list.
+  const sectionId = (group, key) => group + ':' + key;
+  const toggleClosed = (closed, id) => { const l = Array.isArray(closed) ? closed : []; return l.includes(id) ? l.filter((x) => x !== id) : [...l, id]; };
 
   // "Assign all shown to…" in the Unassigned view: live when something can be assigned, else disabled.
   function bulkButton(tasks) {
@@ -810,7 +859,7 @@
     return { prefs, changed };
   }
 
-  const api = { migratePrefs, peopleGroups, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { migratePrefs, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

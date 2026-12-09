@@ -408,6 +408,7 @@ ul.chk{list-style:none;padding-left:0}
 .exl ins{display:block;text-decoration:none;color:var(--ink)}
 #cbody progress{width:100%;height:12px;accent-color:var(--accent)}
 #ohtxt{margin-right:10px}
+#bulkAssign[hidden]{display:none}
 #bulkAssign{font-family:var(--font-text);font-weight:600;font-size:14px;vertical-align:middle}
 .apwarn:empty{display:none}
 
@@ -442,26 +443,32 @@ ul.chk{list-style:none;padding-left:0}
 @media(max-width:700px){.card .opn{opacity:1;padding:12px 14px;margin:-12px -6px -12px 0;min-width:44px;min-height:44px}.card .ck{position:relative}.card .ck::after{content:"";position:absolute;inset:-10px}.nbody{max-height:none;flex:1}}
 .nsheet{display:flex;flex-direction:column}
 
-/* People */
-#v-people{display:none;padding:12px max(4vw,16px) 40px}
-body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=people] #ohdr{display:none!important}
-.pg{margin-bottom:18px}
-.pgh{display:flex;justify-content:space-between;align-items:baseline;gap:12px;width:100%;border:0;border-bottom:calc(var(--border-w) * 2) solid var(--rule);background:none;padding:8px 2px;min-height:44px;text-align:left;font-size:18px;font-weight:700;color:var(--ink);cursor:default}
-.pg.un .pgh{border-color:var(--accent)}
-.pgc{font-size:14px;font-weight:500;color:var(--mute)}
-.pgc .od{color:var(--red)}
-.pgnb{margin-top:10px}
-.pgnb .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}
-.pgnb .card .acts{display:none}
-.pgnb .card:hover .acts,.pgnb .card:focus-within .acts{display:flex}
-@media(max-width:700px){
-  .pgh{cursor:pointer}
-  .pgh::after{content:"▸";margin-left:8px;color:var(--mute)}
-  .pg.open .pgh::after{content:"▾"}
-  .pg:not(.open) .pgb{display:none}
-  .pgnb .list{display:flex;flex-direction:column}
-  .pgnb .card .acts{display:flex}
-}
+/* Tasks */
+#v-tasks{display:none;padding:12px max(4vw,16px) 40px}
+.tktool{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:12px}
+.tktool .psearch{flex:1;min-width:160px;width:auto;margin:0}
+.tkn{font-size:13px;color:var(--on-bg-mute);white-space:nowrap}
+.tk{margin-bottom:16px}
+.tkh{margin:0;font-size:inherit}
+.tkt{display:flex;align-items:center;gap:8px;width:100%;border:0;border-bottom:calc(var(--border-w) * 2) solid var(--rule);background:none;padding:8px 10px;min-height:44px;text-align:left;font-size:17px;font-weight:700;color:var(--on-bg);cursor:pointer;border-radius:var(--radius-ctl) var(--radius-ctl) 0 0;background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-bg,0%),transparent)}
+.tkt::before{content:"\25BE";flex:none;color:var(--on-bg-mute);font-size:13px;width:14px}
+.tk:not(.open) .tkt::before{content:"\25B8"}
+.tk.over .tkt{border-color:var(--red)}
+.tkn1{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tkc{flex:none;font-size:14px;font-weight:500;color:var(--on-bg-mute)}
+.tkc .od{color:var(--red)}
+.tkl{margin-top:8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px}
+.tkl .card .acts{display:none}
+.tkl .card:hover .acts,.tkl .card:focus-within .acts{display:flex}
+@media(max-width:700px){.tkl{display:flex;flex-direction:column}}
+/* Bulk assign preview: owner text that would be overwritten, one group per text */
+.phg{border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);padding:8px 12px;margin:8px 0}
+.phh{display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px}
+.phh input,.phl input{flex:none;width:20px;height:20px;margin:0}
+.phg summary{cursor:pointer;font-size:13px;color:var(--mute);min-height:32px;display:flex;align-items:center}
+.phl{list-style:none;margin:0;padding:0;max-height:36vh;overflow:auto}
+.phl li{border-top:var(--border-w) solid var(--rule)}
+.phl label{display:flex;align-items:flex-start;gap:10px;padding:8px 0;font-size:14px;line-height:1.35}
 
 /* Name pills: sized to content, wrap in rows. Used by the owner picker, Merge, Hide and the merge dialog. */
 .pbtn{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-height:44px;padding:0 16px;font-size:16px;line-height:1.2;border:var(--border-w) solid var(--rule);background:var(--card);color:var(--ink);border-radius:var(--radius-chip);text-align:left}
@@ -566,8 +573,7 @@ body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=peo
 .av-5{background:var(--av-5)}.av-6{background:var(--av-6)}.av-7{background:var(--av-7)}.av-8{background:var(--av-8)}
 .av.un{background:transparent;border:1.5px dashed var(--mute)}
 .pbtn[aria-pressed=true] .av{box-shadow:0 0 0 2px var(--accent-ink)}
-.chip[aria-pressed=true] .av,.pgh .av{box-shadow:0 0 0 2px var(--accent-ink)}
-.pgh .av{box-shadow:none;margin-right:8px}
+.chip[aria-pressed=true] .av{box-shadow:0 0 0 2px var(--accent-ink)}
 .chip .av{width:20px;height:20px;font-size:10px}
 .pbtn .mk{flex:none;font-size:12px;color:var(--mute);border:var(--border-w) solid var(--rule);border-radius:var(--radius-chip);padding:1px 8px}
 .pbtn[aria-pressed=true] .mk{color:var(--accent-ink);border-color:var(--accent-ink)}
@@ -578,7 +584,7 @@ body[data-view=people] #owners,body[data-view=people] #mOwner,body[data-view=peo
 .aextra small{color:var(--mute);font-size:13px;flex-basis:100%}
 
 /* Text directly on the page background gets a glass backing (--ga-bg, set by Logic.appearance) so it reads on any backdrop */
-.ohdr,.wktitle,.tgrid h2,.coming h3.sub,.tgrid .sample,#v-today .empty,.coming .empty{background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-bg,0%),transparent);border-radius:var(--radius-ctl);padding:2px 10px;width:fit-content;-webkit-backdrop-filter:blur(var(--g-blur)) saturate(var(--g-sat));backdrop-filter:blur(var(--g-blur)) saturate(var(--g-sat))}
+.ohdr,.wktitle,.tgrid h2,.coming h3.sub,.tgrid .sample,#v-today .empty,.coming .empty,.tktool .tkn,#v-tasks .empty{background:color-mix(in srgb,var(--glass-panel,var(--panel)) var(--ga-bg,0%),transparent);border-radius:var(--radius-ctl);padding:2px 10px;width:fit-content;-webkit-backdrop-filter:blur(var(--g-blur)) saturate(var(--g-sat));backdrop-filter:blur(var(--g-blur)) saturate(var(--g-sat))}
 .ohdr{display:flex;align-items:center;gap:12px;padding:4px 12px}
 .btool .wktitle{flex:0 1 auto;margin:0 6px}
 .apissue{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-top:6px}

@@ -55,6 +55,26 @@ class PlanStore:
 
 PLANS = PlanStore()
 
+NO_OWNER_LABEL = "(no owner)"
+
+
+def line_key(note_id, tid):
+    """Key the client sends back to leave one planned line out."""
+    return f"{note_id}:{tid}"
+
+
+def group_placeholders(rows):
+    """Lines that count as Unassigned, grouped by the owner text they have now.
+    rows: [{key, note, text, from}] where from is the raw owner text or None.
+    Returns [{label, lines: [{key, note, text}]}], largest group first, '(no owner)' last on ties.
+    Groups ignore case: 'speaker 2' and 'Speaker 2' are one group, named as first seen."""
+    groups = {}
+    for r in rows:
+        label = (r.get("from") or "").strip() or NO_OWNER_LABEL
+        g = groups.setdefault(label.lower(), {"label": label, "lines": []})
+        g["lines"].append({"key": r["key"], "note": r["note"], "text": r["text"]})
+    return sorted(groups.values(), key=lambda g: (-len(g["lines"]), g["label"] == NO_OWNER_LABEL, g["label"].lower()))
+
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
