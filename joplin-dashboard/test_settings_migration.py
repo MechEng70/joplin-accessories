@@ -66,5 +66,40 @@ class PreRedesignSettings(unittest.TestCase):
             self.assertEqual(self.client.get("/api/settings").status_code, 200)
 
 
+class RefreshSetting(unittest.TestCase):
+    """settings.json "refresh_seconds": default 300, 0 is off, bounded, junk falls back."""
+
+    def test_default_and_values(self):
+        r = jd.refresh_seconds
+        self.assertEqual(r({}), 300)
+        self.assertEqual(r({"refresh_seconds": 120}), 120)
+        self.assertEqual(r({"refresh_seconds": 0}), 0)
+        self.assertEqual(r({"refresh_seconds": 90.7}), 90)
+        self.assertEqual(r({"refresh_seconds": 5}), 30)        # too fast: the floor
+        self.assertEqual(r({"refresh_seconds": 99999}), 3600)   # too slow: the ceiling
+
+    def test_unusable_values_are_the_default(self):
+        for bad in ("60", None, True, False, -1, [], {}, float("nan")):
+            self.assertEqual(jd.refresh_seconds({"refresh_seconds": bad}), 300, repr(bad))
+
+    def test_sent_with_the_data_and_kept_when_settings_are_saved(self):
+        import datetime as dt
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "settings.json"
+            f.write_text(json.dumps({"notebooks": {}, "refresh_seconds": 90}))
+            snap = {"notes": [], "folders": [], "fetched_at": dt.datetime.now(dt.timezone.utc)}
+            with mock.patch.object(jd, "SETTINGS_FILE", f), mock.patch.object(jd, "joplin_snapshot", lambda force=False: snap), \
+                    mock.patch.object(jd, "fetch_calendar", lambda *a, **k: {"today": [], "week_counts": {}, "week_events": {}}), \
+                    mock.patch.object(jd, "done_snapshot_path", lambda: Path(d) / "done.json"), mock.patch.object(jd, "DASHBOARD_KEY", ""):
+                c = jd.app.test_client()
+                self.assertEqual(c.get("/api/data").get_json()["refresh_seconds"], 90)
+                body = c.get("/api/settings").get_json()
+                self.assertEqual(body["refresh_seconds"], 90)                 # the notebook editor round-trips it
+                c.post("/api/settings", json=body, headers={"Origin": "http://localhost"})
+                self.assertEqual(json.loads(f.read_text())["refresh_seconds"], 90)
+                f.write_text(json.dumps({"notebooks": {}}))
+                self.assertEqual(c.get("/api/data").get_json()["refresh_seconds"], 300)
+
+
 if __name__ == "__main__":
     unittest.main()

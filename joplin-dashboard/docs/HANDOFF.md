@@ -78,12 +78,34 @@ Triggered by: bulk assign to Jason looked like it removed Jason from People/Hide
 
 `Logic.scheduleModel(events, nowH)` (pure, fixed-clock tests) and `renderSchedule()` in app.js. Past (end <= now): 55% opacity. Current (start <= now < end, every overlap): opaque fill `color-mix(accent 12%, card)` with a Now badge and "ends in N min". Next (first timed event starting after now, shown even when something is current): accent outline and "Next · in N min" ("1 h 20 min" past an hour). Now line: thin accent line with the time, between events at the current moment or across the current event at its proportional height; at the bottom after the last event; none when there are only all-day events. All-day events and blocks of 6 hours or more (`LONG_BLOCK_H`) never get the Current fill or Next; they show "All day" / "Ongoing". Repaints every minute (15 s check, skipped while the tab is hidden, catches up on show). Phone: the Schedule section scrolls the current or next event into view once per visit. Contrast: the fill is opaque, so glass levels do not change it; a test checks ink and body text on it and the badge pair in all four themes.
 
+## Deploy record (v2.1.0, 2026-12-09)
+
+Live at `https://dash.glithero.icu`. Smoke tests passed (Jason): Tasks tab, Hide/Merge lists, look-alike warnings, Schedule states. No rollback. Tag `v2.1.0` (annotated, pushed) is commit `e59f671`.
+
+- **Images (server):** running `joplin-dashboard:local` = `6783693c42fb` (v2.1.0). Rollback `joplin-dashboard:prev` = `d7df136a3ea3` (v2.0.0). The pre-redesign v1 image `3ae6aad782e6` is gone: `docker images -a` on 2026-12-09 shows no image with that ID, tagged or untagged (the `prev` tag was moved to v2.0.0 at this deploy, and nothing kept v1). Going back to v1 would mean rebuilding it from the git history before v2.0.0.
+- **Backups and cleanup (server):**
+  - `/home/plex/media/configs/joplin-dashboard.bak-20261209/` (settings, taken before this deploy): remove on or after **2026-12-23**.
+  - `/home/plex/media/configs/joplin-dashboard.bak-20261207-214607/`, `/home/plex/media/configs/joplin-headless/data/database.sqlite.bak-20261207-214607` and `/home/plex/apps/JoplinDashboard/_old-20261207`: remove on or after **2026-12-21**.
+  - Image `joplin-dashboard:prev` (v2.0.0): `docker rmi joplin-dashboard:prev` after a few days of v2.1.0, with the 2026-12-23 cleanup.
+- **Next:** auto-refresh (v2.2.0), built and awaiting Jason's local test. See below.
+
+## Auto-refresh (v2.2.0, built, not deployed)
+
+The page re-fetches tasks and calendar (`/api/data?refresh=1`) every `refresh_seconds` from `settings.json` (default 300; 0 turns it off; kept between 30 and 3600; junk means 300). The server sends the value with the data (`refresh_seconds`), so editing the file needs no redeploy, only a page load. To edit by hand on the server: `/home/plex/media/configs/joplin-dashboard/settings.json`; the notebook-colors editor keeps the key when it saves.
+
+- Logic is `Logic.createAutoRefresh` (pure, injected clock and timers); the page wires it as `AR` in `app.js`. A check runs every 5 s; a refresh is due one interval after the last attempt.
+- Skipped, and run on the first check after it ends: a load under way, the undo countdown (held change or Undo button), a drag, Select mode, any sheet, the settings panel or a menu.
+- Hidden tab: no refresh. On return it refreshes at once if the last good data is older than the interval.
+- Only the data changes: filters, tab, Group by, folded sections and the Board week are not touched.
+- Failure: `Logic.loadResult` keeps the last good data on screen; the dot goes amber with "Refresh failed · last good HH:MM" (`Logic.connStatus`), the banner shows the reason, and the retry is one interval later. A manual Refresh restarts the cycle.
+- Local test: put `"refresh_seconds": 30` in the local `settings.json`, open the page, change a task in Joplin, wait about 35 s. Stop Joplin to see the amber dot; start it again and the next cycle clears it.
+
 ## Deploy record (v2.0.0, 2026-12-07)
 
 Live at `https://dash.glithero.icu`. Smoke tests passed on desktop and phone (Jason): ZZ done and undo, writes reached Joplin through the headless sync, Firefox without the cookie shows READ-ONLY, Home Assistant `sensor.joplin_dashboard_summary` updating, docker logs clean. No rollback.
 
 - **Git:** `redesign` fast-forwarded into `main`; tag `v2.0.0` on `f3701b1`. Later commits on `main` only change `docs/DEPLOY.md` (rsync filter fixes). `redesign` branch kept.
-- **Images (server):** running `joplin-dashboard:local` = `d7df136a3ea3`. Rollback image `joplin-dashboard:prev` = `3ae6aad782e6` (the pre-redesign build, 4 weeks old).
+- **Images (server) at that deploy:** `:local` = `d7df136a3ea3`, `:prev` = `3ae6aad782e6` (the pre-redesign build). Superseded by the v2.1.0 record above.
 - **Container:** same as before: network `joplin`, `--env-file /home/plex/media/configs/joplin-dashboard.env`, `-v /home/plex/media/configs/joplin-dashboard:/data`, `-p 5050:5050`, `unless-stopped`.
 - **Backups (server), keep until 2026-12-21:**
   - `/home/plex/media/configs/joplin-dashboard.bak-20261207-214607/` (settings.json)

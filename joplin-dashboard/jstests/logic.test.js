@@ -1569,3 +1569,179 @@ test('schedule styles: Current fill is opaque and AA in all four themes; badges 
     assert.ok(L.contrast(t.ink, t.card) >= L.AA, `${file} long-block badge`);
   }
 });
+
+// ── Auto-refresh (fake clock and timers) ────────────────────────────────────
+function mkAuto(over) {
+  const st = { t: 1000000, hidden: false, busy: false, every: 300000, runs: 0, result: true, timers: [] };
+  const ar = L.createAutoRefresh({
+    intervalMs: () => st.every, busy: () => st.busy, hidden: () => st.hidden, now: () => st.t, pollMs: 5000,
+    run: async () => { st.runs++; return typeof st.result === 'function' ? st.result() : st.result; },
+    setEvery: (fn, ms) => { st.timers.push({ fn, ms, live: true }); return st.timers.length - 1; },
+    clearEvery: (h) => { st.timers[h].live = false; },
+    ...over,
+  });
+  // Advance the clock in poll steps, firing the interval each step, as the browser would.
+  st.advance = async (ms) => { for (let d = 0; d < ms; d += 5000) { st.t += 5000; for (const x of st.timers) if (x.live) await x.fn(); await Promise.resolve(); await Promise.resolve(); } };
+  return { ar, st };
+}
+
+test('auto-refresh: polls every 5 s and refreshes once per interval, not before', async () => {
+  const { ar, st } = mkAuto();
+  ar.start(); ar.start();                                   // starting twice makes one timer
+  assert.equal(st.timers.length, 1);
+  assert.equal(st.timers[0].ms, 5000);
+  await st.advance(295000);
+  assert.equal(st.runs, 0);
+  await st.advance(5000);
+  assert.equal(st.runs, 1);
+  await st.advance(295000);
+  assert.equal(st.runs, 1);
+  await st.advance(5000);
+  assert.equal(st.runs, 2);
+});
+
+test('auto-refresh: interval 0 is off; the interval is read each time (a setting change applies)', async () => {
+  const { ar, st } = mkAuto();
+  st.every = 0; ar.start();
+  await st.advance(900000);
+  assert.equal(st.runs, 0);
+  assert.equal(await ar.check(true), 'off');
+  st.every = 60000;
+  await st.advance(60000);
+  assert.equal(st.runs, 1);
+});
+
+for (const [name, set, clear] of [
+  ['an undo countdown is running', (st) => { st.busy = true; }, (st) => { st.busy = false; }],
+  ['a sheet, menu or dialog is open', (st) => { st.busy = true; }, (st) => { st.busy = false; }],
+  ['a drag is in progress', (st) => { st.busy = true; }, (st) => { st.busy = false; }],
+  ['Select mode is active', (st) => { st.busy = true; }, (st) => { st.busy = false; }],
+]) {
+  test(`auto-refresh: skipped while ${name}, runs on the first check after it ends`, async () => {
+    const { ar, st } = mkAuto();
+    ar.start();
+    set(st);
+    await st.advance(600000);                               // two intervals blocked
+    assert.equal(st.runs, 0);
+    assert.equal(await ar.check(false), 'busy');
+    clear(st);
+    await st.advance(5000);                                 // next poll
+    assert.equal(st.runs, 1);
+    await st.advance(5000);
+    assert.equal(st.runs, 1);                               // one catch-up, not one per missed cycle
+  });
+}
+
+test('auto-refresh: not run while the tab is hidden; on return refreshes at once when the data is older than the interval', async () => {
+  const { ar, st } = mkAuto();
+  ar.start();
+  st.hidden = true;
+  await st.advance(900000);
+  assert.equal(st.runs, 0);
+  st.hidden = false;
+  assert.equal(await ar.onVisible(), 'ok');                 // no waiting for the next poll
+  assert.equal(st.runs, 1);
+});
+
+test('auto-refresh: returning to a tab whose data is still fresh does nothing', async () => {
+  const { ar, st } = mkAuto();
+  ar.start();
+  await st.advance(100000);
+  assert.equal(await ar.onVisible(), 'wait');
+  assert.equal(st.runs, 0);
+});
+
+test('auto-refresh: returning while something is open waits, then runs when it ends', async () => {
+  const { ar, st } = mkAuto();
+  ar.start();
+  st.hidden = true; await st.advance(400000); st.hidden = false;
+  st.busy = true;
+  assert.equal(await ar.onVisible(), 'busy');
+  await st.advance(15000);
+  assert.equal(st.runs, 0);
+  st.busy = false;
+  await st.advance(5000);
+  assert.equal(st.runs, 1);
+});
+
+test('auto-refresh: a failed refresh retries one interval later, and the last good time stays', async () => {
+  const { ar, st } = mkAuto();
+  ar.start();
+  const t0 = ar.lastOk();
+  st.result = false;
+  await st.advance(300000);
+  assert.equal(st.runs, 1);
+  assert.equal(ar.lastOk(), t0);                            // still the last good load
+  await st.advance(295000);
+  assert.equal(st.runs, 1);                                 // not hammering: next try after a full interval
+  await st.advance(5000);
+  assert.equal(st.runs, 2);
+  st.result = true;
+  await st.advance(300000);
+  assert.equal(st.runs, 3);
+  assert.ok(ar.lastOk() > t0);
+});
+
+test('auto-refresh: a run that throws counts as a failure and the timer keeps going; a run that did not start counts for nothing', async () => {
+  const { ar, st } = mkAuto({ run: async () => { throw new Error('boom'); } });
+  ar.start();
+  await st.advance(300000);
+  assert.equal(await ar.check(true), 'failed');
+  const b = mkAuto({ run: async () => null });
+  b.ar.start();
+  await b.st.advance(300000);
+  assert.equal(await b.ar.check(true), 'skipped');
+  assert.equal(b.ar.lastOk(), 1000000);                     // nothing was loaded
+});
+
+test('auto-refresh: a manual load restarts the cycle; one refresh at a time', async () => {
+  const { ar, st } = mkAuto();
+  ar.start();
+  await st.advance(250000);
+  ar.note(true);                                            // user pressed Refresh
+  await st.advance(250000);
+  assert.equal(st.runs, 0);                                 // 250 s since the manual load
+  await st.advance(50000);
+  assert.equal(st.runs, 1);
+  let release; const slow = mkAuto({ run: () => new Promise((r) => { release = r; }) });
+  slow.ar.start();
+  slow.st.t += 300000;
+  const first = slow.ar.check(false);
+  assert.equal(await slow.ar.check(true), 'running');
+  release(true); assert.equal(await first, 'ok');
+});
+
+test('a failed load keeps the good data on screen; a good load replaces it', () => {
+  const good = { connected: true, tasks: [1, 2], notebooks: { a: {} }, fetched_at: '2026-12-09T17:00:00Z', refresh_seconds: 300 };
+  const down = { connected: false, error: 'Cannot reach Joplin at http://x. Is it running?' };
+  const r = L.loadResult(good, down);
+  assert.equal(r.data, good);                       // same object: tasks, notebooks and chips stay
+  assert.equal(r.error, down.error);
+  const fresh = { ...good, tasks: [3], fetched_at: '2026-12-09T17:05:00Z' };
+  assert.deepEqual(L.loadResult(good, fresh), { data: fresh, error: null });
+  assert.equal(L.loadResult(null, down).data, down);                            // first load failed: nothing to keep
+  assert.equal(L.loadResult(down, down).data, down);
+  assert.equal(L.loadResult(good, { connected: false }).error, 'Cannot reach Joplin.');
+  assert.equal(L.loadResult(good, undefined).data, good);
+});
+
+test('connection status: green with fetched time; amber with last good time after a failed refresh; red when never loaded', () => {
+  const clock = (iso) => iso.slice(11, 16);
+  const good = { connected: true, joplin_host: 'plex:41184', fetched_at: '2026-12-09T17:05:00Z' };
+  assert.deepEqual(L.connStatus({ data: good, error: null, fmtClock: clock }), { cls: 'ok', text: 'Connected · plex:41184 · fetched 17:05' });
+  assert.deepEqual(L.connStatus({ data: good, error: 'x', fmtClock: clock }), { cls: 'warn', text: 'Refresh failed · last good 17:05' });
+  assert.deepEqual(L.connStatus({ data: { connected: false }, error: 'x', fmtClock: clock }), { cls: 'bad', text: 'Not connected' });
+  assert.deepEqual(L.connStatus({ data: null, error: null, fmtClock: clock }), { cls: 'bad', text: 'Connecting…' });
+});
+
+test('auto-refresh wiring: the page uses the server interval, 0 turns it off, and every busy condition is checked', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+  const blk = app.match(/const AR = L\.createAutoRefresh\(\{[\s\S]*?\}\);/)[0];
+  assert.match(blk, /refresh_seconds/);
+  for (const c of ['S.loading', 'Q.size()', "$('toast')", 'S.dragging', 'S.selecting', 'anySheetOpen()']) assert.ok(blk.includes(c), c);
+  assert.match(blk, /document\.hidden/);
+  assert.match(blk, /load\(true\)/);
+  assert.match(app, /AR\.onVisible\(\)/);
+  assert.match(app, /AR\.start\(\)/);
+  assert.match(app, /anySheetOpen = [^\n]*sheetwrap:not\(\[hidden\]\)[^\n]*menu[^\n]*\$\('set'\)/);
+});

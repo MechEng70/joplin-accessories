@@ -102,6 +102,7 @@ Laptop browser, hard refresh (Ctrl+Shift+R) first:
 - [ ] Settings > Notebook colors still shows your saved colors and visibility; Branding shows your title.
 - [ ] A browser that had Orbit saved comes up in Frost, not blank or unstyled.
 - [ ] Old `#plan` bookmark opens the Board.
+- [ ] Auto-refresh: change a task in Joplin, leave the page open for the interval (300 s by default); it appears without a reload and the scroll, tab and filters stay. With a sheet or Select mode open nothing moves until it is closed. The `fetched` time in the header advances.
 - [ ] Write test on the ZZ test note only: mark one task done, then Undo within 4 seconds; the note line matches the original. Then mark a ZZ task done and let it commit; check the note in Joplin.
 - [ ] Without the key (private window): READ-ONLY badge, and `curl -i -X POST https://dash.glithero.icu/api/task/due -H 'content-type: application/json' -d '{}'` returns 403.
 - [ ] `curl -s https://dash.glithero.icu/api/summary` returns the same fields as before: `overdue`, `due_today`, `due_week`, `meetings_today`, `first_meeting`, `summary`.

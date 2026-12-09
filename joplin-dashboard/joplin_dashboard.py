@@ -179,6 +179,18 @@ def hidden_owners(settings):
     return out
 
 
+REFRESH_DEFAULT, REFRESH_MIN, REFRESH_MAX = 300, 30, 3600
+
+
+def refresh_seconds(settings):
+    """How often the page re-fetches on its own. settings.json "refresh_seconds": 0 turns it off, otherwise
+    kept between 30 s and 1 h; anything unusable (missing, text, negative, True) is the 300 s default."""
+    raw = settings.get("refresh_seconds")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != raw or raw < 0:
+        return REFRESH_DEFAULT
+    return 0 if raw == 0 else int(min(REFRESH_MAX, max(REFRESH_MIN, raw)))
+
+
 def owner_aliases(settings):
     """{lowercase name: canonical name} for names that keep coming back in new meeting notes."""
     raw = settings.get("owner_aliases")
@@ -973,6 +985,7 @@ def build_dashboard(force_refresh=False):
         },
         "tasks":      flat_tasks,
         "hidden_owners": hidden_owners(settings),
+        "refresh_seconds": refresh_seconds(settings),
         "owner_stats": owner_stats(tasks, owner_aliases(settings)),
         "owner_stats_nb": owner_stats_by_notebook(tasks, owner_aliases(settings)),
         "joplin_host":         urlsplit(JOPLIN_BASE).netloc,

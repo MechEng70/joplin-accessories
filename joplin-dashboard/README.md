@@ -71,7 +71,7 @@ The server keeps its access log off so the key is not written down; keep it off.
 | What | Where | Per |
 |---|---|---|
 | Theme, glass level, accent, background, text size, density, navigation, Hide completed, Board toggles (Overdue, Expand week, Show weekend, Later), name list sort | Browser `localStorage`, key `dashPrefs` (theme cache in `dashThemeCache`) | Device. A phone and a laptop can look different |
-| Notebook colors and visibility, branding (title, subtitle, logo), hidden people, name aliases, calendar keyword and domain mapping | `settings.json` on the server (path from `SETTINGS_FILE`) | Whole dashboard. Every device sees the same |
+| Notebook colors and visibility, branding (title, subtitle, logo), hidden people, name aliases, calendar keyword and domain mapping, `refresh_seconds` (auto-refresh, default 300, 0 = off, 30 to 3600) | `settings.json` on the server (path from `SETTINGS_FILE`) | Whole dashboard. Every device sees the same |
 
 Clearing site data in a browser resets that device to the defaults (Frost, glass on, comfortable). `settings.json` is
 backed up by copying it; it holds no secrets, but it names your notebooks, so keep it out of git (it is git-ignored).

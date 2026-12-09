@@ -23,7 +23,6 @@
   const ME = 'Jason';
   const VIEWS = L.VIEWS;
   const UNDO_MS = 4000;
-  const STALE_MS = 5 * 60 * 1000;
   const NB_DEFAULT_COLOR = '#888780'; // allow-color: default for a notebook with no color set (user data)
   const isPhone = () => matchMedia('(max-width:700px)').matches;
 
@@ -152,7 +151,7 @@
   addEventListener('pagehide', flushPending);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushPending();
-    else if (Date.now() - S.lastLoad > STALE_MS && !Q.size()) load();
+    else AR.onVisible();
   });
 
   // ── Undo button and note ───────────────────────────────────────────────────
@@ -183,22 +182,22 @@
   }
 
   // ── Loading ────────────────────────────────────────────────────────────────
+  // Resolves true (loaded), false (failed; the screen keeps the last good data) or null (a load is already running).
   async function load(refresh) {
-    if (S.loading) { if (refresh) S.again = true; return; }
+    if (S.loading) { if (refresh) S.again = true; return null; }
     S.loading = true;
     $('refresh').classList.add('spin');
     try {
       const r = await fetch(refresh ? '/api/data?refresh=1' : '/api/data', { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
-      S.data = d;
+      const res = L.loadResult(S.data, d);
+      S.data = res.data;
+      S.error = res.error;
       if (d.connected) {
         S.tasks = d.tasks || [];
         S.tz = d.tz || S.tz;
         setToday(d.today);
-        S.error = null;
-      } else {
-        S.error = d.error || 'Cannot reach Joplin.';
       }
     } catch (e) {
       S.error = 'Network error: ' + e.message;
@@ -210,8 +209,23 @@
     if (S.dragging && !document.querySelector('.sortable-chosen')) S.dragging = false;
     overlayPending();
     render();
+    AR.note(!S.error);
     if (S.again) { S.again = false; load(true); }
+    return !S.error;
   }
+
+  // ── Auto-refresh ───────────────────────────────────────────────────────────
+  // Every settings.json "refresh_seconds" (default 300, 0 = off; the server sends it with the data). Only the
+  // data changes: filters, tab, folded sections and the Board week live in S and P, which a load never touches.
+  const anySheetOpen = () => !!document.querySelector('.sheetwrap:not([hidden])') || $('menu').style.display === 'block' || $('set').style.display === 'block';
+  const AR = L.createAutoRefresh({
+    intervalMs: () => ((S.data && S.data.refresh_seconds != null) ? S.data.refresh_seconds : 300) * 1000,
+    // Wait for: a load under way, the undo countdown (a held change or the Undo button), a drag, Select mode, any sheet, menu or dialog.
+    busy: () => S.loading || Q.size() > 0 || $('toast').style.display === 'flex' || S.dragging || S.selecting || anySheetOpen(),
+    hidden: () => document.hidden,
+    run: () => load(true),
+    now: () => Date.now(),
+  });
 
   // ── Cards ──────────────────────────────────────────────────────────────────
   function whenHTML(t, full) {
@@ -583,9 +597,11 @@
     if ($('hkpi')._h !== h) { $('hkpi')._h = h; $('hkpi').innerHTML = h; }
     const d = S.data;
     const ok = !!(d && d.connected) && !S.error;
-    $('dot').classList.toggle('bad', !ok);
+    const cs = L.connStatus({ data: d, error: S.error, fmtClock });
+    $('dot').classList.toggle('bad', cs.cls === 'bad');
+    $('dot').classList.toggle('warn', cs.cls === 'warn');
     const host = (d && d.joplin_host) || 'joplin';
-    const connMsg = ok ? `Connected · ${host} · fetched ${fmtClock(d.fetched_at)}` : d ? 'Not connected' : 'Connecting…';
+    const connMsg = cs.text;
     $('conntxt').textContent = connMsg;
     $('dot').parentElement.title = connMsg;   // phone shows only the dot; the text is the tooltip
     $('refresh').title = 'Refresh · ' + connMsg;
@@ -1764,4 +1780,5 @@
   applyBrand(BR);
   showView(fromHash());
   load();
+  AR.start();
 })();

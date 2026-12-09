@@ -256,6 +256,63 @@
     };
   }
 
+  // ── Auto-refresh ───────────────────────────────────────────────────────────
+  // Re-fetch every intervalMs() (0 = off). A check runs every pollMs; a refresh is due once the interval has
+  // passed since the last attempt, and runs only when nothing is in the way: tab visible and busy() false.
+  // A due refresh that is blocked stays due and runs on the first check after the block ends. A failed
+  // refresh counts as an attempt, so the retry is one interval later. Coming back to a hidden tab refreshes
+  // at once when the last good data is older than the interval.
+  //   o: {intervalMs(), busy(), hidden(), run(), now(), setEvery(fn, ms), clearEvery(h), pollMs}
+  //   run() resolves true (data loaded), false (failed) or null (did not start, nothing counted).
+  function createAutoRefresh(o) {
+    const poll = o.pollMs || 5000;
+    const setE = o.setEvery || ((fn, ms) => setInterval(fn, ms));
+    const clearE = o.clearEvery || ((h) => clearInterval(h));
+    let lastTry = o.now(), lastOk = lastTry, handle = null, running = false, owed = false;
+
+    // Returns what happened: 'off' | 'hidden' | 'wait' | 'busy' | 'running' | 'ok' | 'failed' | 'skipped'.
+    async function check(due) {
+      const every = o.intervalMs();
+      if (!(every > 0)) return 'off';
+      if (o.hidden()) return 'hidden';
+      if (running) return 'running';
+      if (!due && !owed && o.now() - lastTry < every) return 'wait';
+      if (o.busy()) { owed = true; return 'busy'; }
+      owed = false;
+      running = true;
+      let res;
+      try { res = await o.run(); } catch (_) { res = false; } finally { running = false; }
+      if (res == null) return 'skipped';
+      note(res !== false);
+      return res !== false ? 'ok' : 'failed';
+    }
+    // Every load, manual ones too, restarts the cycle.
+    function note(ok) { lastTry = o.now(); if (ok) lastOk = lastTry; }
+    return {
+      start() { if (handle == null) handle = setE(() => { check(false); }, poll); },
+      stop() { if (handle != null) { clearE(handle); handle = null; } },
+      check, note,
+      onVisible() { const every = o.intervalMs(); return every > 0 && o.now() - lastOk >= every ? check(true) : Promise.resolve('wait'); },
+      lastOk: () => lastOk,
+    };
+  }
+
+  // What a load does to the page. A failed load (Joplin unreachable, network error) never replaces good data:
+  // the screen keeps its tasks, notebooks and chips and only the status changes.
+  function loadResult(prevData, d) {
+    if (d && d.connected) return { data: d, error: null };
+    const err = (d && d.error) || 'Cannot reach Joplin.';
+    return { data: prevData && prevData.connected ? prevData : d, error: err };
+  }
+  // Connection dot and text. ok: green. A failed refresh with data still on screen: amber, last good time.
+  // fmtClock: ISO time to "HH:MM".
+  function connStatus(o) {
+    const d = o.data, host = (d && d.joplin_host) || 'joplin';
+    if (d && d.connected && !o.error) return { cls: 'ok', text: `Connected · ${host} · fetched ${o.fmtClock(d.fetched_at)}` };
+    if (d && d.connected) return { cls: 'warn', text: `Refresh failed · last good ${o.fmtClock(d.fetched_at)}` };
+    return { cls: 'bad', text: d ? 'Not connected' : 'Connecting…' };
+  }
+
   // ── Today: Schedule states ─────────────────────────────────────────────────
   // events: [{title, start_h, end_h, all_day, ...}] (hours as decimals); nowH: the time now, same units.
   //   past     ended (end <= now). All-day events are never past.
@@ -895,7 +952,7 @@
     return { prefs, changed };
   }
 
-  const api = { migratePrefs, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { migratePrefs, createAutoRefresh, loadResult, connStatus, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
