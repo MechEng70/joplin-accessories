@@ -124,7 +124,7 @@ class MergeLineTests(unittest.TestCase):
         self.assertEqual(jts.merge_line("a", "b", "b"), ("b", "source"))
 
     def test_whitespace_only_differences_are_no_change(self):
-        self.assertEqual(jts.merge_line("a b", "a  b ", " a b"), ("a  b ", "none"))
+        self.assertEqual(jts.merge_line("a b", "a  b ", " a b"), ("a b", "none"))
 
 
 class FourCasesTests(SyncTestCase):
@@ -350,11 +350,17 @@ def rt_strip(body: str) -> str:
     return re.sub(r"\s*<!-- tid:[a-z0-9]{6} -->", "", body)
 
 
-def rt_list(body: str) -> str:
-    """A Rich Text save of a generated list: markers gone, '* * *' rule,
-    '*' bullets, escaped underscores."""
-    body = rt_strip(body).replace("---", "* * *").replace("- [", "* [")
-    return body.replace("_", "\\_")
+def rt_cosmetic(body: str) -> str:
+    """The other things a Rich Text save does, without a real text change:
+    '* * *' rules, '*' bullets, escaped underscores, smart quotes, trailing
+    spaces on task lines."""
+    body = body.replace("---", "* * *").replace("- [", "* [")
+    body = body.replace("_", "\\_").replace("'", "’")
+    return "\n".join(l + "  " if l.startswith("* [") else l for l in body.splitlines()) + "\n"
+
+
+def rt_save(body: str) -> str:
+    return rt_cosmetic(rt_strip(body))
 
 
 class MatcherTests(unittest.TestCase):
@@ -409,61 +415,75 @@ class RichTextCase(SyncTestCase):
         "Review the supplier quote (Owner: Katie)",
         "Update gap_matrix.csv rows C-4 and C-7",
         "Call the sterilization vendor",
+        "Confirm the client's go-live date",
     ]
+    ODD = "Keep my odd bullet (Owner: Bob; Due: 2026-12-30)"
 
     def setUp(self):
         super().setUp()
         texts = [t.format(d5=self.d5) for t in self.TEXTS]
         lines = [f"- [x] {texts[0]}"] + [f"- [ ] {t}" for t in texts[1:]]
+        lines.append(f"* [ ] {self.ODD}  ")
         self.zz = self.j.add("ZZ Dashboard", "")
         self.j.edit(self.zz, "# ZZ Dashboard\n\n" + "\n".join(lines) + "\n")
         self.run_sync()
         self.texts = texts
         self.tids = self.zz_tids()                          # text -> tid
-        self.assertEqual(set(self.tids), set(texts))
+        self.assertEqual(set(self.tids), set(texts) | {self.ODD})
         self.j.writes.clear()
 
     def zz_tids(self) -> dict:
-        """text -> tid as the source note holds them now."""
+        """text -> tid as the source note's markers show them now."""
         return {m.group(1): m.group(2) for m in re.finditer(
-            r"\[[ x]\] (.+?) <!-- tid:([a-z0-9]{6}) -->", self.j.body(self.zz))}
+            r"\[[ x]\] (.+?)\s*<!-- tid:([a-z0-9]{6}) -->", self.j.body(self.zz))}
 
-    def task_count(self) -> int:
-        return len(json.loads(jts.STATE_FILE.read_text())["tasks"])
+    def state(self) -> dict:
+        return json.loads(jts.STATE_FILE.read_text())
+
+    def zz_state(self) -> dict:
+        """tid -> record for every task of the ZZ note in state."""
+        return {t: r for t, r in self.state()["tasks"].items() if r["source_note_id"] == self.zz}
 
     def conflicts(self) -> list[dict]:
         if not jts.CONFLICTS_FILE.exists():
             return []
         return [json.loads(l) for l in jts.CONFLICTS_FILE.read_text().splitlines()]
 
+    def assert_tids_stable(self):
+        """No tid minted, none retired: every original tid keeps its state."""
+        now = self.zz_state()
+        self.assertEqual(set(now), set(self.tids.values()))
+        self.assertTrue(now[self.tids[self.texts[0]]]["completed"])
+        for t in self.texts[1:]:
+            self.assertFalse(now[self.tids[t]]["completed"], t)
+
 
 class SourceRecoveryTests(RichTextCase):
-    def test_rich_text_save_without_edits_only_restores_markers(self):
-        original, count = self.j.body(self.zz), self.task_count()
-        self.j.edit(self.zz, rt_strip(original))
+    def test_rich_text_save_without_edits_writes_nothing(self):
+        self.j.edit(self.zz, rt_save(self.j.body(self.zz)))
         self.run_sync()
-        self.assertEqual(self.j.body(self.zz), original)
-        self.assertEqual(self.j.written_ids(), {self.zz})
-        self.assertEqual(self.task_count(), count)
+        self.assertEqual(self.j.writes, [])
+        self.assertEqual(self.conflicts(), [])
+        self.assert_tids_stable()
         self.run_sync()                                  # and stays quiet
-        self.assertEqual(self.task_count(), count)
+        self.assertEqual(self.j.writes, [])
+        self.assert_tids_stable()
 
     def test_completed_tasks_keep_their_tids_across_repeated_saves(self):
-        done = self.tids[self.texts[0]]
         for _ in range(3):
-            self.j.edit(self.zz, rt_strip(self.j.body(self.zz)))
+            self.j.edit(self.zz, rt_save(self.j.body(self.zz)))
             self.run_sync()
-            self.assertEqual(self.zz_tids()[self.texts[0]], done)
+            self.assert_tids_stable()
 
     def test_strip_plus_owner_edit_is_an_edit_of_the_same_tid(self):
         tid = self.tids[self.texts[1]]
         new = f"Send the draft protocol to Bob (Owner: Jenn, due: {self.d5})"
         self.j.edit(self.zz, rt_strip(self.j.body(self.zz)).replace(self.texts[1], new))
-        count = self.task_count()
         self.run_sync()
-        self.assertEqual(self.zz_tids()[new], tid)
-        self.assertEqual(self.task_count(), count)
+        self.assert_tids_stable()
+        self.assertEqual(self.zz_state()[tid]["text"], new)
         self.assertIn(f"{new} <!-- tid:{tid} -->", self.j.body(self.tl))
+        self.assertNotIn(self.zz, self.j.written_ids())   # source wins: nothing to write back
 
     def test_strip_plus_edits_on_both_sides_logs_a_conflict(self):
         tid = self.tids[self.texts[1]]
@@ -471,29 +491,33 @@ class SourceRecoveryTests(RichTextCase):
         self.edit_list_line("to Bob (Owner: Jason", "to Bob (Owner: Bob")
         self.j.edit(self.zz, rt_strip(self.j.body(self.zz)).replace(self.texts[1], src_new))
         self.run_sync()
-        self.assertEqual(self.zz_tids()[src_new], tid)
+        self.assert_tids_stable()
+        self.assertEqual(self.zz_state()[tid]["text"], src_new)
         [c] = self.conflicts()
         self.assertEqual(c["tid"], tid)
         self.assertIn("Owner: Bob", c["list_text"])
         self.assertIn("Owner: Jenn", c["source_text"])
 
     def test_strip_plus_reorder_keeps_each_tid_on_its_line(self):
-        body = rt_strip(self.j.body(self.zz))
-        lines = body.splitlines()
-        tasks = [l for l in lines if l.startswith("- [")]
-        reordered = "# ZZ Dashboard\n\n" + "\n".join(reversed(tasks)) + "\n"
-        self.j.edit(self.zz, reordered)
+        lines = rt_strip(self.j.body(self.zz)).splitlines()
+        tasks = [l for l in lines if l[2:4] == " [" or l.startswith(("- [", "* ["))]
+        self.j.edit(self.zz, "# ZZ Dashboard\n\n" + "\n".join(reversed(tasks)) + "\n")
         self.run_sync()
-        self.assertEqual(self.zz_tids(), {t: self.tids[t] for t in self.texts})
+        self.assertEqual(self.j.writes, [])
+        self.assert_tids_stable()
+        for text, tid in self.tids.items():
+            self.assertEqual(self.zz_state()[tid]["text"], text)
 
     def test_strip_plus_one_deleted_and_one_added(self):
-        body = (rt_strip(self.j.body(self.zz)).rstrip("\n") + "\n").replace(f"- [ ] {self.texts[4]}\n", "")
+        body = rt_strip(self.j.body(self.zz)).replace(f"- [ ] {self.texts[4]}\n", "")
         self.assertNotIn(self.texts[4], body)
         body += "- [ ] Order more saline for the lab\n"
         self.j.edit(self.zz, body)
         state = self.run_sync()
+        # The new line needs a marker, so the note is written, and the
+        # recovered markers ride along on that write.
         now = self.zz_tids()
-        for t in self.texts[:4]:
+        for t in [*self.texts[:4], *self.texts[5:], self.ODD]:
             self.assertEqual(now[t], self.tids[t])
         self.assertTrue(state["tasks"][self.tids[self.texts[4]]]["completed"])
         added = now["Order more saline for the lab"]
@@ -502,27 +526,24 @@ class SourceRecoveryTests(RichTextCase):
 
 
 class ListRecoveryTests(RichTextCase):
-    def zz_list_line(self, text: str) -> str:
-        return next(l for l in self.j.body(self.tl).splitlines() if text in l)
-
-    def test_rich_text_list_save_without_edits_writes_no_source(self):
-        self.j.edit(self.tl, rt_list(self.j.body(self.tl)))
+    def test_rich_text_list_save_without_edits_writes_nothing(self):
+        self.j.edit(self.tl, rt_save(self.j.body(self.tl)))
         self.run_sync()
-        self.assertNotIn(self.zz, self.j.written_ids())
-        self.assertNotIn(self.src, self.j.written_ids())
+        self.assertEqual(self.j.writes, [])
         self.assertEqual(self.conflicts(), [])
-        self.assertIn(f"<!-- tid:{self.tids[self.texts[1]]} -->", self.j.body(self.tl))
+        self.assert_tids_stable()
 
     def test_strip_plus_owner_edit_in_list_goes_to_same_tid(self):
         tid = self.tids[self.texts[2]]
-        self.j.edit(self.tl, rt_list(self.j.body(self.tl)).replace(
+        self.j.edit(self.tl, rt_save(self.j.body(self.tl)).replace(
             "Review the supplier quote (Owner: Katie)", "Review the supplier quote (Owner: Jenn)"))
         self.run_sync()
         self.assertEqual(self.zz_tids()["Review the supplier quote (Owner: Jenn)"], tid)
+        self.assert_tids_stable()
 
     def test_strip_plus_edits_on_both_sides_logs_a_conflict(self):
         tid = self.tids[self.texts[2]]
-        self.j.edit(self.tl, rt_list(self.j.body(self.tl)).replace("quote (Owner: Katie)", "quote (Owner: Bob)"))
+        self.j.edit(self.tl, rt_save(self.j.body(self.tl)).replace("quote (Owner: Katie)", "quote (Owner: Bob)"))
         self.j.edit(self.zz, self.j.body(self.zz).replace("quote (Owner: Katie)", "quote (Owner: Jenn)"))
         self.run_sync()
         self.assertIn("quote (Owner: Jenn)", self.j.body(self.zz))
@@ -531,7 +552,7 @@ class ListRecoveryTests(RichTextCase):
         self.assertIn("Owner: Bob", c["list_text"])
 
     def test_strip_plus_reorder_in_list_writes_no_source(self):
-        lines = rt_list(self.j.body(self.tl)).splitlines()
+        lines = rt_save(self.j.body(self.tl)).splitlines()
         idx = [i for i, l in enumerate(lines) if l.startswith("* [")]
         tasks = [lines[i] for i in idx]
         for i, l in zip(idx, reversed(tasks)):
@@ -542,7 +563,7 @@ class ListRecoveryTests(RichTextCase):
         self.assertEqual(self.conflicts(), [])
 
     def test_strip_plus_line_deleted_and_added_in_list_writes_no_source(self):
-        body = rt_list(self.j.body(self.tl))
+        body = rt_save(self.j.body(self.tl))
         gone = next(l for l in body.splitlines() if "Call the sterilization vendor" in l)
         body = body.replace(gone + "\n", "") + "* [ ] Something typed into the list\n"
         self.j.edit(self.tl, body)
@@ -553,15 +574,10 @@ class ListRecoveryTests(RichTextCase):
         self.assertNotIn("Something typed into the list", self.j.body(self.tl))
 
     def test_check_in_rich_text_list_completes_the_task(self):
-        self.j.edit(self.tl, rt_list(self.j.body(self.tl)).replace(
+        self.j.edit(self.tl, rt_save(self.j.body(self.tl)).replace(
             "* [ ] Review the supplier quote", "* [x] Review the supplier quote"))
         self.run_sync()
-        self.assertIn("- [x] Review the supplier quote", self.j.body(self.zz))
-
-    def test_escaped_characters_in_list_are_not_an_edit(self):
-        self.j.edit(self.tl, self.j.body(self.tl).replace("gap_matrix", "gap\\_matrix"))
-        self.run_sync()
-        self.assertNotIn(self.zz, self.j.written_ids())
+        self.assertIn("- [x] Review the supplier quote (Owner: Katie)", self.j.body(self.zz))
 
     def test_list_edit_is_written_in_the_standard_format(self):
         d9 = due(9)
@@ -570,6 +586,61 @@ class ListRecoveryTests(RichTextCase):
             f"Review the supplier quote (Owner: Bob; Due: {d9})"))
         self.run_sync()
         self.assertIn(f"Review the supplier quote (Owner: Bob, due: {d9})", self.j.body(self.zz))
+
+
+class NoReformatTests(RichTextCase):
+    def odd_line(self) -> str:
+        return next(l for l in self.j.body(self.zz).splitlines() if self.ODD in l)
+
+    def test_new_line_gets_only_a_marker(self):
+        self.assertEqual(self.odd_line(), f"* [ ] {self.ODD} <!-- tid:{self.tids[self.ODD]} -->")
+
+    def test_list_edit_to_one_task_leaves_other_lines_byte_identical(self):
+        before = self.j.body(self.zz).splitlines()
+        self.edit_list_line("Review the supplier quote (Owner: Katie)",
+                            "Review the supplier quote (Owner: Jenn)")
+        self.run_sync()
+        after = self.j.body(self.zz).splitlines()
+        changed = [(b, a) for b, a in zip(before, after) if b != a]
+        self.assertEqual(len(changed), 1)
+        self.assertIn("Review the supplier quote (Owner: Jenn)", changed[0][1])
+        self.assertTrue(self.j.body(self.zz).endswith("\n"))
+
+    def test_check_from_list_changes_only_the_checkbox(self):
+        self.edit_list_line(f"- [ ] {self.ODD}", f"- [x] {self.ODD}")
+        self.run_sync()
+        self.assertEqual(self.odd_line(), f"* [x] {self.ODD} <!-- tid:{self.tids[self.ODD]} -->")
+
+
+class HardeningTests(SyncTestCase):
+    def test_token_values_are_redacted_in_logs(self):
+        fmt = jts.RedactingFormatter("%(message)s")
+        rec = logging.LogRecord("x", logging.ERROR, __file__, 1,
+                                "Max retries: /notes/abc?token=0123abcd4567&fields=body", None, None)
+        self.assertEqual(fmt.format(rec), "Max retries: /notes/abc?token=REDACTED&fields=body")
+        try:
+            raise ConnectionError("GET /search?token=deadbeef01 failed")
+        except ConnectionError:
+            import sys
+            rec = logging.LogRecord("x", logging.ERROR, __file__, 1, "boom", None, sys.exc_info())
+        self.assertNotIn("deadbeef01", fmt.format(rec))
+
+    def test_data_files_are_owner_only_and_conflicts_log_exists(self):
+        import stat
+        jts.backup_state_files()
+        jts.CONFLICTS_FILE.unlink(missing_ok=True)
+        jts.LOG_FILE.write_text("")
+        for f in (jts.STATE_FILE, jts.CONFIG_FILE, jts.LOG_FILE):
+            f.chmod(0o644)
+        jts.secure_files()
+        self.assertTrue(jts.CONFLICTS_FILE.exists())
+        mode = lambda f: stat.S_IMODE(f.stat().st_mode)
+        for f in (jts.STATE_FILE, jts.CONFIG_FILE, jts.LOG_FILE, jts.CONFLICTS_FILE):
+            self.assertEqual(mode(f), 0o600, f)
+        bdir = jts.STATE_DIR / "backups"
+        self.assertEqual(mode(bdir), 0o700)
+        for f in bdir.iterdir():
+            self.assertEqual(mode(f), 0o600, f)
 
 
 if __name__ == "__main__":

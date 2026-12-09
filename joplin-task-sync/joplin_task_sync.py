@@ -34,7 +34,8 @@ then a one-to-one best match by similarity); matched lines get their marker
 back and go through the merge as edits. Same for 00 - Task List lines.
 Completed tasks keep their tids. Each re-match is logged.
 
-Comparisons ignore Rich Text escapes (\_ \* \[), whitespace and the form
+Comparisons ignore Rich Text escapes (\\_ \\* \\[), smart quotes, '* * *' rules,
+'*' bullets, whitespace and the form
 of the Owner/due parenthetical. Lines written to a source from a list are
 put in the standard form "(Owner: Name, due: YYYY-MM-DD)".
 
@@ -66,6 +67,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import string
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -99,7 +101,7 @@ EXCLUDED_ROOT_NOTEBOOKS = {"Personal", "Trash"}
 EXCLUDED_NOTE_TITLES    = {"Todo", "To Do List", "00 - To Do List"}
 
 TASK_RE = re.compile(
-    r'^(?P<indent>\s*)[-*+] \[(?P<checked>[ xX])\] (?P<text>.+?)(?:\s*<!-- tid:(?P<tid>[a-z0-9]{6}) -->)?$'
+    r'^(?P<indent>\s*)(?P<bullet>[-*+]) \[(?P<checked>[ xX])\] (?P<text>.+?)(?:\s*<!-- tid:(?P<tid>[a-z0-9]{6}) -->)?$'
 )
 
 # Owner / due-date extraction patterns.
@@ -143,17 +145,48 @@ def _is_unassigned_name(name: str) -> bool:
 # Logging
 # ---------------------------------------------------------------------------
 
+_TOKEN_RE = re.compile(r'(token=)[^&\s\'"]+', re.I)
+
+def redact(text: str) -> str:
+    """Hide API token values (token=...) in any text bound for a log."""
+    return _TOKEN_RE.sub(r'\1REDACTED', text)
+
+
+class RedactingFormatter(logging.Formatter):
+    """Formats as usual, then redacts tokens, tracebacks included
+    (requests puts the full URL, token and all, in its exceptions)."""
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
+
+
+def secure_files() -> None:
+    """Owner-only access to Task Sync's data, and an empty conflicts.log if
+    there is none, so a missing file never means "not wired up"."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if not CONFLICTS_FILE.exists():
+        CONFLICTS_FILE.touch()
+    files = [STATE_FILE, CONFIG_FILE, LOG_FILE, CONFLICTS_FILE,
+             *STATE_DIR.glob("state.bak-*.json")]
+    bdir = STATE_DIR / "backups"
+    if bdir.is_dir():
+        os.chmod(bdir, stat.S_IRWXU)   # owner-only directory (rwx------)
+        files += [f for f in bdir.iterdir() if f.is_file()]
+    for f in files:
+        try:
+            if f.exists():
+                os.chmod(f, 0o600)
+        except OSError as e:
+            log.warning(f"Could not restrict {f}: {e}")
+
+
 def setup_logging() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-        handlers=[
-            logging.FileHandler(LOG_FILE),
-            logging.StreamHandler(sys.stdout),
-        ],
-    )
+    fmt = RedactingFormatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S")
+    handlers = [logging.FileHandler(LOG_FILE), logging.StreamHandler(sys.stdout)]
+    for h in handlers:
+        h.setFormatter(fmt)
+    logging.basicConfig(level=logging.INFO, handlers=handlers)
+    secure_files()
 
 log = logging.getLogger(__name__)
 
@@ -182,6 +215,7 @@ def save_state(state: dict) -> None:
     try:
         with open(STATE_FILE, "w") as f:
             json.dump(state, f, indent=2)
+        os.chmod(STATE_FILE, 0o600)
     except OSError as e:
         log.error(f"State save failed: {e}")
 
@@ -201,6 +235,7 @@ def save_config(config: dict) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with open(CONFIG_FILE, "w") as f:
         json.dump(config, f, indent=2)
+    os.chmod(CONFIG_FILE, 0o600)
 
 # ---------------------------------------------------------------------------
 # Joplin REST API client
@@ -397,8 +432,13 @@ def _desc_anchor(text: str) -> str:
 # non-breaking spaces. Undone before comparing or copying list text.
 _MD_ESCAPE_RE = re.compile(r'\\([\\`*_{}\[\]()#+\-.!|<>~])')
 
+_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+                         "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
+                         "\u00a0": " "})
+
 def _unescape_md(text: str) -> str:
-    return _MD_ESCAPE_RE.sub(r'\1', text.replace("\u00a0", " "))
+    """Undo Rich Text artifacts: escapes, smart quotes, non-breaking spaces."""
+    return _MD_ESCAPE_RE.sub(r'\1', text.translate(_QUOTES))
 
 
 # Jason's metadata standard: "(Owner: Name, due: YYYY-MM-DD)".
@@ -518,27 +558,35 @@ def recover_tids_in_body(body: str, known: list[dict]) -> tuple[str, list[dict]]
     rematches = []
     for pos, (tid, sim, how) in sorted(match_lost_tids(cands, known).items()):
         idx = tidless[pos][0]
-        lines[idx] = f"{lines[idx].rstrip()} <!-- tid:{tid} -->"
+        lines[idx] = _with_marker(lines[idx], tid)
         rematches.append({"tid": tid, "similarity": sim, "how": how,
                           "before": by_tid[tid]["text"], "after": cands[pos]["text"]})
-    new_body = "\n".join(lines) + ("\n" if body.endswith("\n") else "")
-    return new_body, rematches
+    return _join(lines, body), rematches
 
-def _task_line(indent: str, checked: bool, text: str, tid: str) -> str:
-    return f"{indent}- [{'x' if checked else ' '}] {text} <!-- tid:{tid} -->"
+def _task_line(indent: str, checked: bool, text: str, tid: str, bullet: str = "-") -> str:
+    return f"{indent}{bullet} [{'x' if checked else ' '}] {text} <!-- tid:{tid} -->"
+
+def _join(lines: list[str], original: str) -> str:
+    """Rejoin lines, keeping the original note's final newline (or not)."""
+    return "\n".join(lines) + ("\n" if original.endswith("\n") else "")
+
+def _with_marker(line: str, tid: str) -> str:
+    """Append a tid marker, leaving the rest of the line exactly as written."""
+    return f"{line.rstrip()} <!-- tid:{tid} -->"
 
 def inject_tids(body: str, existing: set) -> tuple[str, bool]:
+    """Give every untagged task line a new tid. Only the marker is added."""
     lines, changed = body.splitlines(), False
     for i, line in enumerate(lines):
         m = TASK_RE.match(line)
         if m and m.group("tid") is None:
-            lines[i] = _task_line(m.group("indent"), m.group("checked") in "xX",
-                                   m.group("text").strip(), gen_tid(existing))
+            lines[i] = _with_marker(line, gen_tid(existing))
             changed = True
-    return ("\n".join(lines), changed)
+    return (_join(lines, body), changed)
 
 def mark_checked_in_body(body: str, tid: str, fallback_text: str = "") -> tuple[str, bool]:
-    """Mark a task [x] in body. Matches by tid first, then by text."""
+    """Mark a task [x] in body, by tid first, then by text. Only the
+    checkbox changes (plus the marker if the line had lost it)."""
     lines, changed = body.splitlines(), False
     for i, line in enumerate(lines):
         m = TASK_RE.match(line)
@@ -547,28 +595,30 @@ def mark_checked_in_body(body: str, tid: str, fallback_text: str = "") -> tuple[
             if not match and fallback_text:
                 match = _norm(m.group("text")) == _norm(fallback_text)
             if match:
-                lines[i] = _task_line(m.group("indent"), True, m.group("text").strip(),
-                                       m.group("tid") or tid)
+                box = m.start("checked")
+                new = line[:box] + "x" + line[box + 1:]
+                lines[i] = new if m.group("tid") or not tid else _with_marker(new, tid)
                 changed = True
                 break
-    return ("\n".join(lines), changed)
+    return (_join(lines, body), changed)
 
 
 def update_task_line_in_body(body: str, tid: str, new_text: str, new_checked: bool) -> tuple[str, bool]:
     """
-    Find the task line with the given tid and update its text and checked state.
+    Replace the text and checked state of the task line with the given tid.
+    Only that line changes; its indent and bullet are kept.
     Returns (updated_body, was_modified).
     """
     lines, changed = body.splitlines(), False
     for i, line in enumerate(lines):
         m = TASK_RE.match(line)
         if m and m.group("tid") == tid:
-            new_line = _task_line(m.group("indent"), new_checked, new_text, tid)
+            new_line = _task_line(m.group("indent"), new_checked, new_text, tid, m.group("bullet"))
             if new_line != line:
                 lines[i] = new_line
                 changed   = True
             break
-    return ("\n".join(lines), changed)
+    return (_join(lines, body), changed)
 
 # ---------------------------------------------------------------------------
 # Task list note helpers
@@ -1189,7 +1239,7 @@ def merge_line(base: Optional[str], src: str, cand: Optional[str]) -> tuple[str,
 
     Returns (final_text, outcome), outcome one of:
       "new"      no base: source wins
-      "none"     neither side changed
+      "none"     neither side changed (final is the base text)
       "source"   only the source changed (or both made the same change)
       "list"     only the generated notes changed: final is their version
       "conflict" both changed differently: source wins
@@ -1204,7 +1254,7 @@ def merge_line(base: Optional[str], src: str, cand: Optional[str]) -> tuple[str,
         return src, "source"
     if list_changed:
         return cand.strip(), "list"
-    return src, "none"
+    return base, "none"
 
 
 def compose_list_version(
@@ -1259,9 +1309,26 @@ def _same_content(old: Optional[str], new: str, loose: bool) -> bool:
         return True
     if not loose:
         return False
-    def norm(b: str) -> list[str]:
-        return [_norm_ws(l) for l in b.splitlines() if l.strip()]
-    return norm(old) == norm(new)
+    return _loose_lines(old) == _loose_lines(new)
+
+
+_HR_RE     = re.compile(r'^\s*([-*_])(?:\s*\1){2,}\s*$')
+_BULLET_RE = re.compile(r'^(\s*)[*+] \[')
+_TID_MARK  = re.compile(r'\s*<!-- tid:[a-z0-9]{6} -->')
+
+def _loose_lines(body: str) -> list[str]:
+    """A generated note's lines with Rich Text differences removed: tid
+    markers, '* * *' rules, '*' bullets, escapes, quotes, whitespace."""
+    out = []
+    for line in body.splitlines():
+        if not line.strip():
+            continue
+        if _HR_RE.match(line):
+            out.append("---")
+            continue
+        line = _BULLET_RE.sub(r'\1- [', _TID_MARK.sub("", line))
+        out.append(_norm_ws(_unescape_md(line)))
+    return out
 
 
 def append_conflicts(conflicts: list[dict]) -> None:
@@ -1271,6 +1338,7 @@ def append_conflicts(conflicts: list[dict]) -> None:
         with open(CONFLICTS_FILE, "a") as f:
             for c in conflicts:
                 f.write(json.dumps(c, ensure_ascii=False) + "\n")
+        os.chmod(CONFLICTS_FILE, 0o600)
     except OSError as e:
         log.error(f"Could not write conflicts log: {e}")
 
@@ -1282,9 +1350,12 @@ def backup_state_files(keep: int = BACKUP_KEEP) -> Optional[Path]:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     try:
         bdir.mkdir(parents=True, exist_ok=True)
+        os.chmod(bdir, stat.S_IRWXU)   # owner-only directory (rwx------)
         for f in (STATE_FILE, CONFIG_FILE):
             if f.exists():
-                shutil.copy2(f, bdir / f"{f.stem}-{stamp}{f.suffix}")
+                dest = bdir / f"{f.stem}-{stamp}{f.suffix}"
+                shutil.copy2(f, dest)
+                os.chmod(dest, 0o600)
         for stem in (STATE_FILE.stem, CONFIG_FILE.stem):
             old = sorted(bdir.glob(f"{stem}-*.json"))
             for p in old[:-keep] if keep > 0 else old:
@@ -1458,8 +1529,10 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         new_body, rematches = recover_tids_in_body(body, known)
         for r in rematches:
             log_rematch(r, titles.get(nid, nid))
+        # In memory only: a note is never written just to put markers back.
+        # They ride along when the note is written for a real change.
         if rematches:
-            write_body(nid, new_body)
+            body_cache[nid] = new_body
 
     def complete_from_view(tid: str, view: str, view_text: str) -> None:
         """A view marked the task done: check it in the source note."""
