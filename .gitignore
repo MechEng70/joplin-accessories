@@ -40,3 +40,6 @@ joplin-dashboard/.env
 joplin-dashboard/settings.json
 joplin-dashboard/*.log
 __pycache__/
+
+# Task sync manual test logs
+joplin-task-sync/task-sync-test-log-*.txt

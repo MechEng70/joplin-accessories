@@ -27,6 +27,17 @@ Workflow:
   5. Write only notes whose content changed, then advance bases for tasks
      whose notes all landed.
 
+tid recovery: the Rich Text editor drops every <!-- tid --> marker in a note
+it saves. Before a source note's lines count as new or removed, bare lines
+are matched back to the tids that note had (exact normalized text first,
+then a one-to-one best match by similarity); matched lines get their marker
+back and go through the merge as edits. Same for 00 - Task List lines.
+Completed tasks keep their tids. Each re-match is logged.
+
+Comparisons ignore Rich Text escapes (\_ \* \[), whitespace and the form
+of the Owner/due parenthetical. Lines written to a source from a list are
+put in the standard form "(Owner: Name, due: YYYY-MM-DD)".
+
 Migration: a state.json without "base_version" (written before bases
 existed) gets one run that seeds bases from the source notes and writes no
 source note. List-side edits it drops go to conflicts.log.
@@ -88,7 +99,7 @@ EXCLUDED_ROOT_NOTEBOOKS = {"Personal", "Trash"}
 EXCLUDED_NOTE_TITLES    = {"Todo", "To Do List", "00 - To Do List"}
 
 TASK_RE = re.compile(
-    r'^(?P<indent>\s*)- \[(?P<checked>[ x])\] (?P<text>.+?)(?:\s*<!-- tid:(?P<tid>[a-z0-9]{6}) -->)?$'
+    r'^(?P<indent>\s*)[-*+] \[(?P<checked>[ xX])\] (?P<text>.+?)(?:\s*<!-- tid:(?P<tid>[a-z0-9]{6}) -->)?$'
 )
 
 # Owner / due-date extraction patterns.
@@ -352,7 +363,7 @@ def parse_tasks(body: str) -> list[dict]:
             out.append({
                 "line_index": i,
                 "indent":     m.group("indent"),
-                "checked":    m.group("checked") == "x",
+                "checked":    m.group("checked") in "xX",
                 "text":       m.group("text").strip(),
                 "tid":        m.group("tid"),
                 "raw":        line,
@@ -375,11 +386,143 @@ def _desc_anchor(text: str) -> str:
     when the <!-- tid --> comment was stripped by the WYSIWYG editor and the
     only thing that changed is the owner or due date (the description stays put).
     """
-    t = re.sub(r'\s*\(Owner:[^)]*\)', '', text)          # (Owner: ... [, Due: ...])
-    t = re.sub(r'\s*\(Due:[^)]*\)', '', t)               # standalone (Due: ...)
+    t = re.sub(r'\s*\(Owner:[^)]*\)', '', text, flags=re.I)   # (Owner: ... [, Due: ...])
+    t = re.sub(r'\s*\(Due:[^)]*\)', '', t, flags=re.I)        # standalone (Due: ...)
     t = re.sub(r'^\*\*[^*]+\*\*\s*', '', t)              # **Name:** prefix
     t = re.sub(r'^[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?\s*:\s*', '', t)  # Name: prefix
     return _norm(t)
+
+
+# Rich Text editor artifacts: backslash-escaped Markdown punctuation and
+# non-breaking spaces. Undone before comparing or copying list text.
+_MD_ESCAPE_RE = re.compile(r'\\([\\`*_{}\[\]()#+\-.!|<>~])')
+
+def _unescape_md(text: str) -> str:
+    return _MD_ESCAPE_RE.sub(r'\1', text.replace("\u00a0", " "))
+
+
+# Jason's metadata standard: "(Owner: Name, due: YYYY-MM-DD)".
+_META_RE       = re.compile(r'\((?P<inner>\s*(?:owner|due)\s*:[^()]*)\)(?P<tail>[\s.]*)$', re.I)
+_META_OWNER_RE = re.compile(
+    r'^\s*owner\s*:\s*(?P<o>.*?)\s*(?:[,;]\s*due\s*:\s*(?P<d>.*?))?\s*$', re.I | re.S)
+_META_DUE_RE   = re.compile(r'^\s*due\s*:\s*(?P<d>.*?)\s*$', re.I)
+
+def canonical_meta(text: str) -> str:
+    """
+    Rewrite a trailing (Owner: X; Due: Y) parenthetical in the standard form
+    "(Owner: X, due: Y)". Anything else in the line, or a parenthetical with
+    other fields or nested brackets, is left as it is.
+    """
+    m = _META_RE.search(text)
+    if not m:
+        return text
+    om = _META_OWNER_RE.match(m.group("inner"))
+    if om and om.group("o"):
+        o, d = om.group("o"), om.group("d")
+        new = f"(Owner: {o}, due: {d})" if d else f"(Owner: {o})"
+    else:
+        dm = _META_DUE_RE.match(m.group("inner"))
+        if not dm or not dm.group("d"):
+            return text
+        new = f"(due: {dm.group('d')})"
+    return text[:m.start()] + new + m.group("tail")
+
+
+def _norm_cmp(text: str) -> str:
+    """Text as compared between base, source and list: Rich Text escapes
+    undone, Owner/due written one way, whitespace collapsed."""
+    return _norm_ws(canonical_meta(_unescape_md(text)))
+
+
+# ---------------------------------------------------------------------------
+# tid recovery: the Rich Text editor drops every <!-- tid --> marker in a
+# note it saves. Match the bare lines back to the tids the note had.
+# ---------------------------------------------------------------------------
+
+SIM_THRESHOLD = 0.6    # minimum similarity for a non-exact re-match
+ORDER_BONUS   = 0.1    # added when the line sits at the same rank as the tid
+
+def _match_key(text: str) -> str:
+    return _norm(_norm_cmp(text))
+
+def text_similarity(a: str, b: str) -> float:
+    """0..1. Best of whole-line similarity and description-only similarity
+    (so an owner or due change alone still scores high)."""
+    full = difflib.SequenceMatcher(None, _match_key(a), _match_key(b)).ratio()
+    da, db = _desc_anchor(_unescape_md(a)), _desc_anchor(_unescape_md(b))
+    desc = difflib.SequenceMatcher(None, da, db).ratio() if da and db else 0.0
+    return max(full, desc)
+
+
+def match_lost_tids(lines: list[dict], known: list[dict]) -> dict[int, tuple[str, float, str]]:
+    """
+    One-to-one match of tid-less task lines to tids that went missing.
+
+    lines: [{"text", "checked"}] in note order.
+    known: [{"tid", "text", "completed"}] in their previous order.
+    A completed tid only matches a checked line (completed tasks keep their
+    tids; an unchecked line is never folded into a finished task).
+
+    Exact matches on normalized text first, in order. Then the best
+    remaining pairs by similarity (plus ORDER_BONUS at the same rank),
+    accepted at SIM_THRESHOLD or above.
+    Returns {line_position: (tid, similarity, "exact" | "similar")}.
+    """
+    def compatible(line: dict, k: dict) -> bool:
+        return line["checked"] or not k["completed"]
+
+    result: dict[int, tuple[str, float, str]] = {}
+    used: set[str] = set()
+    for i, line in enumerate(lines):
+        key = _match_key(line["text"])
+        for k in known:
+            if k["tid"] not in used and compatible(line, k) and _match_key(k["text"]) == key:
+                result[i] = (k["tid"], 1.0, "exact")
+                used.add(k["tid"])
+                break
+
+    rest_lines = [i for i in range(len(lines)) if i not in result]
+    rest_known = [k for k in known if k["tid"] not in used]
+    pairs = []
+    for l_rank, i in enumerate(rest_lines):
+        for k_rank, k in enumerate(rest_known):
+            if not compatible(lines[i], k):
+                continue
+            sim   = text_similarity(lines[i]["text"], k["text"])
+            score = sim + (ORDER_BONUS if l_rank == k_rank else 0.0)
+            if score >= SIM_THRESHOLD:
+                pairs.append((score, -abs(l_rank - k_rank), i, k["tid"], sim))
+    for score, _, i, tid, sim in sorted(pairs, key=lambda p: (p[0], p[1]), reverse=True):
+        if i in result or tid in used:
+            continue
+        result[i] = (tid, round(sim, 3), "similar")
+        used.add(tid)
+    return result
+
+
+def recover_tids_in_body(body: str, known: list[dict]) -> tuple[str, list[dict]]:
+    """
+    Put lost tid markers back on the matching tid-less lines of a note.
+    Only the marker is appended; the line is otherwise left as written.
+    Returns (new_body, rematches) where each rematch is
+    {"tid", "similarity", "how", "before", "after"}.
+    """
+    lines   = body.splitlines()
+    tidless = [(idx, m) for idx, line in enumerate(lines)
+               if (m := TASK_RE.match(line)) and m.group("tid") is None]
+    if not tidless or not known:
+        return body, []
+    cands = [{"text": m.group("text").strip(), "checked": m.group("checked") in "xX"}
+             for _, m in tidless]
+    by_tid = {k["tid"]: k for k in known}
+    rematches = []
+    for pos, (tid, sim, how) in sorted(match_lost_tids(cands, known).items()):
+        idx = tidless[pos][0]
+        lines[idx] = f"{lines[idx].rstrip()} <!-- tid:{tid} -->"
+        rematches.append({"tid": tid, "similarity": sim, "how": how,
+                          "before": by_tid[tid]["text"], "after": cands[pos]["text"]})
+    new_body = "\n".join(lines) + ("\n" if body.endswith("\n") else "")
+    return new_body, rematches
 
 def _task_line(indent: str, checked: bool, text: str, tid: str) -> str:
     return f"{indent}- [{'x' if checked else ' '}] {text} <!-- tid:{tid} -->"
@@ -389,7 +532,7 @@ def inject_tids(body: str, existing: set) -> tuple[str, bool]:
     for i, line in enumerate(lines):
         m = TASK_RE.match(line)
         if m and m.group("tid") is None:
-            lines[i] = _task_line(m.group("indent"), m.group("checked") == "x",
+            lines[i] = _task_line(m.group("indent"), m.group("checked") in "xX",
                                    m.group("text").strip(), gen_tid(existing))
             changed = True
     return ("\n".join(lines), changed)
@@ -399,7 +542,7 @@ def mark_checked_in_body(body: str, tid: str, fallback_text: str = "") -> tuple[
     lines, changed = body.splitlines(), False
     for i, line in enumerate(lines):
         m = TASK_RE.match(line)
-        if m and not m.group("checked") == "x":
+        if m and m.group("checked") not in "xX":
             match = (m.group("tid") == tid) if tid else False
             if not match and fallback_text:
                 match = _norm(m.group("text")) == _norm(fallback_text)
@@ -1053,10 +1196,10 @@ def merge_line(base: Optional[str], src: str, cand: Optional[str]) -> tuple[str,
     """
     if base is None:
         return src, "new"
-    src_changed  = _norm_ws(src) != _norm_ws(base)
-    list_changed = cand is not None and _norm_ws(cand) != _norm_ws(base)
+    src_changed  = _norm_cmp(src) != _norm_cmp(base)
+    list_changed = cand is not None and _norm_cmp(cand) != _norm_cmp(base)
     if src_changed:
-        if list_changed and _norm_ws(cand) != _norm_ws(src):
+        if list_changed and _norm_cmp(cand) != _norm_cmp(src):
             return src, "conflict"
         return src, "source"
     if list_changed:
@@ -1077,8 +1220,8 @@ def compose_list_version(
     contributed an edit. candidate == ref when nothing was edited.
     """
     cand, origins = ref, []
-    if tl_text is not None and _norm_ws(tl_text) != _norm_ws(ref):
-        cand = tl_text.strip()
+    if tl_text is not None and _norm_cmp(tl_text) != _norm_cmp(ref):
+        cand = _unescape_md(tl_text).strip()
         origins.append(TASK_LIST_TITLE)
     if owner_col is not None:
         cand = update_owner_in_text(
@@ -1241,6 +1384,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
     def write_body(nid: str, body: str) -> None:
         if migrating and nid not in managed_ids():
+            # Kept in memory (restored tids still count this run), never written.
+            body_cache[nid] = body
             log.info(f"  Migration: not writing source note '{titles.get(nid, nid)}'.")
             return
         # Skip the write when it would not change the note. Rewriting an
@@ -1286,6 +1431,36 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             return rec["base"]
         return prev_text.get(tid)
 
+    def log_rematch(r: dict, where: str) -> None:
+        log.info(f"  Re-matched [{r['tid']}] in '{where}' ({r['how']}, similarity "
+                 f"{r['similarity']:.2f}): '{r['before'][:70]}' -> '{r['after'][:70]}'")
+
+    recovered: set[str] = set()
+
+    def ensure_recovered(nid: str) -> None:
+        """Once per source note: put back tid markers the editor dropped,
+        before anything decides a task is new or removed."""
+        if nid in recovered:
+            return
+        recovered.add(nid)
+        try:
+            body = read_body(nid)
+        except Exception:
+            return
+        tasks   = parse_tasks(body)
+        present = {t["tid"] for t in tasks if t["tid"]}
+        if all(t["tid"] for t in tasks):
+            return
+        known = [{"tid": tid, "text": ref_text(tid) or rec.get("text", ""),
+                  "completed": bool(rec.get("completed"))}
+                 for tid, rec in state["tasks"].items()
+                 if rec.get("source_note_id") == nid and tid not in present]
+        new_body, rematches = recover_tids_in_body(body, known)
+        for r in rematches:
+            log_rematch(r, titles.get(nid, nid))
+        if rematches:
+            write_body(nid, new_body)
+
     def complete_from_view(tid: str, view: str, view_text: str) -> None:
         """A view marked the task done: check it in the source note."""
         rec = state["tasks"][tid]
@@ -1295,6 +1470,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             return
         src_nid = rec["source_note_id"]
         try:
+            ensure_recovered(src_nid)
             src_body = read_body(src_nid)
             new_src, changed = mark_checked_in_body(src_body, tid, ref_text(tid) or rec["text"])
             if changed:
@@ -1335,7 +1511,9 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         baseline.setdefault(nid, body_cache[nid])
         titles[nid] = title
 
-        # Inject missing tids (a source write, so not during migration)
+        # Put back tids the editor dropped, then mint tids only for lines
+        # that are really new (a source write, so not during migration)
+        ensure_recovered(nid)
         if not migrating:
             new_body, modified = inject_tids(body_cache[nid], existing_tids)
             if modified:
@@ -1382,7 +1560,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     # -----------------------------------------------------------------------
     # Phase 2: Read the task lists. Checked items complete the task in its
     # source note; unchecked lines are collected as list-side text versions.
-    # Matching is by tid, or by text when the editor stripped the tid.
+    # Matching is by tid, or by tid recovery when the editor dropped them.
     # -----------------------------------------------------------------------
     tl_texts: dict[str, str] = {}   # tid -> text as the task list shows it
 
@@ -1398,46 +1576,39 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         except Exception:
             continue
 
-        tl_unmatched: list[dict] = []
-        for tl_task in parse_tasks(tl_body):
-            if tl_task["checked"]:
-                matched_tid = None
-                if tl_task["tid"] and tl_task["tid"] in state["tasks"]:
-                    matched_tid = tl_task["tid"]
-                else:
-                    norm = _norm(tl_task["text"])
-                    for tid, rec in state["tasks"].items():
-                        if rec.get("completed"):
-                            continue
-                        if norm in {_norm(rec["text"]), _norm(ref_text(tid) or "")}:
-                            matched_tid = tid
-                            log.info(f"  Text-matched checked task (tid stripped): '{tl_task['text'][:50]}'")
-                            break
-                if matched_tid and not state["tasks"][matched_tid].get("completed"):
-                    complete_from_view(matched_tid, "task list check", tl_task["text"])
+        tl_tasks = parse_tasks(tl_body)
+        present  = {t["tid"] for t in tl_tasks if t["tid"] in state["tasks"]}
+        bare     = [t for t in tl_tasks if t["tid"] not in state["tasks"]]
+
+        # Lines whose tid marker was dropped (Rich Text save): match them to
+        # the tasks this list showed at the last successful run.
+        if bare:
+            known = [{"tid": tid, "text": ref_text(tid) or rec["text"], "completed": False}
+                     for tid, rec in state["tasks"].items()
+                     if rec.get("root_notebook_id") == root_nb_id and tid not in present
+                     and (not rec.get("completed") if migrating else rec.get("base") is not None)]
+            matches = match_lost_tids(
+                [{"text": t["text"], "checked": t["checked"]} for t in bare], known)
+            by_tid = {k["tid"]: k for k in known}
+            for pos, (tid, sim, how) in sorted(matches.items()):
+                bare[pos]["tid"] = tid
+                log_rematch({"tid": tid, "similarity": sim, "how": how,
+                             "before": by_tid[tid]["text"], "after": bare[pos]["text"]},
+                            TASK_LIST_TITLE)
+            unmatched = [t for t in bare if t["tid"] not in state["tasks"]]
+            if unmatched:
+                log.info(f"  {len(unmatched)} task-list line(s) match no task; ignored "
+                         f"(the list is rebuilt from the source notes).")
+
+        for t in tl_tasks:
+            tid = t["tid"]
+            if tid not in state["tasks"]:
                 continue
-
-            if tl_task["tid"] and tl_task["tid"] in state["tasks"]:
-                tl_texts.setdefault(tl_task["tid"], tl_task["text"])
+            if t["checked"]:
+                if not state["tasks"][tid].get("completed"):
+                    complete_from_view(tid, "task list check", t["text"])
             else:
-                tl_unmatched.append(tl_task)
-
-        # tid stripped: match by the description without Owner/Due, unique only
-        if tl_unmatched:
-            anchor_to_tids: dict[str, list] = {}
-            for tid, rec in state["tasks"].items():
-                if rec.get("completed") or rec.get("root_notebook_id") != root_nb_id:
-                    continue
-                anchor_to_tids.setdefault(_desc_anchor(ref_text(tid) or ""), []).append(tid)
-            for t in tl_unmatched:
-                cands = anchor_to_tids.get(_desc_anchor(t["text"]), [])
-                if len(cands) == 1:
-                    tl_texts.setdefault(cands[0], t["text"])
-                elif len(cands) > 1:
-                    log.warning(
-                        f"  Task-list line ambiguous (tid stripped, {len(cands)} "
-                        f"identical descriptions): '{t['text'][:50]}'. Skipped."
-                    )
+                tl_texts.setdefault(tid, t["text"])
 
     # -----------------------------------------------------------------------
     # Phase 2b: Read the kanban boards. Done column completes the task; a card
@@ -1524,6 +1695,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             continue
         src_nid = rec["source_note_id"]
         try:
+            ensure_recovered(src_nid)
             src_body = read_body(src_nid)
         except Exception:
             log.warning(f"Source note {src_nid} for [{tid}] unreachable. Marking completed.")
@@ -1557,6 +1729,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
         final, outcome = merge_line(rec.get("base"), src, cand)
         if outcome == "list":
+            final = canonical_meta(final)
             new_src, changed = update_task_line_in_body(src_body, tid, final, False)
             if changed:
                 write_body(src_nid, new_src)
