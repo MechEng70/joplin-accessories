@@ -78,18 +78,29 @@ Triggered by: bulk assign to Jason looked like it removed Jason from People/Hide
 
 `Logic.scheduleModel(events, nowH)` (pure, fixed-clock tests) and `renderSchedule()` in app.js. Past (end <= now): 55% opacity. Current (start <= now < end, every overlap): opaque fill `color-mix(accent 12%, card)` with a Now badge and "ends in N min". Next (first timed event starting after now, shown even when something is current): accent outline and "Next · in N min" ("1 h 20 min" past an hour). Now line: thin accent line with the time, between events at the current moment or across the current event at its proportional height; at the bottom after the last event; none when there are only all-day events. All-day events and blocks of 6 hours or more (`LONG_BLOCK_H`) never get the Current fill or Next; they show "All day" / "Ongoing". Repaints every minute (15 s check, skipped while the tab is hidden, catches up on show). Phone: the Schedule section scrolls the current or next event into view once per visit. Contrast: the fill is opaque, so glass levels do not change it; a test checks ink and body text on it and the badge pair in all four themes.
 
+## Deploy record (v2.2.0, 2026-12-09)
+
+Live at `https://dash.glithero.icu`. Deployed after Jason's local checks (Schedule states confirmed; auto-refresh to be checked on the server by watching the "fetched" time advance). Tag `v2.2.0` (annotated, pushed) is commit `2f0a990` on `main`. Container reached `healthy` after about a minute; logs clean; `/api/data` returns `refresh_seconds: 300`. Smoke test: Jason.
+
+- **Images (server):** running `joplin-dashboard:local` = `4212f51fb3e7` (v2.2.0). Rollback `joplin-dashboard:prev` = `6783693c42fb` (v2.1.0). The v2.0.0 image `d7df136a3ea3` was untagged by this swap and is no longer listed. To go back further, rebuild from tag `v2.0.0`.
+- **Backups and cleanup (server):**
+  - `joplin-dashboard.bak-20261209-b/` (settings, taken before this deploy) and `joplin-dashboard.bak-20261209/`: remove on or after **2026-12-23**.
+  - `joplin-dashboard.bak-20261207-214607/`, `/home/plex/media/configs/joplin-headless/data/database.sqlite.bak-20261207-214607` and `/home/plex/apps/JoplinDashboard/_old-20261207`: remove on or after **2026-12-21**.
+  - `docker rmi joplin-dashboard:prev` after a few days of v2.2.0, with the 2026-12-23 cleanup.
+- Rollback: the `docker run` in `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev`. Settings are unchanged by this release (the new `refresh_seconds` key is optional).
+- Auto-refresh details are in the section below.
+
 ## Deploy record (v2.1.0, 2026-12-09)
 
 Live at `https://dash.glithero.icu`. Smoke tests passed (Jason): Tasks tab, Hide/Merge lists, look-alike warnings, Schedule states. No rollback. Tag `v2.1.0` (annotated, pushed) is commit `e59f671`.
 
-- **Images (server):** running `joplin-dashboard:local` = `6783693c42fb` (v2.1.0). Rollback `joplin-dashboard:prev` = `d7df136a3ea3` (v2.0.0). The pre-redesign v1 image `3ae6aad782e6` is gone: `docker images -a` on 2026-12-09 shows no image with that ID, tagged or untagged (the `prev` tag was moved to v2.0.0 at this deploy, and nothing kept v1). Going back to v1 would mean rebuilding it from the git history before v2.0.0.
+- **Images (server) at that deploy:** `:local` = `6783693c42fb` (v2.1.0), `:prev` = `d7df136a3ea3` (v2.0.0). Superseded by the v2.2.0 record above. The pre-redesign v1 image `3ae6aad782e6` is gone: `docker images -a` on 2026-12-09 shows no image with that ID, tagged or untagged (the `prev` tag was moved to v2.0.0 at this deploy, and nothing kept v1). Going back to v1 would mean rebuilding it from the git history before v2.0.0.
 - **Backups and cleanup (server):**
   - `/home/plex/media/configs/joplin-dashboard.bak-20261209/` (settings, taken before this deploy): remove on or after **2026-12-23**.
   - `/home/plex/media/configs/joplin-dashboard.bak-20261207-214607/`, `/home/plex/media/configs/joplin-headless/data/database.sqlite.bak-20261207-214607` and `/home/plex/apps/JoplinDashboard/_old-20261207`: remove on or after **2026-12-21**.
   - Image `joplin-dashboard:prev` (v2.0.0): `docker rmi joplin-dashboard:prev` after a few days of v2.1.0, with the 2026-12-23 cleanup.
-- **Next:** auto-refresh (v2.2.0), built and awaiting Jason's local test. See below.
 
-## Auto-refresh (v2.2.0, built, not deployed)
+## Auto-refresh (v2.2.0, deployed)
 
 The page re-fetches tasks and calendar (`/api/data?refresh=1`) every `refresh_seconds` from `settings.json` (default 300; 0 turns it off; kept between 30 and 3600; junk means 300). The server sends the value with the data (`refresh_seconds`), so editing the file needs no redeploy, only a page load. To edit by hand on the server: `/home/plex/media/configs/joplin-dashboard/settings.json`; the notebook-colors editor keeps the key when it saves.
 
