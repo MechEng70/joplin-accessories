@@ -310,7 +310,71 @@
     const d = o.data, host = (d && d.joplin_host) || 'joplin';
     if (d && d.connected && !o.error) return { cls: 'ok', text: `Connected · ${host} · fetched ${o.fmtClock(d.fetched_at)}` };
     if (d && d.connected) return { cls: 'warn', text: `Refresh failed · last good ${o.fmtClock(d.fetched_at)}` };
-    return { cls: 'bad', text: d ? 'Not connected' : 'Connecting…' };
+    return d ? { cls: 'bad', text: 'Not connected' } : { cls: 'wait', text: 'Connecting…' };
+  }
+
+  // Write access as last reported by the server. Only an answer that states can_write changes it: a failed
+  // Joplin read, a network error or a page still loading keeps what we knew (null: not known yet).
+  function accessFrom(prev, resp) {
+    return resp && typeof resp.can_write === 'boolean' ? resp.can_write : (prev == null ? null : prev);
+  }
+
+  // Settings rows: {joplin, access, calendar}, each {value, note}. Unknown reads "Checking…", never a negative,
+  // so nothing says "Not connected", "Read-only" or "not set" before the server has said so.
+  // o: {data, error, access, session (/api/status body or null), fmtClock}.
+  function settingsRows(o) {
+    const d = o.data, s = o.session || (d && typeof d.calendar_configured === 'boolean' ? d : null);
+    const host = (s && s.joplin_host) || (d && d.joplin_host) || 'joplin';
+    const loaded = !!(d && d.connected);
+    const joplin = loaded && !o.error ? { value: 'Connected', note: host }
+      : loaded ? { value: 'Refresh failed', note: `${o.error} Last good ${o.fmtClock(d.fetched_at)}.` }
+        : o.error ? { value: 'Not connected', note: o.error }
+          : { value: 'Checking…', note: host };
+    const access = o.access == null ? { value: 'Checking…', note: '' }
+      : o.access ? { value: 'Logged in', note: s && s.auth_required === false ? 'This server needs no key' : 'Log in once per device with your key link' }
+        : { value: 'Read-only', note: 'Open your key link on this device to edit' };
+    const cal = (d && d.calendar) || {};
+    const src = (s && s.calendar_source) || 'iCal feed';
+    let calendar;
+    if (!s) calendar = { value: 'Checking…', note: '' };
+    else if (!s.calendar_configured) calendar = { value: 'Not set', note: 'No calendar feed on the server (GCAL_ICAL_URL)' };
+    else if (loaded && cal.error) calendar = { value: 'Error', note: cal.error };
+    else if (loaded) { const n = (cal.today || []).length; calendar = { value: 'OK', note: `${src} · ${n} ${n === 1 ? 'meeting' : 'meetings'} today` }; }
+    else calendar = { value: 'Set', note: src };
+    return { joplin, access, calendar };
+  }
+
+  // ── Phone tap safety ───────────────────────────────────────────────────────
+  // A popup (menu, sheet, Settings) opened by a tap takes a tap only when that touch started at least
+  // TAP_GUARD_MS after it opened: the rest of the opening touch (pointerup, click, a finger bounce) never
+  // lands on an item. Keyboard clicks (detail 0) always pass. openedAt null: not a tracked popup.
+  const TAP_GUARD_MS = 300;
+  function tapAllowed(o) {
+    if (o.keyboard || o.openedAt == null) return true;
+    if (o.downAt == null) return false;
+    return o.downAt - o.openedAt >= (o.guardMs == null ? TAP_GUARD_MS : o.guardMs);
+  }
+  // Where a popup menu goes: below its button when it fits, else above, never over the button (plus MENU_GAP),
+  // so no item is under the finger that opened it. a: button rect, m: {width, height}, vp: {w, h, top, bottom}
+  // where top and bottom are the bands to keep clear (header edge, bottom nav). maxHeight set when it must scroll.
+  const MENU_GAP = 12;
+  function menuPlace(a, m, vp) {
+    const top0 = vp.top == null ? 8 : vp.top, bot = vp.h - (vp.bottom == null ? 8 : vp.bottom);
+    const left = Math.max(8, Math.min(a.left, vp.w - m.width - 8));
+    const below = bot - (a.bottom + MENU_GAP), above = a.top - MENU_GAP - top0;
+    if (m.height <= below) return { left, top: a.bottom + MENU_GAP, maxHeight: null };
+    if (m.height <= above) return { left, top: a.top - MENU_GAP - m.height, maxHeight: null };
+    if (below >= above) return { left, top: a.bottom + MENU_GAP, maxHeight: Math.max(0, Math.floor(below)) };
+    return { left, top: top0, maxHeight: Math.max(0, Math.floor(above)) };
+  }
+  // Date sheet quick picks: Tomorrow, Monday (next), Next week (same weekday), No date.
+  function quickDates(today) {
+    return [
+      { k: 'tomorrow', label: 'Tomorrow', iso: iso(add(today, 1)) },
+      { k: 'mon', label: 'Mon', iso: iso(nextMonday(today)) },
+      { k: 'nextweek', label: 'Next week', iso: iso(add(today, 7)) },
+      { k: 'none', label: 'No date', iso: null },
+    ];
   }
 
   // ── Server sync (headless Joplin) ──────────────────────────────────────────
@@ -344,6 +408,13 @@
       ? `Server synced with Joplin at ${clock} (after ${why}): ${st.fetched || 0} fetched, ${st.updated || 0} updated` + (stale ? '. No sync for over 10 minutes.' : '')
       : `Server sync failed at ${clock} (after ${why}): ${st.error || 'unknown error'}`;
     return { text, title, cls: stale || !st.ok ? 'warn' : 'ok' };
+  }
+
+  // Phone header: one short line, "Synced 20:50 · 4 min" (fmtHM: ISO time to "HH:MM").
+  function syncStatusShort(st, nowMs, fmtHM) {
+    const at = st && st.available ? ms(st.finished_at) : null;
+    if (at == null) return null;
+    return `${st.ok ? 'Synced' : 'Sync failed'} ${fmtHM(st.finished_at)} · ${syncAge(nowMs - at).replace(/ ago$/, '')}`;
   }
 
   // True when a sync finished after the one the data on screen came from.
@@ -759,9 +830,16 @@
     const setT = opts.setTimer || ((fn, ms) => setTimeout(fn, ms));
     const clearT = opts.clearTimer || ((h) => clearTimeout(h));
     const pending = new Map(); // task id -> item
+    const committed = new Map(); // batch -> items already handed to send (or sendBeacon), still undoable
     let nextBatch = 1;
     let lastBatch = null;
     let chain = Promise.resolve();
+
+    function markCommitted(item) {
+      item.committed = true;
+      if (!committed.has(item.batch)) committed.set(item.batch, []);
+      committed.get(item.batch).push(item);
+    }
 
     function send(item) {
       chain = chain
@@ -774,6 +852,7 @@
       const item = pending.get(id);
       if (!item) return Promise.resolve();
       pending.delete(id);
+      markCommitted(item);
       return send(item);
     }
 
@@ -789,6 +868,7 @@
           pending.set(it.id, it);
         }
         lastBatch = batch;
+        committed.clear();   // only the latest batch can be undone
         return batch;
       },
       // Cancel a batch. Returns the cancelled items so the caller can restore item.prev.
@@ -799,14 +879,32 @@
         }
         return cancelled;
       },
-      undoLast() { return lastBatch == null ? [] : this.undo(lastBatch); },
+      // Undo the latest batch: held items are cancelled (nothing written); items already sent come back with
+      // committed: true and the caller reverts them on the server (revert). Once only.
+      undoLast() {
+        if (lastBatch == null) return [];
+        const out = this.undo(lastBatch).concat(committed.get(lastBatch) || []);
+        committed.clear();
+        lastBatch = null;
+        return out;
+      },
+      // The undo window is over: nothing is undoable any more (pending writes still go out).
+      expireUndo() { committed.clear(); lastBatch = null; },
+      canUndo() { return lastBatch != null && ([...pending.values()].some((it) => it.batch === lastBatch) || committed.has(lastBatch)); },
+      // Undo of a committed item, after any write still in flight (same chain, so the write lands first).
+      revert(item) {
+        chain = chain
+          .then(() => opts.revert(item))
+          .then((res) => opts.onRevert(item, res, null), (err) => opts.onRevert(item, null, err));
+        return chain;
+      },
       lastBatch() { return lastBatch; },
       // Window closes now for everything: hand each item to `fn` (sendBeacon) and clear.
       flushNow(fn) {
         const items = [...pending.values()];
         items.forEach((it) => clearT(it.timer));
         pending.clear();
-        items.forEach(fn);
+        items.forEach((it) => { markCommitted(it); fn(it); });
         return items;
       },
       items() { return [...pending.values()]; },
@@ -1012,7 +1110,7 @@
     return { prefs, changed };
   }
 
-  const api = { migratePrefs, createAutoRefresh, loadResult, connStatus, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

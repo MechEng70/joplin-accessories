@@ -15,3 +15,4 @@ done_snapshot.json
 done_snapshot.json.tmp
 owner_changes.jsonl
 version.json
+task_changes.jsonl

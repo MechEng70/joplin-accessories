@@ -18,11 +18,13 @@
     if (b.logo) img.src = b.logo; else img.removeAttribute('src');
     img.hidden = !b.logo;
     document.title = `${b.title} · ${VIEW_NAME[S.view] || ''}`;
+    fitHeader();
   }
 
   const ME = 'Jason';
   const VIEWS = L.VIEWS;
   const UNDO_MS = 4000;
+  const UNDO_AFTER_MS = 8000;
   const NB_DEFAULT_COLOR = '#888780'; // allow-color: default for a notebook with no color set (user data)
   const isPhone = () => matchMedia('(max-width:700px)').matches;
 
@@ -34,9 +36,12 @@
     view: 'today', mbucket: null, wk: null,
     dragging: false, dirty: false,
     selecting: false, sel: new Set(), q: '',
+    access: null,    // write access as the server last stated it (null: not known yet); see Logic.accessFrom
+    session: null,   // /api/status: access, Joplin host, calendar source; answers in milliseconds
   };
   S.wk = monday(S.today);
-  const canWrite = () => !!(S.data && S.data.can_write);
+  const canWrite = () => S.access === true;
+  const readOnly = () => S.access === false;
 
   // Per-device choices. Notebook colors stay on the server (settings.json).
   const P = (() => {
@@ -72,9 +77,19 @@
 
   // ── Pending writes (4 s undo window) ───────────────────────────────────────
   function payload(item, t) {
-    if (item.op === 'done') return { url: '/api/task/complete', body: { tid: t.id, source_note_id: t.note_id, text: t.text } };
-    if (item.op === 'owner') return { url: '/api/task/owner', body: { id: t.id, source_note_id: t.note_id, text: t.text, owner: item.owner, mode: item.mode || 'set', old: item.old } };
-    return { url: '/api/task/due', body: { id: t.id, source_note_id: t.note_id, text: t.text, due: item.after.due } };
+    const cid = item.cid;
+    if (item.op === 'done') return { url: '/api/task/complete', body: { tid: t.id, source_note_id: t.note_id, text: t.text, change_id: cid } };
+    if (item.op === 'owner') return { url: '/api/task/owner', body: { id: t.id, source_note_id: t.note_id, text: t.text, owner: item.owner, mode: item.mode || 'set', old: item.old, change_id: cid } };
+    return { url: '/api/task/due', body: { id: t.id, source_note_id: t.note_id, text: t.text, due: item.after.due, change_id: cid } };
+  }
+  // Each change carries its own id, so Undo can revert exactly that write on the server, even after a beacon.
+  const newCid = () => 'c' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+  // A failed or refused write: put the card back as it was before the change (unless a newer change holds it).
+  function restoreItem(item) {
+    item.failed = true;
+    const t = S.tasks.find((x) => x.id === item.id);
+    if (t && !Q.has(t.id)) Object.assign(t, item.prev);
+    render();
   }
 
   async function sendItem(item) {
@@ -91,7 +106,7 @@
   }
 
   function onResult(item, res, err) {
-    if (err) { note('Could not save. Refreshed.'); return load(true); }
+    if (err) { restoreItem(item); note('Could not save (network error). The card is back as it was.', true); return load(true); }
     if (res.skipped) return;
     if (res.status === 200 && res.body.ok) {
       const t = S.tasks.find((x) => x.id === item.id);
@@ -102,17 +117,49 @@
       }
       return;
     }
-    if (res.status === 409) note('Changed in Joplin, refreshed');
-    else if (res.status === 403) note('Read-only: change not saved');
-    else note('Save failed: ' + ((res.body && res.body.error) || res.status));
+    restoreItem(item);
+    if (res.status === 409) note('Not saved: the task was changed in Joplin. Refreshed.', true);
+    else if (res.status === 403) { S.access = false; note('Not saved: read-only. Log in to edit.', true); }
+    else note('Not saved: ' + ((res.body && res.body.error) || 'HTTP ' + res.status), true);
     return load(true);
   }
 
-  const Q = L.createQueue({ windowMs: UNDO_MS, send: sendItem, onResult });
+  // Undo of a change that was already written: the server puts the old line back (by change id).
+  async function revertItem(item) {
+    for (let i = 0; ; i++) {
+      const r = await fetch('/api/task/revert', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ change_id: item.cid }),
+      });
+      let j = {};
+      try { j = await r.json(); } catch (_) { /* no body */ }
+      if (r.status === 404 && i < 2) { await new Promise((res) => setTimeout(res, 1500)); continue; }   // a beacon still on its way
+      return { status: r.status, body: j };
+    }
+  }
+  function onRevert(item, res, err) {
+    const t = S.tasks.find((x) => x.id === item.id);
+    if (!err && res.status === 200 && res.body.ok) {
+      if (t && !Q.has(t.id) && typeof res.body.text === 'string') {
+        Object.assign(t, { text: res.body.text, due: res.body.due, due_text: res.body.due_text || null, done: !!res.body.done });
+        if (res.body.owners) t.owners = res.body.owners;
+      }
+      note('Undone');
+      render();
+      if (typeof res.body.text !== 'string') load(true);
+      return;
+    }
+    const why = err ? 'network error' : res.status === 409 ? 'the task was changed in Joplin since'
+      : res.status === 403 ? 'read-only' : (res.body && res.body.error) || 'HTTP ' + res.status;
+    if (res && res.status === 403) S.access = false;
+    note(`Undo failed: ${why}. The change is still saved.`, true);
+    load(true);
+  }
+
+  const Q = L.createQueue({ windowMs: UNDO_MS, send: sendItem, onResult, revert: revertItem, onRevert });
 
   // Show a change at once, hold the write for the undo window.
   function change(entries, label) {
-    if (!canWrite()) return;
+    if (!canWrite()) { note(readOnly() ? 'Read-only: log in to edit' : 'Still loading: try again in a moment', true); return; }
     // An owner change and a date change on one task are different writes: never let one swallow the other.
     const clash = entries.find(({ task, op }) => { const q = Q.items().find((i) => i.id === task.id); return q && (q.op === 'owner') !== (op === 'owner'); });
     if (clash) return note('Wait a moment: the last change to that task is still saving');
@@ -123,7 +170,7 @@
       if (op === 'done') task.done = true;
       else if (op === 'owner') task.owners = L.applyOwnerChange(task.owners, mode || 'set', old, owner);
       else { task.due = due; task.due_text = null; }
-      return { id: task.id, op, owner, mode, old, prev, after: { due: task.due, due_text: task.due_text, done: task.done, owners: task.owners } };
+      return { id: task.id, cid: newCid(), op, owner, mode, old, prev, after: { due: task.due, due_text: task.due_text, done: task.done, owners: task.owners } };
     });
     Q.push(items);
     render();
@@ -146,39 +193,48 @@
       const { url, body } = payload(item, t);
       navigator.sendBeacon(url, new Blob([JSON.stringify(body)], { type: 'application/json' }));
     });
-    if (sent.length) hideUndo();
+    return sent;   // the Undo button stays: a beaconed change is undone on the server by its change id
   }
   addEventListener('pagehide', flushPending);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushPending();
-    else { AR.onVisible(); pollSync(); }
+    else { AR.onVisible(); pollSync(); fetchStatus(); }
   });
 
   // ── Undo button and note ───────────────────────────────────────────────────
+  // The button stays UNDO_AFTER_MS past the write, so a change that was already saved can still be undone.
   let undoTimer = 0;
   function showUndo(label) {
     $('tmsg').textContent = label;
+    $('undo').setAttribute('aria-label', 'Undo: ' + label);
     $('toast').style.display = 'flex';
     clearTimeout(undoTimer);
-    undoTimer = setTimeout(hideUndo, UNDO_MS);
+    undoTimer = setTimeout(hideUndo, UNDO_MS + UNDO_AFTER_MS);
   }
-  function hideUndo() { clearTimeout(undoTimer); $('toast').style.display = 'none'; }
+  function hideUndo() { clearTimeout(undoTimer); $('toast').style.display = 'none'; Q.expireUndo(); }
   $('undo').onclick = () => {
-    Q.undoLast().forEach((it) => {
-      const t = S.tasks.find((x) => x.id === it.id);
-      if (t) Object.assign(t, it.prev);
-    });
+    const items = Q.undoLast();
     hideUndo();
+    if (!items.length) return note('Nothing to undo');
+    items.forEach((it) => {
+      const t = S.tasks.find((x) => x.id === it.id);
+      if (t && !it.failed) Object.assign(t, it.prev);
+    });
     render();
+    const sent = items.filter((it) => it.committed && !it.failed);
+    if (sent.length) { note('Undoing…'); sent.forEach((it) => Q.revert(it)); }
   };
 
   let noteTimer = 0;
-  function note(msg) {
+  // err: an error the user must see (longer, announced). Sits above the bottom nav on the phone.
+  function note(msg, err) {
     const el = $('note');
     el.textContent = msg;
+    el.classList.toggle('err', !!err);
+    el.setAttribute('role', err ? 'alert' : 'status');
     el.style.display = 'block';
     clearTimeout(noteTimer);
-    noteTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
+    noteTimer = setTimeout(() => { el.style.display = 'none'; }, err ? 8000 : 4000);
   }
 
   // ── Loading ────────────────────────────────────────────────────────────────
@@ -192,6 +248,7 @@
       const r = await fetch(refresh ? '/api/data?refresh=1' : '/api/data', { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
+      S.access = L.accessFrom(S.access, d);
       const res = L.loadResult(S.data, d);
       S.data = res.data;
       S.error = res.error;
@@ -251,7 +308,7 @@
   }
   function renderSync() {
     const el = $('srvsync'), line = $('srvline'), btn = $('syncnow');
-    btn.hidden = !(S.data && S.data.can_write && S.sync && S.sync.available);
+    btn.hidden = !(canWrite() && S.sync && S.sync.available);
     btn.disabled = !!S.syncNow;
     btn.classList.toggle('busy', !!S.syncNow);
     el.classList.toggle('busy', !!S.syncNow);
@@ -265,8 +322,8 @@
     const v = L.syncStatusView(S.sync, Date.now(), fmtClockSec);
     line.hidden = !v;
     if (!v) return;
-    el.textContent = v.text;
-    el.title = v.title;
+    el.textContent = isPhone() ? L.syncStatusShort(S.sync, Date.now(), fmtClock) : v.text;
+    el.title = v.text + '. ' + v.title;
     el.classList.toggle('warn', v.cls === 'warn');
   }
   async function syncNow() {
@@ -310,15 +367,25 @@
     const others = t.owners.includes(ME) && !allOwners ? '' : `<span class="mi">${esc(t.owners.join(', '))}</span>`;
     const picked = S.selecting && S.sel.has(t.id);
     const oa = L.ownerAction(t);
+    const dis = canWrite() ? '' : ' disabled';
     const ck = S.selecting
       ? `<button class="ck cbx" aria-label="Select task" aria-pressed="${picked}"${t.done ? ' disabled' : ''}></button>`
-      : `<button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : ''}></button>`;
+      : `<button class="ck" aria-label="Mark done" data-act="done"${t.done ? ' disabled' : dis}></button>`;
+    const ownerLbl = oa === 'assign' ? 'Assign' : 'Reassign';
+    // Phone and narrow columns: a row of icon buttons (44px), each with a label and a long-press tooltip.
+    const cacts = `<div class="cacts">
+        <button class="ca" data-act="d1" aria-label="+1 day" data-tip="+1 day"${dis}><span aria-hidden="true">+1</span></button>
+        <button class="ca" data-act="date" aria-label="Set date" data-tip="Set date"${dis}>${IC_CAL}</button>
+        ${oa ? `<button class="ca" data-act="owner" aria-label="${ownerLbl}" data-tip="${ownerLbl}"${dis}>${IC_PEOPLE}</button>` : ''}
+        <button class="ca dots" data-act="dots" aria-label="More actions" data-tip="More">⋯</button>
+        ${canWrite() ? '' : `<span class="rohint">${readOnly() ? 'Log in to edit' : 'Loading…'}</span>`}
+      </div>`;
     return `<article class="card${t.done ? ' done' : ''}${picked ? ' picked' : ''}" data-id="${esc(t.id)}">
       ${ck}
       <div class="tx" data-act="open" title="Open in Joplin">${mdInline(t.title)}<button class="opn" data-act="open" aria-label="Open in Joplin" title="Open in Joplin">↗</button></div>
       <div class="meta"><span class="mi tag"><span class="dot" style="background:${esc(t.notebook_color)}"></span>${esc(t.notebook_path)}</span>${others}${tasksTab ? dueChipHTML(t) : hideDue && t.due ? '' : whenHTML(t, fullDate)}</div>
-      <div class="acts"><button data-act="d1">+1 day</button><button data-act="mon">Mon</button><button data-act="more">Defer…</button>${oa ? `<button data-act="owner">${oa === 'assign' ? 'Assign…' : 'Reassign…'}</button>` : ''}</div>
-      <button class="dots" data-act="dots" aria-label="More actions" title="More actions">⋯</button>
+      <div class="acts"><button data-act="d1"${dis}>+1 day</button><button data-act="mon"${dis}>Mon</button><button data-act="more"${dis}>Defer…</button>${oa ? `<button data-act="owner"${dis}>${oa === 'assign' ? 'Assign…' : 'Reassign…'}</button>` : ''}${canWrite() ? '' : '<span class="rohint">Log in to edit</span>'}</div>
+      ${cacts}
     </article>`;
   }
 
@@ -610,7 +677,9 @@
     const grp = (items, name, hint) => items.length ? `<h3 class="sub">${name} <small>${hint}</small></h3><div class="list">${items.map((t) => cardHTML(t)).join('')}</div>` : '';
     $('comingList').innerHTML = grp(m.coming.tomorrow, 'Tomorrow', fmt(add(S.today, 1), SHORT_DATE)) + grp(m.coming.week, 'This week', colHeaderHint('week')) || '<div class="empty">Nothing coming up.</div>';
     let msg = '';
-    if (!S.data || !S.data.calendar_configured) msg = 'No calendar feed set. Meetings show here once GCAL_ICAL_URL is set.';
+    const calSet = S.session ? S.session.calendar_configured : S.data ? S.data.calendar_configured : undefined;
+    if (calSet === false) msg = 'No calendar feed set. Meetings show here once GCAL_ICAL_URL is set.';
+    else if (!(S.data && S.data.connected) && !cal.error) msg = S.error ? '' : 'Loading…';
     else if (cal.error) msg = cal.error;
     else if (!evs.length) msg = 'No meetings today.';
     $('agendaNote').textContent = msg;
@@ -662,30 +731,51 @@
     const h = tile('today', k.today, 'Due today') + tile('overdue', k.overdue, 'Overdue', ' r') + tile('week', k.week, 'This week') + tile('unassigned', k.unassigned, 'Unassigned');
     if ($('hkpi')._h !== h) { $('hkpi')._h = h; $('hkpi').innerHTML = h; }
     const d = S.data;
-    const ok = !!(d && d.connected) && !S.error;
     const cs = L.connStatus({ data: d, error: S.error, fmtClock });
     $('dot').classList.toggle('bad', cs.cls === 'bad');
     $('dot').classList.toggle('warn', cs.cls === 'warn');
-    const host = (d && d.joplin_host) || 'joplin';
     const connMsg = cs.text;
     $('conntxt').textContent = connMsg;
     $('dot').parentElement.title = connMsg;   // phone shows only the dot; the text is the tooltip
     $('refresh').title = 'Refresh · ' + connMsg;
-    $('ro').innerHTML = d && !d.can_write ? ' <span class="rotag">READ-ONLY</span>' : '';
-    document.body.classList.toggle('ro', !!(d && !d.can_write));
+    $('ro').innerHTML = readOnly() ? ' <span class="rotag">READ-ONLY</span>' : '';
+    document.body.classList.toggle('ro', readOnly());
+    $('dot').classList.toggle('wait', cs.cls === 'wait');
     renderSync();
     const b = $('banner');
     b.hidden = !S.error;
     b.textContent = S.error ? `Tasks may be out of date: ${S.error}` : '';
 
-    $('sJoplin').textContent = host;
-    $('sJoplinV').textContent = ok ? 'Connected' : 'Not connected';
-    const w = !!(d && d.can_write);
-    $('sAccess').textContent = w ? 'Log in once per device with your key link' : 'Open your key link on this device to edit';
-    $('sAccessV').textContent = w ? 'Logged in' : 'Read-only';
-    const cal = (d && d.calendar) || {};
-    $('sCal').textContent = !d || !d.calendar_configured ? 'GCAL_ICAL_URL is not set' : cal.error ? cal.error : 'Google iCal · meetings on Today';
-    $('sCalV').textContent = !d || !d.calendar_configured ? 'Not set' : cal.error ? 'Error' : 'OK';
+    // Unknown reads "Checking…": nothing here turns negative while the first load is still on its way.
+    const rows = L.settingsRows({ data: d, error: S.error, access: S.access, session: S.session, fmtClock });
+    $('sJoplin').textContent = rows.joplin.note;
+    $('sJoplinV').textContent = rows.joplin.value;
+    $('sAccess').textContent = rows.access.note;
+    $('sAccessV').textContent = rows.access.value;
+    $('sCal').textContent = rows.calendar.note;
+    $('sCalV').textContent = rows.calendar.value;
+    fitHeader();
+  }
+
+  // Phone header: the title gets the full width; the icon buttons sit beside it only when the title then fits.
+  function fitHeader() {
+    const top = document.querySelector('.top'), h = $('ttl');
+    top.classList.remove('iconsrow');
+    if (!isPhone()) return;
+    if (h.scrollWidth > h.clientWidth + 1) top.classList.add('iconsrow');
+  }
+
+  // /api/status: write access and the calendar source in milliseconds, without waiting for Joplin or the feed.
+  async function fetchStatus() {
+    try {
+      const r = await fetch('/api/status', { cache: 'no-store' });
+      if (!r.ok) return;
+      const j = await r.json();
+      S.session = j;
+      S.access = L.accessFrom(S.access, j);
+      renderHeader();
+      if (S.data) render();
+    } catch (_) { /* offline: keep what we knew */ }
   }
 
   // ── Assign: picker, single assign, bulk assign ─────────────────────────────
@@ -694,6 +784,8 @@
   const ADD = '\u0001add';
   // Shared by the picker, Merge and Hide: pills, letter headers, A to Z jump bar, order, search.
   const nameSort = () => P.nsort || 'az';
+  const IC_CAL = '<svg class="ic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
+  const IC_PEOPLE = '<svg class="ic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 20a6.5 6.5 0 0 0-3-5.5"/></svg>';
   const IC_CHECK = '<svg class="ic ic-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>';
   const IC_EYE_OFF = '<svg class="ic ic-eyeoff" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.9 17.9A10 10 0 0 1 12 20C5 20 1 12 1 12a18 18 0 0 1 5.1-5.9M9.9 4.2A9 9 0 0 1 12 4c7 0 11 8 11 8a18 18 0 0 1-2.2 3.2M1 1l22 22"/></svg>';
   // Initials circle: a stable color per person (hash of the normalized name), neutral dashed for Unassigned.
@@ -1043,9 +1135,7 @@
     e.stopPropagation();
     menu.innerHTML = `<button data-k="sel" role="menuitem">${S.selecting ? 'Done selecting' : 'Select tasks'}</button>`;
     menu.style.display = 'block';
-    const r = $('barMore').getBoundingClientRect();
-    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
-    menu.style.top = (r.bottom + 4) + 'px';
+    placeMenu($('barMore'));
     menu.onclick = () => { menu.style.display = 'none'; toggleSelect(); };
   };
   // Keyboard: the sheet follows the visible height, and a focused input is scrolled into view.
@@ -1196,12 +1286,7 @@
     menu.innerHTML = opts.map(([l], i) => `<button data-i="${i}" role="menuitem">${l}</button>`).join('') +
       '<label class="sample" style="display:block;padding:6px 12px">Pick a date<input type="date" id="pick"></label>';
     menu.style.display = 'block';
-    const r = btn.getBoundingClientRect();
-    const h = menu.offsetHeight;
-    // Keep clear of the undo button in the bottom-right corner.
-    const top = up ? Math.max(8, r.top - h - 8) : Math.max(8, Math.min(r.bottom + 4, innerHeight - h - 84));
-    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
-    menu.style.top = top + 'px';
+    placeMenu(btn);
     menu.onclick = (e) => {
       const b = e.target.closest('button');
       if (!b) return;
@@ -1216,15 +1301,31 @@
     };
   }
 
-  // The ... menu on a narrow column: the same actions as the card row.
+  // Menus open beside their button, never over it (Logic.menuPlace), clear of the bottom nav and the Undo button.
+  function placeMenu(btn) {
+    menu.style.maxHeight = '';
+    const vv = window.visualViewport;
+    const nav = isPhone() ? $('bnav').getBoundingClientRect().height : 0;
+    const undo = $('toast').style.display === 'flex' ? 64 : 0;
+    const p = L.menuPlace(btn.getBoundingClientRect(), { width: menu.offsetWidth, height: menu.offsetHeight },
+      { w: innerWidth, h: vv ? vv.height : innerHeight, top: 8, bottom: nav + undo + 8 });
+    menu.style.left = p.left + 'px';
+    menu.style.top = p.top + 'px';
+    menu.style.maxHeight = p.maxHeight == null ? '' : p.maxHeight + 'px';
+  }
+
+  // The ⋯ menu. Where the card shows its icon row (+1, date, person) the menu holds the rest; on a narrow
+  // desktop column it holds every action. Read-only: only Open in Joplin.
   function openActions(t, btn) {
     const kind = L.ownerAction(t);
-    const items = [['d1', '+1 day'], ['mon', 'Next Monday'], ['more', 'Defer…']].concat(kind ? [['owner', kind === 'assign' ? 'Assign…' : 'Reassign…']] : []).concat([['open', 'Open in Joplin']]);
+    const row = btn.closest('.cacts'), rowShown = !!(row && row.querySelector('[data-act=d1]').offsetParent);
+    const ownerItem = kind ? [['owner', kind === 'assign' ? 'Assign…' : 'Reassign…']] : [];
+    const items = !canWrite() ? [['open', 'Open in Joplin']]
+      : rowShown ? [['mon', 'Next Monday'], ['more', 'Defer…'], ['open', 'Open in Joplin']]
+        : [['d1', '+1 day'], ['mon', 'Next Monday'], ['more', 'Defer…']].concat(ownerItem, [['open', 'Open in Joplin']]);
     menu.innerHTML = items.map(([k, l]) => `<button data-k="${k}" role="menuitem">${l}</button>`).join('');
     menu.style.display = 'block';
-    const r = btn.getBoundingClientRect();
-    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
-    menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 84)) + 'px';
+    placeMenu(btn);
     menu.onclick = (e) => {
       const b = e.target.closest('button');
       if (!b) return;
@@ -1236,6 +1337,78 @@
       else if (k === 'owner') ownerOne(t);
       else openInJoplin(t);
     };
+  }
+
+  // ── Date sheet: quick picks and the phone's own date picker ────────────────
+  let dTask = null;
+  function openDateSheet(t) {
+    if (!canWrite()) return note('Read-only: log in to edit', true);
+    dTask = t;
+    $('dtask').textContent = t.title.replace(/[*_`]/g, '');
+    $('dcur').textContent = t.due ? 'Due ' + fmt(parse(t.due), SHORT_DATE) : 'No date now';
+    $('dquick').innerHTML = L.quickDates(S.today).map((q) => `<button class="chip" type="button" data-dq="${q.iso || ''}" data-label="${esc(q.label)}">${esc(q.label)}${q.iso ? ` <small>${esc(fmt(parse(q.iso), SHORT_DATE))}</small>` : ''}</button>`).join('');
+    $('dpick').value = t.due || '';
+    $('dsheet').hidden = false;
+  }
+  const closeDate = () => { $('dsheet').hidden = true; };
+  function setDue(due, label) {
+    const t = dTask;
+    closeDate();
+    if (!t) return;
+    if ((t.due || null) === due) return note(due ? `Already due ${fmt(parse(due), SHORT_DATE)}` : 'Already no date');
+    change([{ task: t, op: 'due', due }], label);
+  }
+  $('dquick').onclick = (e) => { const b = e.target.closest('[data-dq]'); if (b) setDue(b.dataset.dq || null, b.dataset.label); };
+  $('dpick').onchange = (e) => { if (e.target.value) setDue(e.target.value, fmt(parse(e.target.value), SHORT_DATE)); };
+  $('dcancel').onclick = closeDate;
+  $('dsheet').addEventListener('click', (e) => { if (e.target === $('dsheet')) closeDate(); });
+
+  // ── Ghost-tap guard for every popup (menu, Settings, every sheet) ──────────
+  // A popup opened by a tap ignores the rest of that touch: a click inside it counts only when its press
+  // started Logic.TAP_GUARD_MS after the popup opened. Also locks the page behind Settings and sheets.
+  let lastDown = null;
+  document.addEventListener('pointerdown', () => { lastDown = performance.now(); }, true);
+  const popupOpen = (el) => (el.classList.contains('sheetwrap') ? !el.hidden : el.style.display === 'block');
+  const POPUPS = [menu, $('set'), ...document.querySelectorAll('.sheetwrap')];
+  const watchPopups = new MutationObserver(() => {
+    POPUPS.forEach((el) => {
+      const o = popupOpen(el);
+      if (o && !el._open) el._openedAt = performance.now();
+      el._open = o;
+    });
+    const lock = POPUPS.some((el) => el !== menu && el._open) && isPhone();
+    document.documentElement.classList.toggle('locked', lock);
+  });
+  POPUPS.forEach((el) => watchPopups.observe(el, { attributes: true, attributeFilter: ['hidden', 'style'] }));
+  document.addEventListener('click', (e) => {
+    const p = e.target.closest && e.target.closest('#menu,#set,.sheetwrap');
+    if (!p || !p._open) return;
+    if (!L.tapAllowed({ openedAt: p._openedAt, downAt: lastDown, keyboard: e.detail === 0 })) { e.stopImmediatePropagation(); e.preventDefault(); }
+  }, true);
+
+  // ── Long press on a card icon: show its label, and the press does nothing else ──
+  let tipTimer = 0, tipShownFor = null;
+  document.addEventListener('pointerdown', (e) => {
+    const b = e.target.closest && e.target.closest('[data-tip]');
+    clearTimeout(tipTimer); tipShownFor = null;
+    if (!b || e.pointerType !== 'touch') return;
+    tipTimer = setTimeout(() => { tipShownFor = b; showTip(b); }, 500);
+  }, true);
+  ['pointerup', 'pointercancel'].forEach((type) => document.addEventListener(type, () => clearTimeout(tipTimer), true));
+  document.addEventListener('click', (e) => {
+    if (tipShownFor && e.target.closest && e.target.closest('[data-tip]') === tipShownFor) { e.stopImmediatePropagation(); e.preventDefault(); }
+    tipShownFor = null;
+  }, true);
+  document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('[data-tip]')) e.preventDefault(); });
+  let tipHide = 0;
+  function showTip(b) {
+    const tip = $('tip'), r = b.getBoundingClientRect();
+    tip.textContent = b.dataset.tip;
+    tip.hidden = false;
+    tip.style.left = Math.max(8, Math.min(r.left + r.width / 2 - tip.offsetWidth / 2, innerWidth - tip.offsetWidth - 8)) + 'px';
+    tip.style.top = Math.max(8, r.top - tip.offsetHeight - 8) + 'px';
+    clearTimeout(tipHide);
+    tipHide = setTimeout(() => { tip.hidden = true; }, 1500);
   }
 
   // ── Clicks ─────────────────────────────────────────────────────────────────
@@ -1316,6 +1489,7 @@
     if (act === 'mon') change([{ task: t, op: 'due', due: iso(L.nextMonday(S.today)) }], 'Monday');
     if (act === 'more') openMenu([t], a);
     if (act === 'dots') openActions(t, a);
+    if (act === 'date') openDateSheet(t);
     if (act === 'owner') ownerOne(t);
     if (act === 'open') openInJoplin(t);
   });
@@ -1348,6 +1522,7 @@
   $('gear').onclick = (e) => {
     e.stopPropagation();
     const s = $('set'), o = s.style.display !== 'block';
+    if (o) s.style.setProperty('--set-top', Math.round($('gear').getBoundingClientRect().bottom + 8) + 'px');
     s.style.display = o ? 'block' : 'none';
     $('gear').setAttribute('aria-expanded', o);
   };
@@ -1805,7 +1980,8 @@
     card.style.transform = ''; delete card.dataset.sw;
     if (!was || Math.abs(dx) < 90) return;
     const t = S.tasks.find((x) => x.id === card.dataset.id);
-    if (!t || !canWrite()) return;
+    if (!t) return;
+    if (!canWrite()) return note('Read-only: log in to edit', true);
     if (dx > 0) change([{ task: t, op: 'done' }], 'Marked done');
     else openMenu([t], card);
   }, { passive: true });
@@ -1841,11 +2017,13 @@
 
   // ── Start ──────────────────────────────────────────────────────────────────
   let wasPhone = isPhone(), wasNarrow = boardNarrow();
-  addEventListener('resize', () => { if (wasPhone !== isPhone() || wasNarrow !== boardNarrow()) { wasPhone = isPhone(); wasNarrow = boardNarrow(); render(); } });
+  addEventListener('resize', () => { if (wasPhone !== isPhone() || wasNarrow !== boardNarrow()) { wasPhone = isPhone(); wasNarrow = boardNarrow(); render(); } else fitHeader(); });
+  if (document.fonts) document.fonts.ready.then(fitHeader);
   applyPrefs();
   window.Theme.load();
   applyBrand(BR);
   showView(fromHash());
+  fetchStatus();
   load();
   AR.start();
   pollSync();

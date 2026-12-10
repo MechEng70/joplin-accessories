@@ -9,6 +9,10 @@ from unittest import mock
 
 import branding as b
 import joplin_dashboard as jd
+import tempfile as _tempfile
+# Never write the task log next to the real settings.json during tests.
+jd.TASK_LOG = Path(_tempfile.mkdtemp(prefix="dash-test-")) / "task_changes.jsonl"
+jd.log.setLevel("WARNING")  # quiet the per-write INFO lines
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
 WEBP = b"RIFF\x24\0\0\0WEBPVP8 " + b"\0" * 20

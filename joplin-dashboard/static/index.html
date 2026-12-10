@@ -207,6 +207,16 @@
   </section>
 </div>
 
+<div class="sheetwrap bottom" id="dsheet" hidden>
+  <section class="sheet dsheet" role="dialog" aria-modal="true" aria-labelledby="dh">
+    <header><h2 id="dh">Set date</h2><span class="sheetbtns"><button class="chip" id="dcancel">Cancel</button></span></header>
+    <p class="dtask" id="dtask"></p>
+    <p class="sample" id="dcur"></p>
+    <div class="dquick" id="dquick"></div>
+    <label class="fld">Pick a date<input type="date" id="dpick"></label>
+  </section>
+</div>
+
 <div class="sheetwrap" id="apsheet" hidden>
   <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="aph">
     <header>
@@ -258,6 +268,7 @@
   <span class="seln num" id="selN"></span>
   <button id="selOwner">Assign to…</button><button id="selDefer">Defer…</button><button id="selDone">Done</button><button id="selClear">Clear</button>
 </div>
+<div class="tip" id="tip" role="tooltip" hidden></div>
 <div class="toast" id="toast" role="status"><span id="tmsg" class="sr"></span><button id="undo" aria-label="Undo" title="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button></div>
 <div class="note" id="note" role="status"></div>
 

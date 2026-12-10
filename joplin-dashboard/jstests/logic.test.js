@@ -1226,10 +1226,16 @@ test('bottom nav: three tabs with icons and labels, fixed, safe-area aware, desk
   assert.match(APP_CSS, /\.bnav\{[^}]*position:fixed[^}]*env\(safe-area-inset-bottom/);
 });
 
-test('card actions: the ... menu button exists on every card and shows on phone, the action row hides', () => {
-  assert.match(fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8'), /data-act="dots"/);
-  assert.match(APP_CSS, /@media\(max-width:899px\)\{[^]*?\.card:not\(\.done\) \.dots\{display:inline-flex/);
-  assert.match(APP_CSS, /\.card \.acts\{display:none\}/);
+test('card actions: phone shows the icon row (+1, date, person, ⋯) and never the hover row', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
+  for (const act of ['d1', 'date', 'owner', 'dots']) assert.match(app, new RegExp(`class="ca[^"]*" data-act="${act}"`));
+  assert.match(APP_CSS, /@media\(max-width:899px\)\{[^]*?\.card:not\(\.done\) \.cacts\{display:flex\}/);
+  assert.match(APP_CSS, /@media\(max-width:899px\)\{[^]*?\.card \.acts\{display:none!important\}/);
+  // v2.3.3 regression: the hover row may only appear on devices with a real hover (it ate the ⋯ tap on phone).
+  for (const m of APP_CSS.matchAll(/[^{}]*:hover \.acts[^{}]*\{display:flex\}/g)) {
+    const before = APP_CSS.slice(0, m.index);
+    assert.match(before.slice(before.lastIndexOf('@media')), /^@media \(hover:hover\) and \(pointer:fine\)\{[^}]*$/, m[0]);
+  }
 });
 
 test('phone: glass defaults to Off and blur is capped at 12px', () => {
@@ -1731,7 +1737,8 @@ test('connection status: green with fetched time; amber with last good time afte
   assert.deepEqual(L.connStatus({ data: good, error: null, fmtClock: clock }), { cls: 'ok', text: 'Connected · plex:41184 · fetched 17:05' });
   assert.deepEqual(L.connStatus({ data: good, error: 'x', fmtClock: clock }), { cls: 'warn', text: 'Refresh failed · last good 17:05' });
   assert.deepEqual(L.connStatus({ data: { connected: false }, error: 'x', fmtClock: clock }), { cls: 'bad', text: 'Not connected' });
-  assert.deepEqual(L.connStatus({ data: null, error: null, fmtClock: clock }), { cls: 'bad', text: 'Connecting…' });
+  // Still loading is neutral, never red (v2.3.3 item 0: the red dot at 20:56 was the first load in flight).
+  assert.deepEqual(L.connStatus({ data: null, error: null, fmtClock: clock }), { cls: 'wait', text: 'Connecting…' });
 });
 
 test('auto-refresh wiring: the page uses the server interval, 0 turns it off, and every busy condition is checked', () => {
@@ -1823,4 +1830,128 @@ test('syncAge: seconds under a minute, then minutes, hours, days; never negative
 test('syncStatusView: relative age switches to minutes past 60 s', () => {
   const at = AT(SYNC_ST.finished_at);
   assert.equal(L.syncStatusView(SYNC_ST, at + 3 * 60000 + 5000, syncClock).text, 'Server synced 18:38:01 · 3 min ago');
+});
+
+
+// ── v2.3.3 phone round ──────────────────────────────────────────────────────
+test('access: only an answer that states can_write changes it; a Joplin error never turns it read-only', () => {
+  assert.equal(L.accessFrom(null, undefined), null);
+  assert.equal(L.accessFrom(true, { connected: false, error: 'Joplin API timed out.' }), true);   // old server shape
+  assert.equal(L.accessFrom(true, { connected: false, error: 'x', can_write: true }), true);
+  assert.equal(L.accessFrom(true, { connected: true, can_write: false }), false);               // server says so
+  assert.equal(L.accessFrom(false, { can_write: true }), true);
+  assert.equal(L.accessFrom(true, null), true);                                                    // network error
+});
+
+test('settings rows: unknown reads Checking…, never Not connected / Read-only / not set', () => {
+  const clock = (iso) => iso.slice(11, 16);
+  const loading = L.settingsRows({ data: null, error: null, access: null, session: null, fmtClock: clock });
+  assert.deepEqual([loading.joplin.value, loading.access.value, loading.calendar.value], ['Checking…', 'Checking…', 'Checking…']);
+  const sess = { can_write: true, auth_required: true, joplin_host: 'joplin:80', calendar_configured: true, calendar_source: 'Google Calendar (iCal)' };
+  const early = L.settingsRows({ data: null, error: null, access: true, session: sess, fmtClock: clock });
+  assert.deepEqual([early.joplin.value, early.access.value, early.calendar.value], ['Checking…', 'Logged in', 'Set']);
+  assert.equal(early.calendar.note, 'Google Calendar (iCal)');
+  const good = { connected: true, joplin_host: 'joplin:80', fetched_at: '2026-12-09T20:55:00Z', calendar: { today: [1, 2, 3, 4, 5, 6, 7] } };
+  const ok = L.settingsRows({ data: good, error: null, access: true, session: sess, fmtClock: clock });
+  assert.deepEqual([ok.joplin.value, ok.calendar.value, ok.calendar.note], ['Connected', 'OK', 'Google Calendar (iCal) · 7 meetings today']);
+  const blip = L.settingsRows({ data: good, error: 'Joplin API timed out.', access: true, session: sess, fmtClock: clock });
+  assert.deepEqual([blip.joplin.value, blip.access.value, blip.calendar.value], ['Refresh failed', 'Logged in', 'OK']);
+  const none = L.settingsRows({ data: good, error: null, access: true, session: { ...sess, calendar_configured: false }, fmtClock: clock });
+  assert.equal(none.calendar.value, 'Not set');
+  const calErr = L.settingsRows({ data: { ...good, calendar: { error: 'Calendar feed failed: timeout' } }, error: null, access: true, session: sess, fmtClock: clock });
+  assert.deepEqual([calErr.calendar.value, calErr.calendar.note], ['Error', 'Calendar feed failed: timeout']);
+  const down = L.settingsRows({ data: { connected: false, can_write: true, calendar_configured: true, calendar_source: 'x' }, error: 'Cannot reach Joplin', access: true, session: null, fmtClock: clock });
+  assert.deepEqual([down.joplin.value, down.access.value, down.calendar.value], ['Not connected', 'Logged in', 'Set']);
+  assert.equal(L.settingsRows({ data: null, error: null, access: false, session: sess, fmtClock: clock }).access.value, 'Read-only');
+});
+
+test('tap guard: the opening touch and anything that started before +300 ms never reaches the popup', () => {
+  const t0 = 1000;
+  assert.equal(L.tapAllowed({ openedAt: t0, downAt: t0 - 5 }), false);        // the touch that opened it
+  assert.equal(L.tapAllowed({ openedAt: t0, downAt: t0 + 120 }), false);      // a finger bounce
+  assert.equal(L.tapAllowed({ openedAt: t0, downAt: null }), false);          // click with no touch seen
+  assert.equal(L.tapAllowed({ openedAt: t0, downAt: t0 + L.TAP_GUARD_MS }), true);
+  assert.equal(L.tapAllowed({ openedAt: t0, downAt: t0 + 10, keyboard: true }), true);
+  assert.equal(L.tapAllowed({ openedAt: null, downAt: null }), true);         // not a guarded popup
+});
+
+test('menu placement: never over the button that opened it, below when it fits, else above, else scrolls', () => {
+  const vp = { w: 412, h: 780, top: 8, bottom: 72 };
+  const m = { width: 190, height: 234 };
+  const overlaps = (a, p, h) => p.top < a.bottom + L.MENU_GAP && p.top + h > a.top - L.MENU_GAP;
+  for (let y = 60; y < 700; y += 7) {
+    const a = { left: 300, top: y, bottom: y + 44, right: 344 };
+    const p = L.menuPlace(a, m, vp);
+    const h = p.maxHeight == null ? m.height : p.maxHeight;
+    assert.ok(!overlaps(a, p, h), `button at ${y}: menu ${p.top}..${p.top + h}`);
+    assert.ok(p.top >= vp.top && p.top + h <= vp.h - vp.bottom, `inside the band at ${y}`);
+    assert.ok(p.left >= 8 && p.left + m.width <= vp.w - 8);
+  }
+  assert.equal(L.menuPlace({ left: 10, top: 100, bottom: 144 }, m, vp).top, 156);           // below
+  assert.equal(L.menuPlace({ left: 10, top: 600, bottom: 644 }, m, vp).top, 600 - 12 - 234); // above
+  const tight = L.menuPlace({ left: 10, top: 300, bottom: 344 }, { width: 190, height: 600 }, vp);
+  assert.ok(tight.maxHeight > 0 && tight.maxHeight < 600);
+});
+
+test('quick dates: Tomorrow, Mon, Next week, No date', () => {
+  const q = L.quickDates(L.parse('2026-12-09'));   // a Wednesday
+  assert.deepEqual(q.map((x) => [x.label, x.iso]), [['Tomorrow', '2026-12-10'], ['Mon', '2026-12-14'], ['Next week', '2026-12-16'], ['No date', null]]);
+  assert.equal(L.quickDates(L.parse('2026-12-14'))[1].iso, '2026-12-21');   // on a Monday: the next one
+});
+
+test('phone sync line: one short line', () => {
+  const hm = (iso) => iso.slice(11, 16);
+  const st = { available: true, ok: true, finished_at: '2026-12-09T20:50:00Z' };
+  assert.equal(L.syncStatusShort(st, Date.parse('2026-12-09T20:54:30Z'), hm), 'Synced 20:50 · 4 min');
+  assert.equal(L.syncStatusShort({ ...st, ok: false }, Date.parse('2026-12-09T20:50:12Z'), hm), 'Sync failed 20:50 · 12 s');
+  assert.equal(L.syncStatusShort({ available: false }, 0, hm), null);
+});
+
+test('queue: undo after the write went out returns the item as committed, once', async () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 'orig' }]);
+  h.fire();
+  await h.q.idle();
+  assert.deepEqual(h.sent, ['a:1']);
+  assert.ok(h.q.canUndo());
+  const back = h.q.undoLast();
+  assert.equal(back.length, 1);
+  assert.equal(back[0].committed, true);
+  assert.equal(back[0].prev, 'orig');
+  assert.deepEqual(h.q.undoLast(), []);
+  assert.equal(h.q.canUndo(), false);
+});
+
+test('queue: beacon-flushed items stay undoable; a new change or expireUndo ends it', () => {
+  const h = harness();
+  h.q.push([{ id: 'a', value: 1, prev: 0 }]);
+  h.q.flushNow(() => {});
+  assert.ok(h.q.canUndo());
+  h.q.expireUndo();
+  assert.equal(h.q.canUndo(), false);
+  h.q.push([{ id: 'b', value: 1, prev: 0 }]);
+  h.fire();
+  h.q.push([{ id: 'c', value: 1, prev: 0 }]);
+  assert.deepEqual(h.q.undoLast().map((x) => x.id), ['c']);   // b is not undone by the undo for c
+});
+
+test('queue: a revert waits for the write still in flight', async () => {
+  const order = [];
+  let release;
+  const q = L.createQueue({
+    setTimer: (fn) => fn, clearTimer: () => {},
+    send: (it) => new Promise((r) => { order.push('send ' + it.id); release = () => r({ ok: true }); }),
+    onResult: () => order.push('sent'),
+    revert: async (it) => { order.push('revert ' + it.id); return { ok: true }; },
+    onRevert: (it, res) => order.push('reverted ' + res.ok),
+  });
+  q.push([{ id: 'a', prev: 0 }]);
+  q.items()[0].timer();
+  const [it] = q.undoLast();
+  q.revert(it);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['send a']);
+  release();
+  await q.idle();
+  assert.deepEqual(order, ['send a', 'sent', 'revert a', 'reverted true']);
 });

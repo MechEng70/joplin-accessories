@@ -10,6 +10,10 @@ from unittest import mock
 import requests
 
 import joplin_dashboard as jd
+import tempfile as _tempfile
+# Never write the task log next to the real settings.json during tests.
+jd.TASK_LOG = Path(_tempfile.mkdtemp(prefix="dash-test-")) / "task_changes.jsonl"
+jd.log.setLevel("WARNING")  # quiet the per-write INFO lines
 import task_parser as tp
 
 
@@ -728,3 +732,174 @@ class SyncStatusTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionFactsTests(unittest.TestCase):
+    """Item 0 (v2.3.3): a failed Joplin read never makes the page read-only or 'no calendar'."""
+
+    ORIGIN = {"Origin": "http://localhost"}
+
+    def setUp(self):
+        for target in (mock.patch.object(jd, "DASHBOARD_KEY", "s3cret-key"),
+                       mock.patch.object(jd, "GCAL_ICAL_URL", "https://calendar.google.com/calendar/ical/x/private-abc/basic.ics")):
+            target.start()
+            self.addCleanup(target.stop)
+        self.client = jd.app.test_client()
+        self.client.get("/login?key=s3cret-key")
+
+    def test_failed_data_keeps_write_access_and_calendar(self):
+        with mock.patch.object(jd, "joplin_snapshot", side_effect=requests.Timeout()):
+            d = self.client.get("/api/data").get_json()
+        self.assertFalse(d["connected"])
+        self.assertEqual(d["error"], "Joplin API timed out.")
+        self.assertIs(d["can_write"], True)
+        self.assertIs(d["calendar_configured"], True)
+        self.assertEqual(d["calendar_source"], "Google Calendar (iCal)")
+
+    def test_failed_data_without_cookie_is_read_only(self):
+        anon = jd.app.test_client()
+        with mock.patch.object(jd, "joplin_snapshot", side_effect=requests.ConnectionError()):
+            d = anon.get("/api/data").get_json()
+        self.assertIs(d["can_write"], False)
+
+    def test_status_needs_no_joplin_and_no_calendar(self):
+        with mock.patch.object(jd, "joplin_request", side_effect=AssertionError("no Joplin call")), \
+                mock.patch.object(jd.requests, "get", side_effect=AssertionError("no calendar call")):
+            resp = self.client.get("/api/status")
+        self.assertEqual(resp.status_code, 200)
+        d = resp.get_json()
+        self.assertEqual((d["can_write"], d["auth_required"], d["calendar_configured"]), (True, True, True))
+        self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+
+    def test_calendar_source_never_shows_the_private_url(self):
+        self.assertNotIn("private", jd.calendar_source())
+        with mock.patch.object(jd, "GCAL_ICAL_URL", "https://cal.example.org/feed.ics?token=abc"):
+            self.assertEqual(jd.calendar_source(), "iCal feed (cal.example.org)")
+        with mock.patch.object(jd, "GCAL_ICAL_URL", ""):
+            self.assertIsNone(jd.calendar_source())
+
+
+class CalendarCacheTests(unittest.TestCase):
+    ICS = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Standup\r\n"
+           b"DTSTART:20261209T150000Z\r\nDTEND:20261209T153000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+
+    def setUp(self):
+        for target in (mock.patch.object(jd, "GCAL_ICAL_URL", "https://calendar.google.com/x.ics"),
+                       mock.patch.dict(jd._cal_cache, {"at": None, "body": None})):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def test_feed_downloaded_once_within_cache_time(self):
+        ok = fake_response(200, self.ICS.decode())
+        with mock.patch.object(jd.requests, "get", return_value=ok) as get:
+            a = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+            b = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(len(a["today"]), 1)
+        self.assertEqual(a, b)
+
+    def test_failed_download_is_not_cached(self):
+        ok = fake_response(200, self.ICS.decode())
+        with mock.patch.object(jd.requests, "get", side_effect=[requests.Timeout(), ok]) as get:
+            a = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+            b = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+        self.assertIn("error", a)
+        self.assertNotIn("error", b)
+        self.assertEqual(get.call_count, 2)
+
+
+class TaskRevertTests(unittest.TestCase):
+    """Item 1 (v2.3.3): every committed change can be undone by its change id, and only that change."""
+
+    ORIGIN = {"Origin": "http://localhost"}
+    BODY = ("intro\n"
+            "- [ ] Alpha (Owner: Jason, due: 2026-12-14) <!-- tid:aaa111 -->\n"
+            "- [ ] Beta (Owner: Jason) <!-- tid:bbb222 -->\n")
+
+    def setUp(self):
+        self.joplin = FakeJoplin({"n1": {"id": "n1", "body": self.BODY, "is_todo": 0}})
+        tmp = Path(_tempfile.mkdtemp(prefix="dash-test-"))
+        self.log = tmp / "task_changes.jsonl"
+        for target in (mock.patch.object(jd, "joplin_request", self.joplin),
+                       mock.patch.object(jd, "DASHBOARD_KEY", ""),
+                       mock.patch.object(jd, "TASK_LOG", self.log),
+                       mock.patch.object(jd, "OWNER_LOG", tmp / "owner_changes.jsonl")):
+            target.start()
+            self.addCleanup(target.stop)
+        self.client = jd.app.test_client()
+
+    def post(self, path, **body):
+        return self.client.post(path, json=body, headers=self.ORIGIN)
+
+    def plus_one(self, cid="c-plus-one-1"):
+        return self.post("/api/task/due", id="aaa111", source_note_id="n1", due="2026-12-15",
+                         text="Alpha (Owner: Jason, due: 2026-12-14)", change_id=cid)
+
+    def test_write_echoes_change_id_and_logs_both_lines(self):
+        resp = self.plus_one()
+        self.assertEqual(resp.get_json()["change_id"], "c-plus-one-1")
+        rows = jd.owner_bulk.read_log(self.log)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["op"], "due")
+        self.assertIn("due: 2026-12-14", rows[0]["old_line"])
+        self.assertIn("due: 2026-12-15", rows[0]["new_line"])
+
+    def test_revert_puts_the_old_line_back(self):
+        self.plus_one()
+        resp = self.post("/api/task/revert", change_id="c-plus-one-1")
+        self.assertEqual(resp.status_code, 200)
+        d = resp.get_json()
+        self.assertEqual(self.joplin.notes["n1"]["body"], self.BODY)
+        self.assertEqual((d["due"], d["done"]), ("2026-12-14", False))
+        self.assertEqual(d["text"], "Alpha (Owner: Jason, due: 2026-12-14)")
+
+    def test_revert_twice_writes_once(self):
+        self.plus_one()
+        self.post("/api/task/revert", change_id="c-plus-one-1")
+        puts = len(self.joplin.puts)
+        again = self.post("/api/task/revert", change_id="c-plus-one-1")
+        self.assertEqual(again.status_code, 200)
+        self.assertTrue(again.get_json()["already"])
+        self.assertEqual(len(self.joplin.puts), puts)
+
+    def test_revert_refused_when_line_edited_since(self):
+        self.plus_one()
+        self.joplin.notes["n1"]["body"] = self.joplin.notes["n1"]["body"].replace("Alpha", "Alpha edited")
+        puts = len(self.joplin.puts)
+        resp = self.post("/api/task/revert", change_id="c-plus-one-1")
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(len(self.joplin.puts), puts)
+
+    def test_revert_done(self):
+        self.post("/api/task/complete", tid="bbb222", source_note_id="n1", text="Beta (Owner: Jason)", change_id="c-done-001")
+        self.assertIn("[x] Beta", self.joplin.notes["n1"]["body"])
+        d = self.post("/api/task/revert", change_id="c-done-001").get_json()
+        self.assertEqual(self.joplin.notes["n1"]["body"], self.BODY)
+        self.assertFalse(d["done"])
+
+    def test_revert_owner(self):
+        self.post("/api/task/owner", id="bbb222", source_note_id="n1", text="Beta (Owner: Jason)", owner="Katie",
+                  change_id="c-owner-01")
+        self.assertIn("Owner: Katie", self.joplin.notes["n1"]["body"])
+        d = self.post("/api/task/revert", change_id="c-owner-01").get_json()
+        self.assertEqual(self.joplin.notes["n1"]["body"], self.BODY)
+        self.assertEqual(d["owners"], ["Jason"])
+
+    def test_unknown_and_bad_ids(self):
+        self.assertEqual(self.post("/api/task/revert", change_id="never-sent").status_code, 404)
+        self.assertEqual(self.post("/api/task/revert", change_id="x y").status_code, 400)
+        self.assertEqual(self.post("/api/task/due", id="aaa111", source_note_id="n1", due="2026-12-15",
+                                   change_id="../bad").status_code, 400)
+        self.assertEqual(self.joplin.puts, [])
+
+    def test_revert_needs_auth(self):
+        self.plus_one()
+        with mock.patch.object(jd, "DASHBOARD_KEY", "k"):
+            self.assertEqual(self.post("/api/task/revert", change_id="c-plus-one-1").status_code, 403)
+
+    def test_native_todo_revert(self):
+        self.joplin.notes["t1"] = {"id": "t1", "is_todo": 1, "todo_due": 111, "todo_completed": 0}
+        self.post("/api/task/due", id="todo-t1", source_note_id="t1", due="2026-12-15", change_id="c-todo-01")
+        self.assertNotEqual(self.joplin.notes["t1"]["todo_due"], 111)
+        self.assertEqual(self.post("/api/task/revert", change_id="c-todo-01").status_code, 200)
+        self.assertEqual(self.joplin.notes["t1"]["todo_due"], 111)

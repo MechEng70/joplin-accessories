@@ -137,7 +137,7 @@ button:disabled{cursor:default}
 .tabs button[aria-selected=true]{background:var(--header-active-bg);color:var(--header-active-ink)}
 
 /* Settings panel */
-.set{position:fixed;z-index:25;top:72px;right:max(4vw,16px);width:min(340px,calc(100vw - 32px));max-height:calc(100vh - 88px);overflow:auto;background:var(--card);color:var(--ink);border:var(--border-w) solid var(--rule);border-radius:var(--radius-panel);box-shadow:var(--shadow-panel),var(--glow);padding:16px;display:none}
+.set{position:fixed;z-index:25;top:72px;right:max(4vw,16px);width:min(340px,calc(100vw - 32px));max-height:calc(100vh - 88px);max-height:calc(100dvh - 88px);overflow-y:auto;overscroll-behavior:contain;background:var(--card);color:var(--ink);border:var(--border-w) solid var(--rule);border-radius:var(--radius-panel);box-shadow:var(--shadow-panel),var(--glow);padding:16px;display:none}
 .set h2{font-size:18px;margin-bottom:10px}
 .set .row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:var(--border-w) solid var(--rule);font-size:15px}
 .set .row small{display:block;color:var(--mute);font-size:13px}
@@ -232,7 +232,10 @@ main{zoom:var(--z,1);padding-bottom:96px}
 .acts button:hover{color:var(--accent);border-color:var(--accent)}
 .bulk{margin-top:8px;border:1px dashed var(--red);background:none;color:var(--red);border-radius:var(--radius-ctl);padding:8px;min-height:40px;font-size:14px}
 .empty{color:var(--mute);font-size:14px;text-align:center;padding:24px 8px;border:1px dashed var(--rule);border-radius:var(--radius-card)}
-.ro .acts,.ro .bulk{display:none!important}
+.ro .bulk{display:none!important}
+.acts button:disabled,.cacts .ca:disabled,.card .ck:disabled{opacity:.4;cursor:not-allowed}
+.card.done .ck:disabled{opacity:1}
+.rohint{align-self:center;font-size:12px;color:var(--mute);font-style:italic}
 .ro .card{cursor:default}
 
 /* Today */
@@ -265,7 +268,9 @@ main{zoom:var(--z,1);padding-bottom:96px}
 .g-agenda{grid-area:a}.g-do{grid-area:d}.g-coming{grid-area:c}
 .coming .card{padding:8px 10px}
 .coming .card .acts{display:none}
-.coming .card:hover .acts,.coming .card:focus-within .acts{display:flex}
+/* Hover reveal only where there is a real hover: on touch, :hover/:focus-within from the finger on ⋯ used to
+   pop this row in under the finger, and the same tap pressed +1 day (v2.3.3). */
+@media (hover:hover) and (pointer:fine){.coming .card:hover .acts,.coming .card:focus-within .acts{display:flex}}
 .coming .list{margin-bottom:10px}
 
 /* Plan */
@@ -274,7 +279,7 @@ h3.sub:first-child{margin-top:0}
 h3.sub small{font-weight:500}
 
 /* Defer menu, undo button, note toast */
-.menu{position:fixed;z-index:20;background:var(--card);border:var(--border-w) solid var(--rule);border-radius:var(--radius-card);box-shadow:var(--shadow-float);padding:6px;display:none;min-width:190px}
+.menu{position:fixed;z-index:20;background:var(--card);border:var(--border-w) solid var(--rule);border-radius:var(--radius-card);box-shadow:var(--shadow-float);padding:6px;display:none;min-width:190px;overflow-y:auto;overscroll-behavior:contain}
 .menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 12px;border-radius:var(--radius-ctl);min-height:40px}
 .menu button:hover{background:var(--panel)}
 .menu input{width:100%;font:16px var(--font-text);padding:8px;margin-top:4px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--bg);color:var(--ink)}
@@ -283,6 +288,17 @@ h3.sub small{font-weight:500}
 .toast button:hover{background:var(--undo-hover)}
 .toast svg{width:24px;height:24px}
 @keyframes pop{from{transform:scale(.6);opacity:0}}
+.note.err{border-left:4px solid var(--red);font-weight:600}
+.tip{position:fixed;z-index:60;background:var(--note-bg);color:var(--note-ink);border-radius:var(--radius-sm);padding:6px 10px;font-size:13px;box-shadow:var(--shadow-float);pointer-events:none}
+.tip[hidden]{display:none}
+/* Settings or a sheet open on the phone: the page behind stays put. */
+html.locked,html.locked body{overflow:hidden;overscroll-behavior:none}
+.dquick{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.dquick .chip{min-height:48px;justify-content:center;flex-direction:column;gap:2px}
+.dquick small{font-size:12px;color:var(--mute);font-weight:400}
+.dtask{font-weight:600;margin:4px 0}
+.dsheet .fld input[type=date]{display:block;width:100%;margin-top:6px;font:16px var(--font-text);padding:10px;min-height:48px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--bg);color:var(--ink)}
+.conn .ok.wait{background:var(--header-mute)}
 .note{position:fixed;left:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 104px);background:var(--note-bg);color:var(--note-ink);border-radius:var(--radius-card);padding:10px 14px;font-size:14px;box-shadow:var(--shadow-float);z-index:30;display:none;pointer-events:none}
 
 /* Notebook colors: dialog on desktop, full-screen sheet on the phone */
@@ -486,7 +502,7 @@ ul.chk{list-style:none;padding-left:0}
 .tkc .od{color:var(--red)}
 .tkl{margin-top:8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px}
 .tkl .card .acts{display:none}
-.tkl .card:hover .acts,.tkl .card:focus-within .acts{display:flex}
+@media (hover:hover) and (pointer:fine){.tkl .card:hover .acts,.tkl .card:focus-within .acts{display:flex}}
 @media(max-width:700px){.tkl{display:flex;flex-direction:column}}
 /* Bulk assign preview: owner text that would be overwritten, one group per text */
 .phg{border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);padding:8px 12px;margin:8px 0}
@@ -525,10 +541,13 @@ ul.chk{list-style:none;padding-left:0}
 .railbtn .rn{margin-top:auto;font-size:13px}
 .col.rail .list{position:absolute;inset:0;z-index:0;opacity:0;pointer-events:none;min-height:0;overflow:hidden}
 .dragging-card .col.rail .list{z-index:2;pointer-events:auto}
-.dots{display:none;grid-column:2;justify-self:start;min-height:30px;min-width:44px;margin-top:4px;border:var(--border-w) solid var(--rule);background:none;border-radius:var(--radius-ctl);font-size:18px;line-height:1;color:var(--mute)}
+.cacts{display:none;grid-column:2;gap:6px;align-items:center;flex-wrap:wrap;margin-top:4px}
+.cacts .ca{display:inline-flex;align-items:center;justify-content:center;min-height:30px;min-width:44px;padding:0 8px;border:var(--border-w) solid var(--rule);background:none;border-radius:var(--radius-ctl);font-size:14px;font-weight:600;line-height:1;color:var(--mute);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+.cacts .ca.dots{font-size:18px}
+.cacts .ca:not(:disabled):hover{color:var(--accent);border-color:var(--accent)}
 .col.narrow .acts{display:none}
-.col.narrow .card:not(.done) .dots{display:inline-flex;align-items:center;justify-content:center}
-.ro .dots{display:none!important}
+.col.narrow .card:not(.done) .cacts{display:flex}
+.col.narrow .cacts .ca:not(.dots){display:none}
 @media(max-width:899px){
   /* Board phone layout: one column at a time, one toolbar row, filters in a sheet, actions behind the ... menu */
   .btool{flex-wrap:nowrap;padding:8px 16px 0}
@@ -553,8 +572,10 @@ ul.chk{list-style:none;padding-left:0}
   .board .col{display:none;min-height:0;padding:10px}
   .board .col.active{display:flex}
   .board .col .hint{display:none}
-  .card .acts{display:none}
-  .card:not(.done) .dots{display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px}
+  .card .acts{display:none!important}
+  .card:not(.done) .cacts{display:flex}
+  .col.narrow .cacts .ca:not(.dots){display:inline-flex}
+  .cacts .ca{min-height:44px;min-width:44px}
 }
 .card[data-sw=done]{box-shadow:inset 6px 0 0 var(--accent)}
 .card[data-sw=defer]{box-shadow:inset -6px 0 0 var(--amber)}
@@ -590,8 +611,22 @@ ul.chk{list-style:none;padding-left:0}
   #bulkAssign:disabled{display:none}
   .chip,.tgl,.ib,.pick button{min-height:44px}
   .pick button{min-width:44px}
-  .sheet{height:var(--vvh,100%);overflow-y:auto}
+  .sheet{height:var(--vvh,100%);overflow-y:auto;overscroll-behavior:contain}
   #v-today{padding-bottom:16px}
+  /* Undo and messages sit above the bottom nav (they were under it: an Undo tap opened Tasks). */
+  .toast,.note{bottom:calc(64px + 12px + env(safe-area-inset-bottom,0px));z-index:45}
+  /* Settings scrolls inside itself, between the header and the bottom nav, in the visible viewport. */
+  .set{top:var(--set-top,64px);max-height:calc(var(--vvh,100dvh) - var(--set-top,64px) - 64px - env(safe-area-inset-bottom,0px) - 8px)}
+  /* Short sheets (Set date) sit at the bottom, above the keyboard and inside the visible viewport. */
+  .sheetwrap.bottom{align-items:flex-end}
+  .sheetwrap.bottom .sheet{height:auto;max-height:var(--vvh,100dvh);border-radius:var(--radius-panel) var(--radius-panel) 0 0}
+  /* Header: title full width; icons beside it only when it fits (fitHeader adds .iconsrow otherwise). */
+  .tbox .brand{min-width:0}
+  .top h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .srvsync{white-space:nowrap}
+  .top p.srvline{min-width:0;max-width:100%;overflow:hidden}
+  .top.iconsrow .tbox{flex:1 1 100%;order:1}
+  .top.iconsrow .icons{order:2;width:100%;justify-content:flex-end;margin-top:-4px}
 }
 
 /* Initials circles on name pills and chips */

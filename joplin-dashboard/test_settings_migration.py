@@ -9,6 +9,10 @@ from pathlib import Path
 from unittest import mock
 
 import joplin_dashboard as jd
+import tempfile as _tempfile
+# Never write the task log next to the real settings.json during tests.
+jd.TASK_LOG = Path(_tempfile.mkdtemp(prefix="dash-test-")) / "task_changes.jsonl"
+jd.log.setLevel("WARNING")  # quiet the per-write INFO lines
 
 FIXTURE = Path(__file__).parent / "jstests" / "fixtures" / "settings_pre_redesign.json"
 

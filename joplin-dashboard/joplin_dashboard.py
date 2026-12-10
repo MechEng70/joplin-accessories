@@ -50,6 +50,8 @@ CLIPPER_PORTS = range(41184, 41195)
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 REDISCOVER_MIN_SECONDS = 30
 GCAL_ICAL_URL = os.getenv("GCAL_ICAL_URL", "")
+# The iCal download takes about 5 s from the server; meetings rarely change faster than this.
+CAL_CACHE_SECONDS = int(os.getenv("CAL_CACHE_SECONDS", "300"))
 TZ_NAME = os.getenv("TZ") or "America/New_York"
 BIND_HOST = os.getenv("BIND_HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "5050"))
@@ -71,6 +73,8 @@ SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE") or Path(__file__).parent / "sett
 # Custom themes and uploaded backgrounds live next to settings.json (/data/themes in Docker).
 # Every owner change written to Joplin is logged here, one JSON object per line (undo reads it).
 OWNER_LOG = Path(os.getenv("OWNER_LOG") or SETTINGS_FILE.parent / "owner_changes.jsonl")
+# Every single-task write (done, due, owner) and every revert of one, one JSON object per line. Undo reads it.
+TASK_LOG = Path(os.getenv("TASK_LOG") or SETTINGS_FILE.parent / "task_changes.jsonl")
 BRANDING_DIR = Path(os.getenv("BRANDING_DIR") or SETTINGS_FILE.parent / "branding")
 THEMES_DIR = Path(os.getenv("THEMES_DIR") or SETTINGS_FILE.parent / "themes")
 # Small volume shared with the headless Joplin container (see headless-joplin/joplin-sync-run):
@@ -125,6 +129,13 @@ class _RedactLoginKey(logging.Filter):
 
 logging.getLogger("werkzeug").addFilter(_RedactLoginKey())
 log = logging.getLogger("joplin_dashboard")
+# Under gunicorn nothing configures logging, so INFO lines (writes, Joplin address changes) would be dropped.
+if not log.handlers:
+    _h = logging.StreamHandler()
+    _h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    log.addHandler(_h)
+    log.setLevel(logging.INFO)
+    log.propagate = False
 
 
 # ── Write authorization ──────────────────────────────────────────────────────
@@ -691,6 +702,30 @@ def match_event_color(summary, email_domains, settings, notebooks):
     return CAL_DEFAULT_COLOR, ""
 
 
+_cal_cache = {"at": None, "body": None}
+_cal_lock = threading.Lock()
+
+
+def _calendar_bytes():
+    """The iCal feed, downloaded at most every CAL_CACHE_SECONDS. A failed download raises and keeps no cache
+    entry, so the next read tries again."""
+    with _cal_lock:
+        fresh = _cal_cache["at"] is not None and time.monotonic() - _cal_cache["at"] < CAL_CACHE_SECONDS
+        if not fresh:
+            resp = requests.get(GCAL_ICAL_URL, timeout=15)
+            resp.raise_for_status()
+            _cal_cache.update(at=time.monotonic(), body=resp.content)
+        return _cal_cache["body"]
+
+
+def calendar_source():
+    """What the Settings row names: the feed's host, never the private URL."""
+    if not GCAL_ICAL_URL:
+        return None
+    host = urlsplit(GCAL_ICAL_URL).hostname or "iCal feed"
+    return "Google Calendar (iCal)" if host == "calendar.google.com" else f"iCal feed ({host})"
+
+
 def fetch_calendar(today, settings, notebooks):
     if not GCAL_ICAL_URL:
         return {"today": [], "week_counts": {}, "week_events": {}}
@@ -698,9 +733,7 @@ def fetch_calendar(today, settings, notebooks):
         return {"today": [], "week_counts": {}, "week_events": {},
                 "error": "Calendar libraries not installed (icalendar, recurring_ical_events)."}
     try:
-        resp = requests.get(GCAL_ICAL_URL, timeout=15)
-        resp.raise_for_status()
-        cal = icalendar.Calendar.from_ical(resp.content)
+        cal = icalendar.Calendar.from_ical(_calendar_bytes())
         window_start = datetime.combine(today, datetime.min.time(), TZ)  # midnight in TZ
         events = recurring_ical_events.of(cal).between(window_start, window_start + timedelta(days=14))
 
@@ -1115,9 +1148,26 @@ def api_data():
     try:
         data = build_dashboard(force_refresh=request.args.get("refresh") == "1")
     except Exception as e:
-        return jsonify({"connected": False, "error": joplin_error_message(e)})
-    data["can_write"] = can_write()
+        msg = joplin_error_message(e)
+        log.warning("/api/data failed: %s", msg)
+        # A failed read says nothing about who may write or which calendar is set: report those as they are,
+        # so the page never turns read-only or "no calendar" because Joplin had a bad moment.
+        return jsonify({"connected": False, "error": msg, **session_facts()})
+    data.update(session_facts())
     return jsonify(data)
+
+
+def session_facts():
+    """Facts that need no Joplin call: write access for this request, the Joplin address, the calendar source."""
+    return {"can_write": can_write(), "auth_required": bool(DASHBOARD_KEY),
+            "joplin_host": urlsplit(JOPLIN_BASE).netloc,
+            "calendar_configured": bool(GCAL_ICAL_URL), "calendar_source": calendar_source()}
+
+
+@app.route("/api/status")
+def api_status():
+    """Fast (no Joplin, no calendar): the page asks this first, so Settings is right while /api/data loads."""
+    return _no_cache(jsonify(session_facts()))
 
 
 def read_sync_status():
@@ -1297,6 +1347,10 @@ def _task_write_locked(op):
         text = str(text).strip()
     if not tid or not note_id:
         return jsonify({"ok": False, "error": "Missing id or note id"}), 400
+    change_id = data.get("change_id")
+    if change_id is not None and not (isinstance(change_id, str) and _CHANGE_ID_RE.match(change_id)):
+        return jsonify({"ok": False, "error": "Bad change id"}), 400
+    change_id = change_id or f"srv-{secrets.token_hex(6)}"
 
     owner = old_name = None
     if op == "owner":
@@ -1331,7 +1385,7 @@ def _task_write_locked(op):
 
     if tid.startswith("todo-"):  # native Joplin to-do
         try:
-            note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,is_todo"})
+            note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,is_todo,todo_due,todo_completed"})
             if not note.get("is_todo"):
                 return _conflict()
             fields = {"done": {"todo_completed": int(time.time() * 1000)},
@@ -1341,7 +1395,9 @@ def _task_write_locked(op):
         except Exception as e:
             return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
         invalidate_snapshot()
-        return jsonify({"ok": True, "text": text or "", "due": iso})
+        _log_task_change({"change_id": change_id, "kind": "change", "op": op, "note_id": note_id, "tid": tid,
+                          "old_fields": {k: note.get(k) for k in fields}, "new_fields": fields})
+        return jsonify({"ok": True, "text": text or "", "due": iso, "change_id": change_id})
 
     try:
         note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,body"})
@@ -1365,9 +1421,11 @@ def _task_write_locked(op):
         if op.startswith("owner"):
             _log_owner_changes(f"single-{secrets.token_hex(4)}", note_id,
                                [(body.splitlines()[idx], new_body.splitlines()[idx])], force_kind=None if op == "owner" else "reassign")
+    _log_task_change({"change_id": change_id, "kind": "change", "op": op, "note_id": note_id, "tid": tid,
+                      "old_line": body.splitlines()[idx], "new_line": new_body.splitlines()[idx]})
 
     due, due_text = te.parse_due(new_text)
-    out = {"ok": True, "text": new_text,
+    out = {"ok": True, "text": new_text, "change_id": change_id,
            "due": due.isoformat() if due else None, "due_text": due_text}
     if op.startswith("owner"):
         out["owners"] = _owners_for(new_text)
@@ -1393,6 +1451,80 @@ def _log_owner_changes(merge_id, note_id, pairs, force_kind=None, extra=None):
              "note_id": note_id, "old_line": old, "new_line": new, **(extra or {})} for old, new in pairs])
     except OSError as e:
         app.logger.error("could not write %s: %s", OWNER_LOG, e)
+
+
+_CHANGE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,40}$")
+
+
+def _log_task_change(record):
+    """Append one write or revert to TASK_LOG. A failing log never undoes the write; it is reported in the
+    server log. Also logged (without line text) to the server log, so `docker logs` shows every write."""
+    record = {"ts": owner_bulk.now_iso(), **record}
+    log.info("task %s %s note=%s tid=%s change=%s", record.get("kind"), record.get("op", ""),
+             record.get("note_id"), record.get("tid"), record.get("change_id"))
+    try:
+        owner_bulk.append_log(TASK_LOG, [record])
+    except OSError as e:
+        log.error("could not write %s: %s", TASK_LOG, e)
+
+
+def _line_view(line):
+    """What the page shows for a task line: text, done, due, due text, owners."""
+    _, _, m = te.split_line(line or "")
+    if not m:
+        return {}
+    text = m.group("body").strip()
+    due, due_text = te.parse_due(text)
+    return {"text": text, "done": m.group("mark") in "xX",
+            "due": due.isoformat() if due else None, "due_text": due_text, "owners": _owners_for(text)}
+
+
+@app.route("/api/task/revert", methods=["POST"])
+@require_write_auth
+def api_task_revert():
+    """Undo one committed task change by its change id: put the old line back, but only where the line still
+    reads as the change left it (else 409, nothing written). Reverting twice is a no-op."""
+    data = request.get_json(force=True, silent=True) or {}
+    cid = data.get("change_id")
+    if not (isinstance(cid, str) and _CHANGE_ID_RE.match(cid)):
+        return jsonify({"ok": False, "error": "Bad change id"}), 400
+    with _write_lock:
+        rows = owner_bulk.read_log(TASK_LOG)
+        rec = next((r for r in reversed(rows) if r.get("change_id") == cid and r.get("kind") == "change"), None)
+        if rec is None:
+            return jsonify({"ok": False, "error": "That change has not reached the server"}), 404
+        if any(r.get("kind") == "revert" and r.get("change_id") == cid for r in rows):
+            return jsonify({"ok": True, "already": True, **_line_view(rec.get("old_line"))})
+        note_id = rec["note_id"]
+        if "old_fields" in rec:  # native to-do
+            try:
+                note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,todo_due,todo_completed"})
+                if any(note.get(k) != v for k, v in rec["new_fields"].items()):
+                    return _conflict("Changed in Joplin since; not undone")
+                joplin_request("PUT", f"notes/{note_id}", json_body=rec["old_fields"])
+            except Exception as e:
+                return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+            invalidate_snapshot()
+            _log_task_change({"change_id": cid, "kind": "revert", "op": rec.get("op"), "note_id": note_id,
+                              "tid": rec.get("tid"), "old_fields": rec["new_fields"], "new_fields": rec["old_fields"]})
+            return jsonify({"ok": True})
+        try:
+            note = joplin_request("GET", f"notes/{note_id}", {"fields": "id,body"})
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Joplin fetch failed: {safe_err(e)}"}), 502
+        body = note.get("body", "")
+        if rec["old_line"] != rec["new_line"]:
+            new_body, done, _ = owner_merge.undo_body(body, [rec])
+            if not done:
+                return _conflict("Changed in Joplin since; not undone")
+            try:
+                joplin_request("PUT", f"notes/{note_id}", json_body={"body": new_body})
+            except Exception as e:
+                return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
+            snapshot_set_body(note_id, new_body)
+        _log_task_change({"change_id": cid, "kind": "revert", "op": rec.get("op"), "note_id": note_id,
+                          "tid": rec.get("tid"), "old_line": rec["new_line"], "new_line": rec["old_line"]})
+    return jsonify({"ok": True, **_line_view(rec["old_line"])})
 
 
 @app.route("/api/task/complete", methods=["POST"])

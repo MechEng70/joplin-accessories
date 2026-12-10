@@ -19,6 +19,16 @@ after review. The live site is `https://dash.glithero.icu` (container `joplin-da
 - The existing `settings.json` keeps working as is (tested with a pre-redesign copy). Per-device prefs in each browser migrate on first load: Orbit becomes Frost, old Plan toggles map to Board.
 - No new environment variables are required. The env file stays as it is.
 
+## v2.3.3 notes
+
+- New file the app writes into `/data`: `task_changes.jsonl` (every single-task write and revert; Undo reads it). Like
+  `owner_changes.jsonl` it is real data: never tracked, never in the rsync (the `git ls-files` list cannot include it).
+- New endpoints: `GET /api/status` (public, no Joplin call), `POST /api/task/revert` (needs the key cookie).
+- New env (optional): `CAL_CACHE_SECONDS` (default 300). `docker logs` now shows one INFO line per task write
+  (`task change due note=… tid=… change=…`), no task text, no token.
+- Extra smoke checks: `curl -s https://dash.glithero.icu/api/status` returns `can_write`, `calendar_configured: true`,
+  `calendar_source`; `/api/data` answers in under a second on a second call (calendar cached).
+
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 
 Built 2026-12-09, waits for Jason's OK. Two containers change: `joplin` (headless Joplin) gets the new sync loop and a

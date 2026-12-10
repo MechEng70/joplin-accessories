@@ -62,6 +62,69 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## v2.3.3 (2026-12-09): phone fixes (status, ghost tap, undo, card actions, scrolling, header)
+
+Reported from Android Chrome on v2.3.2 (screenshots 20:54 and 20:56). Before/after screenshots: `docs/screenshots/phone/before-*` and `after-*`
+(numbered by item). Tests: `jstests/phone_touch.test.js` (headless Chrome, touch events only, stub Joplin), new `logic.test.js`
+cases, `SessionFactsTests`, `CalendarCacheTests` and `TaskRevertTests` in `test_dashboard.py`.
+
+**Item 0, status contradictions (investigated first).**
+- Server: nothing failed. Joplin logs 20:45-21:00 show no errors; full reads at 20:49:19, 20:56:03 and 20:58:49 succeeded;
+  syncs at 20:50, 20:55:11 and 20:55:16 were ok. The dashboard itself logged nothing (gunicorn has no access log, and
+  `/api/data` failures were not logged).
+- The cookie was not lost: at 20:54:23 the phone opened a note view (`/api/note`), which needs the auth cookie.
+- Cause: the page showed "unknown" as negative. Before the first `/api/data` answer (live it takes about 5 s, almost all
+  of it the Google iCal download), Settings said Joplin "Not connected", Edit access "Read-only", Calendar feed
+  "GCAL_ICAL_URL is not set", hid Sync now, and the dot was red. The 20:56:03 full read fits a page reload or tab restore.
+  A first load that failed did the same, because the failure answer carried no `can_write`.
+  Reproduced locally: `before-0-settings-while-loading.png`.
+- Fix: `GET /api/status` (no Joplin, no calendar) gives write access, Joplin host and calendar source in milliseconds; a
+  failed `/api/data` also carries them; the page keeps the last access the server stated (`Logic.accessFrom`), so a Joplin
+  error never makes it read-only; unknown reads "Checking…" (`Logic.settingsRows`); loading dot is grey, not red. The
+  calendar row names the source ("Google Calendar (iCal) · 7 meetings today", never the URL). The iCal download is cached
+  `CAL_CACHE_SECONDS` (300; a failed download is not cached), so loads no longer wait about 5 s. `/api/data` failures are
+  logged.
+- Port discovery (v2.3.2) does not touch the server: `rediscover_joplin()` returns at once unless `JOPLIN_URL` is
+  localhost. The live host is `joplin:80`.
+
+**Item 1, ghost tap.**
+- What was written: the only Joplin write after v2.3.2 went live was at 20:54:26 (GET and PUT on note "Tasks"
+  `f94ff8dc…`). The SBME line (tid `cr7gyc`) now reads `due: 2026-12-15`. No second write followed, so no undo reached the
+  server. `owner_changes.jsonl` only logs owner writes (last entry 16:21). The date was not touched in this round.
+- Cause: in Coming up (and the Tasks tab), `.coming .card:hover .acts, .coming .card:focus-within .acts {display:flex}`
+  applied on touch. The finger on ⋯ gave the card `:hover`/`:focus-within`, the "+1 day · Mon · Defer…" row appeared
+  where ⋯ was, and the click that follows touchend was hit-tested after the layout shift, onto "+1 day". The SBME task
+  (due Dec 14) was in Coming up. Reproduced with one touch tap in emulation (`before-1-pixel7-*`).
+- Why Undo did not work: on the phone the Undo button sat under the bottom nav (z-index 30 vs 40). The tap opened Tasks.
+  Error notes were under the nav too. Reproduced (`before-1-pixel7-undo-under-nav.png`).
+- Fixes: hover reveal only with `(hover:hover) and (pointer:fine)`; one tap guard for every popup (menu, Settings, all
+  sheets): a click inside counts only when its press started 300 ms or more after the popup opened
+  (`Logic.tapAllowed`); menus open beside their button, never over it (`Logic.menuPlace`); Undo and notes sit above the
+  nav; errors are announced and stay 8 s; a failed write puts the card back.
+- Undo after the write: every change carries a change id. The server logs every task write and revert to
+  `task_changes.jsonl` next to `settings.json` (and one line per write in `docker logs`). `POST /api/task/revert
+  {change_id}` puts the old line back only where the line still reads as the change left it (409 otherwise, nothing
+  written); twice is a no-op; native to-dos too. Undo stays on screen 8 s after the write, also for changes sent by
+  beacon when the tab was hidden. A failed undo says "Undo failed: …".
+
+**Item 2, card actions on the phone.** Icon row under each card (44 px, aria labels, long-press tooltip): +1 day, Set
+date (sheet with Tomorrow, Mon, Next week, No date and the phone's date picker), Reassign or Assign (same flow), ⋯ (Next
+Monday, Defer…, Open in Joplin). Done is the circle as before. Same 4 s held write and Undo. Swipes unchanged. Read-only:
+the controls are dimmed and disabled with "Log in to edit"; a swipe says so.
+
+**Item 3, Settings and sheets.** Settings scrolls inside itself between the header and the bottom nav, sized to the
+visible viewport (`--vvh` from `visualViewport`, `dvh` fallback), and the page behind is locked while Settings or a
+sheet is open. Every sheet checked at 360x780 with overflowing content (test). At 780 px tall the old panel happened to
+fit, so it does not reproduce there (emulation has no address bar and 100vh equals the viewport); at 360x640 the old
+panel ran 33 px under the nav and its footer could not be reached (`before-3-360x640-*`), fixed (`after-3-360x640-*`).
+What it looks like with Android's address bar and font scaling is not verified in emulation.
+
+**Item 4, header.** Phone status is one line, "Synced 21:31 · 5 s" (`Logic.syncStatusShort`, full text in the
+tooltip). The title gets the full width; the icon buttons sit beside it only when it then fits, else on their own row
+(`fitHeader`).
+
+Also seen, not changed: at 360 px the "Coming up 10" pill truncates to "Coming up…" with two-digit counts.
+
 ## Deploy record (v2.3.2, 2026-12-09)
 
 Live at `https://dash.glithero.icu`. Dashboard only; the `joplin` container was not touched. Tag `v2.3.2` (annotated,

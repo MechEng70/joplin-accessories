@@ -105,6 +105,11 @@ if __name__ == "__main__":
 # ── Endpoints (fake Joplin) ──────────────────────────────────────────────────
 from unittest import mock  # noqa: E402
 import joplin_dashboard as jd  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+# Never write the task log next to the real settings.json during tests.
+jd.TASK_LOG = _Path(_tempfile.mkdtemp(prefix="dash-test-")) / "task_changes.jsonl"
+jd.log.setLevel("WARNING")  # quiet the per-write INFO lines
 from test_owner_assign import Base  # noqa: E402
 
 M1 = ("- [ ] One (Owner: Katie, due: 2026-12-08) <!-- tid:aaa111 -->\n"
