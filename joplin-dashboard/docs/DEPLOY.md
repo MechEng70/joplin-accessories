@@ -113,11 +113,7 @@ Then remove the word again.
 
 ### B. Dashboard
 
-Do steps 0 to 3 below with one extra line in the `docker run` of step 3, before the image name:
-
-```bash
-  -v /home/plex/media/configs/joplin-shared:/shared \
-```
+Do steps 0 to 3 below (the `docker run` in step 3 already has the `-v .../joplin-shared:/shared` line since v2.3.0).
 
 No new environment variables (`SHARED_DIR` defaults to `/shared`).
 
@@ -163,7 +159,11 @@ not part of the image).
 cd ~/Documents/git/joplin-accessories/joplin-dashboard
 git status                 # clean, on the commit you reviewed
 ./check.sh                 # must end with "all checks passed"
+TAG=$(git describe --tags --exact-match HEAD); COMMIT=$(git rev-parse --short HEAD); echo "$TAG $COMMIT"
 ```
+
+`TAG` must print (for example `v2.3.2 84584d9`): tag the commit first (`git tag -a vX.Y.Z -m ...`, push the tag). Step 3
+bakes both into the image; the server copy has no git. Without a tag the page would show `dev · <commit>`.
 
 Back up the live settings first (server):
 
@@ -207,14 +207,19 @@ Skip nothing here. Rollback depends on `:prev`.
 ## 3. Build and swap (server)
 
 ```bash
-docker build -t joplin-dashboard:local /home/plex/apps/JoplinDashboard
+# TAG and COMMIT from step 0 (type them in on the server, or run the build from the laptop over ssh):
+docker build -t joplin-dashboard:local \
+  --build-arg APP_VERSION=<TAG> --build-arg APP_COMMIT=<COMMIT> --build-arg APP_BUILT=$(date -Iseconds) \
+  /home/plex/apps/JoplinDashboard
 docker run --rm --entrypoint python joplin-dashboard:local -c "import joplin_dashboard" && echo import-ok   # stop here if this fails
+docker run --rm --entrypoint cat joplin-dashboard:local version.json; echo   # must show <TAG> and <COMMIT>
 docker rm -f joplin-dashboard
 docker run -d --name joplin-dashboard \
   --restart unless-stopped \
   --network joplin \
   --env-file /home/plex/media/configs/joplin-dashboard.env \
   -v /home/plex/media/configs/joplin-dashboard:/data \
+  -v /home/plex/media/configs/joplin-shared:/shared \
   -p 5050:5050 \
   joplin-dashboard:local
 docker logs --tail 30 joplin-dashboard
@@ -227,6 +232,8 @@ The container is down between `docker rm` and `docker run` (a few seconds).
 
 Laptop browser, hard refresh (Ctrl+Shift+R) first:
 
+- [ ] Version matches the tag: `curl -s https://dash.glithero.icu/api/version` shows `"version": "<TAG>"` and
+      `"commit": "<COMMIT>"`; the Settings panel footer and the title's tooltip read `<TAG> · <COMMIT> · built <time>`.
 - [ ] Loads in a few seconds; opens on Today; title and subtitle are your branding.
 - [ ] Still logged in (no READ-ONLY badge). If not, open `/login?key=<DASHBOARD_KEY>` once.
 - [ ] Header tiles (Due today, Overdue, This week, Unassigned) show numbers equal to the Board and Tasks counts (Tasks > Due: Overdue and Today sections match the tiles).
@@ -263,7 +270,7 @@ Phone over Tailscale (Android Chrome), after closing the old tab or clearing sit
 docker rm -f joplin-dashboard
 docker run -d --name joplin-dashboard --restart unless-stopped --network joplin \
   --env-file /home/plex/media/configs/joplin-dashboard.env \
-  -v /home/plex/media/configs/joplin-dashboard:/data -p 5050:5050 \
+  -v /home/plex/media/configs/joplin-dashboard:/data -v /home/plex/media/configs/joplin-shared:/shared -p 5050:5050 \
   joplin-dashboard:prev
 docker logs --tail 30 joplin-dashboard
 ```

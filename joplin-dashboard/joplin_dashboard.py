@@ -42,7 +42,13 @@ load_dotenv(Path(__file__).parent / ".env")
 app = Flask(__name__, static_folder=None)
 
 JOPLIN_TOKEN = os.getenv("JOPLIN_TOKEN", "")
-JOPLIN_BASE = os.getenv("JOPLIN_URL", "http://localhost:41184").rstrip("/")
+JOPLIN_URL_CONFIGURED = os.getenv("JOPLIN_URL", "http://localhost:41184").rstrip("/")
+# The address in use. On a laptop (localhost) it can move to another Web Clipper port, see rediscover_joplin;
+# the server's http://joplin:80 never moves.
+JOPLIN_BASE = JOPLIN_URL_CONFIGURED
+CLIPPER_PORTS = range(41184, 41195)
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+REDISCOVER_MIN_SECONDS = 30
 GCAL_ICAL_URL = os.getenv("GCAL_ICAL_URL", "")
 TZ_NAME = os.getenv("TZ") or "America/New_York"
 BIND_HOST = os.getenv("BIND_HOST", "127.0.0.1")
@@ -71,6 +77,8 @@ THEMES_DIR = Path(os.getenv("THEMES_DIR") or SETTINGS_FILE.parent / "themes")
 # the dashboard drops sync-now there to ask for a sync; the loop writes last-sync.json after each one.
 SHARED_DIR = Path(os.getenv("SHARED_DIR") or "/shared")
 SYNC_STATUS_MAX_BYTES = 16 * 1024
+# Written at docker build (see Dockerfile): {"version": "v2.3.2", "commit": "84584d9", "built": ISO time}.
+VERSION_FILE = Path(os.getenv("VERSION_FILE") or Path(__file__).parent / "version.json")
 
 DEFAULT_COLORS = [
     "#1D9E75", "#D85A30", "#378ADD", "#7F77DD", "#BA7517",
@@ -237,9 +245,73 @@ def _db_locked(text):
     return "sqlite_busy" in t or "database is locked" in t
 
 
+def _clipper_ok(base):
+    """True if `base` is a Joplin Web Clipper that accepts our token. The token is sent only after /ping
+    answered "JoplinClipperServer"."""
+    try:
+        r = requests.get(f"{base}/ping", timeout=2)
+        if r.status_code != 200 or r.text.strip() != "JoplinClipperServer":
+            return False
+        r = requests.get(f"{base}/folders", params={"token": JOPLIN_TOKEN, "limit": 1, "fields": "id"}, timeout=5)
+        return r.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def find_joplin(configured, ports=None):
+    """configured when it answers and accepts the token; else, for a localhost URL only, the first port in
+    `ports` (default CLIPPER_PORTS) that does; else None."""
+    if _clipper_ok(configured):
+        return configured
+    u = urlsplit(configured)
+    if u.hostname not in _LOCAL_HOSTS:
+        return None
+    host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+    for port in (CLIPPER_PORTS if ports is None else ports):
+        if port != u.port and _clipper_ok(f"{u.scheme}://{host}:{port}"):
+            return f"{u.scheme}://{host}:{port}"
+    return None
+
+
+_discover_lock = threading.Lock()
+_last_discover = 0.0
+
+
+def rediscover_joplin():
+    """Laptop only: after a failed call to a localhost Joplin, look for the Web Clipper on the other ports
+    (extra Joplin instances push it up from 41184). At most once per REDISCOVER_MIN_SECONDS. True when the
+    address changed and the call is worth retrying."""
+    global JOPLIN_BASE, _last_discover
+    if urlsplit(JOPLIN_URL_CONFIGURED).hostname not in _LOCAL_HOSTS:
+        return False
+    with _discover_lock:
+        if time.monotonic() - _last_discover < REDISCOVER_MIN_SECONDS:
+            return False
+        _last_discover = time.monotonic()
+        found = find_joplin(JOPLIN_URL_CONFIGURED)
+        if not found or found == JOPLIN_BASE:
+            return False
+        log.info("Joplin Web Clipper found at %s (was %s)", found, JOPLIN_BASE)
+        JOPLIN_BASE = found
+        return True
+
+
 def joplin_request(method, path, params=None, json_body=None, timeout=15):
-    """Call the Joplin data API. Retries with short backoff on SQLITE_BUSY /
-    "database is locked" (a headless Joplin CLI's sync briefly locks its DB)."""
+    """Call the Joplin data API. On a laptop, a refused connection or a rejected token (another Joplin on the
+    port) first looks for the Web Clipper on the other local ports, then retries once."""
+    try:
+        return _joplin_request(method, path, params, json_body, timeout)
+    except requests.RequestException as e:
+        moved = isinstance(e, requests.ConnectionError) or (
+            isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code == 403)
+        if moved and rediscover_joplin():
+            return _joplin_request(method, path, params, json_body, timeout)
+        raise
+
+
+def _joplin_request(method, path, params=None, json_body=None, timeout=15):
+    """One call. Retries with short backoff on SQLITE_BUSY / "database is locked" (a headless Joplin CLI's
+    sync briefly locks its DB)."""
     params = {**(params or {}), "token": JOPLIN_TOKEN}
     for delay in (*RETRY_DELAYS, None):
         try:
@@ -1088,6 +1160,38 @@ def read_sync_status():
         error=err[:300] if isinstance(err, str) and err else None,
     )
     return out
+
+
+_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
+_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def load_version(path=None):
+    """{"version", "commit", "built", "label"} from the version.json baked into the image. version is the
+    git tag, or "dev" when the image was built without one (or outside Docker); commit and built are None
+    when unknown. label: "v2.3.2 · 84584d9 · built 2026-12-09 19:36" (build time in TZ)."""
+    raw = {}
+    try:
+        raw = json.loads((path or VERSION_FILE).read_text())
+    except (OSError, ValueError):
+        pass
+    if not isinstance(raw, dict):
+        raw = {}
+    tag, commit, built = raw.get("version"), raw.get("commit"), raw.get("built")
+    version = tag if isinstance(tag, str) and _TAG_RE.match(tag) else "dev"
+    commit = commit[:12] if isinstance(commit, str) and _COMMIT_RE.match(commit) else None
+    try:
+        when = datetime.fromisoformat(built).astimezone(TZ) if isinstance(built, str) and built else None
+    except ValueError:
+        when = None
+    parts = [version] + ([commit] if commit else []) + ([f"built {when:%Y-%m-%d %H:%M}"] if when else [])
+    return {"version": version, "commit": commit, "built": when.isoformat() if when else None,
+            "label": " · ".join(parts)}
+
+
+@app.route("/api/version")
+def api_version():
+    return _no_cache(jsonify(load_version()))
 
 
 @app.route("/api/sync-status")

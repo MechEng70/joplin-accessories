@@ -62,6 +62,24 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## v2.3.2 (2026-12-09): version shown, Joplin port discovery
+
+- **Version:** `docker build --build-arg APP_VERSION=<tag> --build-arg APP_COMMIT=<short sha> --build-arg
+  APP_BUILT=<ISO time>` writes `/app/version.json` in the image (Dockerfile; no git at runtime). `load_version()`
+  cleans it (tag must look like `vX.Y.Z`, else `dev`; commit hex or nothing; build time shown in TZ) and
+  `GET /api/version` returns `version`, `commit`, `built`, `label` and nothing else. The page shows `label`
+  ("v2.3.2 · 84584d9 · built 2026-12-09 19:36") small and muted at the foot of the Settings panel and as the title's
+  tooltip. Without a tag: `dev · <commit>`; outside Docker: `dev`. DEPLOY.md step 0 gets TAG/COMMIT from git, step 3
+  passes them, the smoke test checks them.
+- **Joplin port discovery (laptop only):** when `JOPLIN_URL` is on localhost and a call is refused or the token is
+  rejected (another Joplin instance holding the port), `rediscover_joplin()` checks the configured URL, then ports
+  41184-41194: a port counts only if `/ping` answers `JoplinClipperServer` (the token is sent only after that) and
+  `/folders` accepts the token. At most one scan per 30 s; the call is retried once on the new address and the
+  address is logged (never the token). The server's `http://joplin:80` never scans. Task Sync has the same rule
+  (`find_joplin` / `connect_joplin` in `joplin_task_sync.py`, also used by the GUI); it logs the address every run.
+- **Open in Joplin:** already `joplin://x-callback-url/openNote?id=<id>` (app.js `joplinLink`, `/api/note` link);
+  unchanged.
+
 ## Deploy record (v2.3.1, 2026-12-09)
 
 Live at `https://dash.glithero.icu`. Dashboard only; the `joplin` container was not touched. Tag `v2.3.1` (annotated,

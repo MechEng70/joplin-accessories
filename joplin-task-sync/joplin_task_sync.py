@@ -73,6 +73,7 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -81,6 +82,10 @@ import requests
 # ---------------------------------------------------------------------------
 
 JOPLIN_BASE_URL = "http://localhost:41184"
+# When JOPLIN_BASE_URL is on this machine and does not answer, the Web Clipper is looked for on these
+# ports (extra Joplin instances push it up from 41184).
+CLIPPER_PORTS = range(41184, 41195)
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 JOPLIN_TOKEN    = os.environ.get("JOPLIN_TOKEN", "")
 
 STATE_DIR  = Path.home() / ".local" / "share" / "joplin-task-sync"
@@ -236,6 +241,60 @@ def save_config(config: dict) -> None:
     with open(CONFIG_FILE, "w") as f:
         json.dump(config, f, indent=2)
     os.chmod(CONFIG_FILE, 0o600)
+
+# ---------------------------------------------------------------------------
+# Finding the Joplin Web Clipper
+# ---------------------------------------------------------------------------
+
+def _clipper_ok(session: requests.Session, base: str, token: str) -> bool:
+    """True if `base` is a Joplin Web Clipper that accepts the token. The token is sent only after
+    /ping answered "JoplinClipperServer", and it is never logged."""
+    try:
+        r = session.get(f"{base}/ping", timeout=2)
+        if r.status_code != 200 or r.text.strip() != "JoplinClipperServer":
+            return False
+        r = session.get(f"{base}/folders", params={"token": token, "limit": 1, "fields": "id"}, timeout=5)
+        return r.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def find_joplin(base_url: str, token: str, ports=None, session: Optional[requests.Session] = None) -> Optional[str]:
+    """The Web Clipper base URL to use: base_url when it answers /ping and accepts the token; else, only
+    when base_url is on this machine, the first port in `ports` (default CLIPPER_PORTS) that does.
+    None when nothing does."""
+    s = session or requests.Session()
+    base_url = base_url.rstrip("/")
+    if _clipper_ok(s, base_url, token):
+        return base_url
+    u = urlsplit(base_url)
+    if u.hostname not in _LOCAL_HOSTS:
+        return None
+    host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+    for port in (CLIPPER_PORTS if ports is None else ports):
+        if port == u.port:
+            continue
+        cand = f"{u.scheme}://{host}:{port}"
+        if _clipper_ok(s, cand, token):
+            return cand
+    return None
+
+
+def connect_joplin(token: str, base_url: str = JOPLIN_BASE_URL, ports=None) -> Optional["JoplinClient"]:
+    """A client for the Joplin that answers (see find_joplin), logging which address it uses; None if none."""
+    found = find_joplin(base_url, token, ports)
+    if found is None:
+        scanned = CLIPPER_PORTS if ports is None else ports
+        span = f"{min(scanned)}-{max(scanned)}" if len(scanned) else "none"
+        log.error(f"Cannot reach Joplin at {base_url} or on localhost ports {span}. "
+                  "Ensure Joplin is running with Web Clipper enabled.")
+        return None
+    if found == base_url.rstrip("/"):
+        log.info(f"Joplin Web Clipper at {found}")
+    else:
+        log.info(f"Joplin Web Clipper at {found} ({base_url} did not answer or refused the token)")
+    return JoplinClient(found, token)
+
 
 # ---------------------------------------------------------------------------
 # Joplin REST API client
@@ -2005,10 +2064,8 @@ def main() -> None:
         log.error("No JOPLIN_TOKEN found. Export it in your environment.")
         sys.exit(1)
 
-    client = JoplinClient(JOPLIN_BASE_URL, token)
-    if not client.ping():
-        log.error(f"Cannot reach Joplin at {JOPLIN_BASE_URL}. "
-                  "Ensure Joplin is running with Web Clipper enabled.")
+    client = connect_joplin(token)
+    if client is None:
         sys.exit(1)
 
     # One run at a time: the timer and the GUI's manual sync could overlap and

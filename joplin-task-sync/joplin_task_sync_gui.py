@@ -32,6 +32,7 @@ try:
         JoplinClient,
         build_notebook_map,
         JOPLIN_BASE_URL,
+        connect_joplin,
         TASK_LIST_TITLE,
         KANBAN_TITLE,
         WEEKLY_BOARD_TITLE,
@@ -46,6 +47,14 @@ except Exception as e:
     EXCLUDED_ROOT_NOTEBOOKS = {"Personal", "Trash"}
 
 # ── Config helpers ─────────────────────────────────────────────────────────
+
+def _client(token: str):
+    """The Joplin client, on whichever local Web Clipper port answers (see connect_joplin)."""
+    client = connect_joplin(token)
+    if client is None:
+        raise RuntimeError("Cannot reach Joplin (Web Clipper not answering on localhost 41184-41194)")
+    return client
+
 
 def read_config() -> dict:
     if CONFIG_FILE.exists():
@@ -198,7 +207,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return
 
         try:
-            client  = JoplinClient(JOPLIN_BASE_URL, token)
+            client  = _client(token)
             nb_map  = build_notebook_map(client)
             roots   = sorted(
                 [(nb["title"], nid)
@@ -256,7 +265,7 @@ class MainWindow(Gtk.ApplicationWindow):
         mgmt = [TASK_LIST_TITLE, KANBAN_TITLE, WEEKLY_BOARD_TITLE]
 
         try:
-            client = JoplinClient(JOPLIN_BASE_URL, token)
+            client = _client(token)
             nb_map = build_notebook_map(client)
             id_by_title = {
                 nb["title"]: nid

@@ -18,6 +18,13 @@ RUN pip install -r requirements.txt gunicorn
 COPY joplin_dashboard.py task_parser.py task_edit.py done_snapshot.py themes.py branding.py owner_merge.py owner_bulk.py ./
 COPY static ./static
 
+# Version shown in Settings and on /api/version: pass the git tag and short commit at build
+# (docs/DEPLOY.md step 3). No tag: shows "dev". Build time defaults to now.
+ARG APP_VERSION=dev
+ARG APP_COMMIT=
+ARG APP_BUILT=
+RUN python -c "import json, os, datetime; json.dump({'version': os.environ.get('APP_VERSION', ''), 'commit': os.environ.get('APP_COMMIT', ''), 'built': os.environ.get('APP_BUILT') or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')}, open('version.json', 'w'))"
+
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
  && mkdir /data && chown app /data
 USER app

@@ -28,6 +28,10 @@ class JoplinRetryTests(unittest.TestCase):
         sleep = mock.patch.object(jd.time, "sleep")
         self.sleep = sleep.start()
         self.addCleanup(sleep.stop)
+        # Port discovery would probe real local ports; it has its own tests (JoplinDiscoveryTests).
+        nodisc = mock.patch.object(jd, "rediscover_joplin", return_value=False)
+        nodisc.start()
+        self.addCleanup(nodisc.stop)
 
     def test_retries_on_sqlite_busy_then_succeeds(self):
         busy = fake_response(500, '{"error":"SQLITE_BUSY: database is locked"}')
@@ -496,6 +500,147 @@ class RichTextTaskLineTests(unittest.TestCase):
             self.assertTrue(jd._DONE_LINE_RE.match(line), line)
         self.assertFalse(jd._DONE_LINE_RE.match("- [ ] a"))
 
+
+
+class FakeClipper:
+    """A tiny Web Clipper: /ping answers `ping`, /folders and /notes need `token`."""
+
+    def __init__(self, ping="JoplinClipperServer", token="x"):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from urllib.parse import parse_qs, urlsplit
+        self.hits = []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                u = urlsplit(self.path)
+                outer.hits.append(u.path)
+                if u.path == "/ping":
+                    return self._send(200, ping)
+                ok = parse_qs(u.query).get("token") == [token]
+                self._send(200 if ok else 403, '{"items": [], "has_more": false}' if ok else "Invalid token")
+
+            def _send(self, code, text):
+                body = text.encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def closed_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class JoplinDiscoveryTests(unittest.TestCase):
+    """Laptop only: a localhost Joplin that moved port is found; the server's http://joplin:80 never scans.
+    Fake servers on free ports, never 41184-41194."""
+
+    def setUp(self):
+        self.servers = []
+        self.addCleanup(lambda: [s.close() for s in self.servers])
+        for name, value in (("JOPLIN_TOKEN", "x"), ("_last_discover", 0.0)):
+            patch = mock.patch.object(jd, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def server(self, **kw):
+        s = FakeClipper(**kw)
+        self.servers.append(s)
+        return s
+
+    def configure(self, base, ports):
+        for name, value in (("JOPLIN_URL_CONFIGURED", base), ("JOPLIN_BASE", base), ("CLIPPER_PORTS", ports)):
+            patch = mock.patch.object(jd, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_moved_port_is_found_and_the_call_retried(self):
+        dead = closed_port()
+        other_profile, mine = self.server(token="someone-else"), self.server()
+        self.configure(f"http://localhost:{dead}", [dead, other_profile.port, mine.port])
+        self.assertEqual(jd.joplin_request("GET", "notes", {"limit": 1}), {"items": [], "has_more": False})
+        self.assertEqual(jd.JOPLIN_BASE, f"http://localhost:{mine.port}")
+
+    def test_rejected_token_on_the_configured_port_also_rediscovers(self):
+        wrong, mine = self.server(token="someone-else"), self.server()
+        self.configure(f"http://localhost:{wrong.port}", [wrong.port, mine.port])
+        jd.joplin_request("GET", "notes")
+        self.assertEqual(jd.JOPLIN_BASE, f"http://localhost:{mine.port}")
+
+    def test_server_host_never_scans(self):
+        mine = self.server()
+        self.configure("http://joplin.invalid:80", [mine.port])
+        with self.assertRaises(requests.RequestException):
+            jd.joplin_request("GET", "notes")
+        self.assertEqual(mine.hits, [])
+
+    def test_rediscovery_is_rate_limited(self):
+        dead = closed_port()
+        self.configure(f"http://localhost:{dead}", [dead])
+        with self.assertRaises(requests.ConnectionError):
+            jd.joplin_request("GET", "notes")
+        mine = self.server()
+        jd.CLIPPER_PORTS = [dead, mine.port]
+        with self.assertRaises(requests.ConnectionError):
+            jd.joplin_request("GET", "notes")          # within 30 s of the last scan: no new scan
+        self.assertEqual(mine.hits, [])
+
+    def test_default_ports_and_server_default(self):
+        self.assertEqual(list(jd.CLIPPER_PORTS), list(range(41184, 41195)))
+
+
+class VersionTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "version.json"
+        patch = mock.patch.object(jd, "VERSION_FILE", self.path)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def write(self, **kw):
+        import json
+        self.path.write_text(json.dumps(kw))
+
+    def test_tagged_build(self):
+        self.write(version="v2.3.2", commit="84584d9", built="2026-12-10T00:36:00+00:00")
+        v = jd.app.test_client().get("/api/version").get_json()
+        self.assertEqual(v, {"version": "v2.3.2", "commit": "84584d9", "built": "2026-12-09T19:36:00-05:00",
+                             "label": "v2.3.2 · 84584d9 · built 2026-12-09 19:36"})
+
+    def test_build_without_tag_is_dev_plus_commit(self):
+        self.write(version="dev", commit="84584d9", built="2026-12-10T00:36:00+00:00")
+        self.assertEqual(jd.load_version()["label"], "dev · 84584d9 · built 2026-12-09 19:36")
+        self.write(version="", commit="84584d9", built="")
+        self.assertEqual(jd.load_version()["label"], "dev · 84584d9")
+
+    def test_no_file_or_junk_is_dev(self):
+        self.assertEqual(jd.load_version(), {"version": "dev", "commit": None, "built": None, "label": "dev"})
+        self.write(version="<b>v9</b>", commit="not-a-sha!", built="yesterday")
+        self.assertEqual(jd.load_version()["label"], "dev")
+
+    def test_only_version_fields_are_exposed(self):
+        self.write(version="v2.3.2", commit="84584d9", built="2026-12-10T00:36:00+00:00", token="secret")
+        v = jd.app.test_client().get("/api/version").get_json()
+        self.assertEqual(set(v), {"version", "commit", "built", "label"})
+        self.assertNotIn("secret", str(v))
 
 class SyncStatusTests(unittest.TestCase):
     """Server sync status (last-sync.json) and the Sync now trigger on the shared volume."""

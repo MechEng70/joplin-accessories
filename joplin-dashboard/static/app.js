@@ -1850,5 +1850,10 @@
   AR.start();
   pollSync();
   setInterval(pollSync, L.SYNC_POLL_MS);
+  // Version (baked into the image at build): Settings footer and the title's tooltip.
+  fetch('/api/version', { cache: 'no-store' }).then((r) => r.json()).then((v) => {
+    $('verfoot').textContent = v.label || '';
+    $('ttl').title = v.label || '';
+  }).catch(() => {});
   setInterval(() => { if (!document.hidden) renderSync(); }, 5000);   // keeps "12 s ago" current between polls
 })();

@@ -645,3 +645,137 @@ class HardeningTests(SyncTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# Finding the Web Clipper port (fake servers on free ports, never 41184-41194)
+# ---------------------------------------------------------------------------
+
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+TOKEN = "tok-abc123-secret"
+
+
+class FakeClipper:
+    """A tiny HTTP server: /ping answers `ping`, /folders needs `token` (None = accept any)."""
+
+    def __init__(self, ping="JoplinClipperServer", token=TOKEN):
+        self.hits = []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                u = urlsplit(self.path)
+                outer.hits.append(u.path)
+                if u.path == "/ping":
+                    return self._send(200, ping)
+                if u.path == "/folders":
+                    ok = token is None or parse_qs(u.query).get("token") == [token]
+                    return self._send(200 if ok else 403, '{"items": []}' if ok else "Invalid token")
+                self._send(404, "")
+
+            def _send(self, code, text):
+                body = text.encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class FindJoplinTests(unittest.TestCase):
+    def setUp(self):
+        self.servers = []
+
+    def tearDown(self):
+        for s in self.servers:
+            s.close()
+
+    def server(self, **kw) -> FakeClipper:
+        s = FakeClipper(**kw)
+        self.servers.append(s)
+        return s
+
+    def test_configured_port_that_answers_is_used_without_scanning(self):
+        good, other = self.server(), self.server()
+        base = f"http://localhost:{good.port}"
+        self.assertEqual(jts.find_joplin(base, TOKEN, ports=[other.port]), base)
+        self.assertEqual(other.hits, [])
+
+    def test_dead_configured_port_scans_and_uses_first_that_answers(self):
+        dead, first, second = closed_port(), self.server(), self.server()
+        found = jts.find_joplin(f"http://localhost:{dead}", TOKEN, ports=[dead, first.port, second.port])
+        self.assertEqual(found, f"http://localhost:{first.port}")
+        self.assertEqual(second.hits, [])
+
+    def test_skips_other_programs_and_joplins_that_refuse_the_token(self):
+        dead = closed_port()
+        not_joplin = self.server(ping="Hello")
+        other_profile = self.server(token="someone-else")
+        mine = self.server()
+        found = jts.find_joplin(f"http://127.0.0.1:{dead}", TOKEN,
+                                ports=[not_joplin.port, other_profile.port, mine.port])
+        self.assertEqual(found, f"http://127.0.0.1:{mine.port}")
+        self.assertEqual(not_joplin.hits, ["/ping"])                  # never sent the token
+        self.assertEqual(other_profile.hits, ["/ping", "/folders"])
+
+    def test_configured_joplin_that_refuses_the_token_triggers_the_scan(self):
+        wrong, mine = self.server(token="someone-else"), self.server()
+        found = jts.find_joplin(f"http://localhost:{wrong.port}", TOKEN, ports=[wrong.port, mine.port])
+        self.assertEqual(found, f"http://localhost:{mine.port}")
+
+    def test_nothing_answers(self):
+        dead = closed_port()
+        self.assertIsNone(jts.find_joplin(f"http://localhost:{dead}", TOKEN, ports=[dead, closed_port()]))
+
+    def test_never_scans_for_a_remote_host(self):
+        mine = self.server()
+        self.assertIsNone(jts.find_joplin("http://joplin.invalid:80", TOKEN, ports=[mine.port]))
+        self.assertEqual(mine.hits, [])
+
+    def test_default_scan_range(self):
+        self.assertEqual(list(jts.CLIPPER_PORTS), list(range(41184, 41195)))
+
+
+class ConnectJoplinLogTests(unittest.TestCase):
+    def setUp(self):
+        logging.disable(logging.NOTSET)
+        self.addCleanup(logging.disable, logging.CRITICAL)
+        self.srv = FakeClipper()
+        self.addCleanup(self.srv.close)
+
+    def test_logs_the_port_it_used_and_never_the_token(self):
+        dead = closed_port()
+        with self.assertLogs(jts.log, level="INFO") as cm:
+            client = jts.connect_joplin(TOKEN, f"http://localhost:{dead}", ports=[dead, self.srv.port])
+        self.assertEqual(client.base_url, f"http://localhost:{self.srv.port}")
+        text = "\n".join(cm.output)
+        self.assertIn(f"localhost:{self.srv.port}", text)
+        self.assertIn("did not answer", text)
+        self.assertNotIn(TOKEN, text)
+
+    def test_logs_an_error_when_nothing_answers(self):
+        dead = closed_port()
+        with self.assertLogs(jts.log, level="ERROR") as cm:
+            self.assertIsNone(jts.connect_joplin(TOKEN, f"http://localhost:{dead}", ports=[dead]))
+        self.assertIn("Cannot reach Joplin", cm.output[0])
+        self.assertNotIn(TOKEN, cm.output[0])

@@ -91,6 +91,8 @@ test('Sync now and new server syncs re-read the data; header shows the server sy
     assert.strictEqual(s.warn, false);
     assert.strictEqual(s.btn, true, 'Sync now button visible');
     assert.ok(!s.text.includes('added by sync now'));
+    // Version from /api/version (no version.json outside Docker: "dev") in the Settings footer and the title tooltip.
+    assert.ok(await until(`document.getElementById('verfoot').textContent === 'dev' && document.getElementById('ttl').title === 'dev'`, 5000), 'version shown');
 
     // 2. Sync now: Syncing..., then the new task appears and the note says Server synced.
     await ev(`document.getElementById('syncnow').click()`);
