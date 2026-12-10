@@ -815,6 +815,34 @@ class CalendarCacheTests(unittest.TestCase):
         self.assertEqual(get.call_count, 2)
         self.assertEqual(parse.call_count, 1)
 
+    def test_reordered_feed_with_fresh_stamps_does_not_reparse(self):
+        """Google re-sends the same calendar with events reordered and new DTSTAMP/LAST-MODIFIED each time."""
+        def feed(order, stamp):
+            ev = {n: (f"BEGIN:VEVENT\r\nUID:{n}\r\nSUMMARY:E{n}\r\nDTSTAMP:{stamp}\r\nCREATED:{stamp}\r\n"
+                      f"LAST-MODIFIED:{stamp}\r\nDTSTART:20261209T1{n}0000Z\r\nDTEND:20261209T1{n}3000Z\r\n"
+                      f"END:VEVENT\r\n") for n in "123"}
+            return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n" + "".join(ev[n] for n in order)
+                    + "END:VCALENDAR\r\n")
+        one, two = feed("123", "20261209T100000Z"), feed("312", "20261209T100100Z")
+        self.assertNotEqual(one, two)
+        self.assertEqual(jd._feed_digest(one.encode()), jd._feed_digest(two.encode()))
+        with mock.patch.object(jd.requests, "get", side_effect=[fake_response(200, one), fake_response(200, two)]), \
+                mock.patch.object(jd.icalendar.Calendar, "from_ical", wraps=jd.icalendar.Calendar.from_ical) as parse:
+            a = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+            self.expire_download()
+            b = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+        self.assertEqual(parse.call_count, 1)
+        self.assertEqual([e["title"] for e in a["today"]], [e["title"] for e in b["today"]])
+        self.assertEqual(len(a["today"]), 3)
+
+    def test_digest_changes_when_an_event_changes(self):
+        base = self.ICS
+        for changed in (base.replace(b"Standup", b"Retro"), base.replace(b"T150000Z", b"T160000Z"),
+                        base.replace(b"END:VEVENT", b"LOCATION:Room 2\r\nEND:VEVENT")):
+            self.assertNotEqual(jd._feed_digest(base), jd._feed_digest(changed))
+        extra = base.replace(b"END:VCALENDAR", b"BEGIN:VEVENT\r\nUID:2\r\nSUMMARY:New\r\nEND:VEVENT\r\nEND:VCALENDAR")
+        self.assertNotEqual(jd._feed_digest(base), jd._feed_digest(extra))
+
     def test_changed_feed_is_parsed_again(self):
         """Cache miss: the download changed, so the new events show."""
         v2 = self.ICS.replace(b"Standup", b"Retro")

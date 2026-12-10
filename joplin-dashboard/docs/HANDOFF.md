@@ -62,6 +62,19 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## v2.3.5 (2026-12-09): calendar cache keyed on content, not bytes
+
+Checked on the server whether the Google iCal feed changes between downloads with no calendar edits (URL never
+printed). It does: two downloads 60 s apart had the same length but different bytes (1599 events both times). The
+events come back in a different order and with fresh `DTSTAMP`, `CREATED` and `LAST-MODIFIED` lines; with those lines
+removed and the events sorted, the two downloads are identical. So v2.3.4's cache (keyed on the raw bytes) would have
+re-parsed (about 2.8 s) after every 5 minute download.
+
+- Fix: `_feed_digest` hashes the events with those three lines removed, sorted, plus everything outside the events.
+  Costs 0.19 s on the live feed. Real edits (title, time, location, a new event) still change the digest (tested).
+- Tests: reordered feed with new stamps does not re-parse; digest changes on title, time, location and added event.
+- Checked on the real feed locally: raw bytes differ, digest identical.
+
 ## Deploy record (v2.3.4, 2026-12-09)
 
 Live at `https://dash.glithero.icu`. Dashboard only; the `joplin` container was not touched. Tag `v2.3.4` (annotated,

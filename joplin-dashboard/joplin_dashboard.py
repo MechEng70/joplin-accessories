@@ -709,6 +709,22 @@ _cal_parsed = {"digest": None, "cal": None, "window": None, "events": None}
 _cal_lock = threading.Lock()
 
 
+_VEVENT_RE = re.compile(rb"BEGIN:VEVENT\r?\n.*?END:VEVENT\r?\n?", re.S)
+_VOLATILE_RE = re.compile(rb"^(?:DTSTAMP|CREATED|LAST-MODIFIED)[:;][^\n]*\n?", re.M)
+
+
+def _feed_digest(body):
+    """Fingerprint of what the feed says, not of how Google serialized it. Google re-sends the same calendar with the
+    events in a different order and fresh DTSTAMP/CREATED/LAST-MODIFIED lines on every download, so a hash of the raw
+    bytes never matches. Hash the events with those lines removed, sorted, plus everything outside the events."""
+    events = sorted(_VOLATILE_RE.sub(b"", m) for m in _VEVENT_RE.findall(body))
+    rest = _VOLATILE_RE.sub(b"", _VEVENT_RE.sub(b"", body))
+    h = hashlib.sha256(rest)
+    for e in events:
+        h.update(e)
+    return h.hexdigest()
+
+
 def _calendar_bytes():
     """(body, sha256) of the iCal feed, downloaded at most every CAL_CACHE_SECONDS. A failed download raises and
     keeps no cache entry, so the next read tries again."""
@@ -717,8 +733,7 @@ def _calendar_bytes():
         if not fresh:
             resp = requests.get(GCAL_ICAL_URL, timeout=15)
             resp.raise_for_status()
-            _cal_cache.update(at=time.monotonic(), body=resp.content,
-                              digest=hashlib.sha256(resp.content).hexdigest())
+            _cal_cache.update(at=time.monotonic(), body=resp.content, digest=_feed_digest(resp.content))
         return _cal_cache["body"], _cal_cache["digest"]
 
 
