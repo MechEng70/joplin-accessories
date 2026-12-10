@@ -62,6 +62,23 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.3.5, 2026-12-09)
+
+Live at `https://dash.glithero.icu`. Dashboard only. Tag `v2.3.5` (annotated, pushed) is commit `9800cc0`. rsync dry run
+listed only `joplin_dashboard.py` and `test_dashboard.py`; checksum matched. Built with `APP_VERSION=v2.3.5
+APP_COMMIT=9800cc0`; import and `version.json` checked before the swap. Healthy after about a minute; no traceback, no
+`/login?key=` line.
+
+- **Smoke (read-only, no key):** `/api/version` = `v2.3.5 · 9800cc0 · built 2026-12-09 22:11`; `/api/status` unchanged;
+  `/api/data` 6.1 s on the first call after the start, then 0.50 s and 0.53 s; 7 events today, no calendar error;
+  `POST /api/task/revert` without the cookie 403. In the container, a forced real re-download (new bytes from Google)
+  took 1.6 s, which is the download alone: no re-parse (a cold parse is 4.7 s there). No write on the live site.
+- **Images (server):** running `joplin-dashboard:local` = `8b3aa9307905` (v2.3.5). Rollback `joplin-dashboard:prev` =
+  `6fbe7e39796a` (v2.3.4). The v2.3.3 image `15a1862c98d6` lost its tag.
+- **Backups and cleanup (server):** settings backup `/home/plex/media/configs/joplin-dashboard.bak-20261209-2211`: remove
+  on or after **2026-12-23**, with the other two 2026-12-09 backups (`-2138`, `-2157`).
+- Rollback: `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev`.
+
 ## v2.3.5 (2026-12-09): calendar cache keyed on content, not bytes
 
 Checked on the server whether the Google iCal feed changes between downloads with no calendar edits (URL never
