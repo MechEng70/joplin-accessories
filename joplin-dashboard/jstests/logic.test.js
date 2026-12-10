@@ -1745,3 +1745,65 @@ test('auto-refresh wiring: the page uses the server interval, 0 turns it off, an
   assert.match(app, /AR\.start\(\)/);
   assert.match(app, /anySheetOpen = [^\n]*sheetwrap:not\(\[hidden\]\)[^\n]*menu[^\n]*\$\('set'\)/);
 });
+
+// ── Server sync status and Sync now ──────────────────────────────────────────
+const SYNC_ST = { available: true, pending: false, finished_at: '2026-12-09T18:38:01-05:00', started_at: '2026-12-09T18:37:58-05:00', reason: 'change', ok: true, fetched: 2, updated: 1, error: null };
+const syncClock = (s) => s.slice(11, 16);
+const AT = (s) => Date.parse(s);
+
+test('syncStatusView: hidden without a status file', () => {
+  assert.equal(L.syncStatusView(null, 0, syncClock), null);
+  assert.equal(L.syncStatusView({ available: false }, 0, syncClock), null);
+  assert.equal(L.syncStatusView({ available: true, finished_at: 'junk' }, 0, syncClock), null);
+});
+
+test('syncStatusView: fresh ok sync is green with the time', () => {
+  const v = L.syncStatusView(SYNC_ST, AT('2026-12-09T18:40:00-05:00'), syncClock);
+  assert.equal(v.text, 'Server synced 18:38');
+  assert.equal(v.cls, 'ok');
+  assert.match(v.title, /a change in Joplin.*2 fetched, 1 updated/);
+});
+
+test('syncStatusView: amber after 10 minutes or after an error', () => {
+  const at = AT(SYNC_ST.finished_at);
+  assert.equal(L.syncStatusView(SYNC_ST, at + L.SYNC_STALE_MS, syncClock).cls, 'ok');
+  const old = L.syncStatusView(SYNC_ST, at + L.SYNC_STALE_MS + 1000, syncClock);
+  assert.equal(old.cls, 'warn');
+  assert.match(old.title, /over 10 minutes/);
+  const bad = L.syncStatusView({ ...SYNC_ST, ok: false, error: 'Could not connect' }, at, syncClock);
+  assert.equal(bad.cls, 'warn');
+  assert.equal(bad.text, 'Server sync failed 18:38');
+  assert.match(bad.title, /Could not connect/);
+});
+
+test('syncAdvanced: only a later finish time counts', () => {
+  assert.equal(L.syncAdvanced('2026-12-09T18:30:00-05:00', SYNC_ST), true);
+  assert.equal(L.syncAdvanced(SYNC_ST.finished_at, SYNC_ST), false);
+  assert.equal(L.syncAdvanced('2026-12-09T23:39:00Z', SYNC_ST), false);   // same instant rule across offsets
+  assert.equal(L.syncAdvanced(null, SYNC_ST), false);
+  assert.equal(L.syncAdvanced('2026-12-09T18:30:00-05:00', { available: false }), false);
+});
+
+test('syncNowStep: done only when a sync started after the request and the trigger is gone', () => {
+  const o = { requestedAt: '2026-12-09T18:37:58-05:00', startMs: 1000, nowMs: 5000 };
+  assert.equal(L.syncNowStep({ ...o, status: SYNC_ST }), 'done');
+  assert.equal(L.syncNowStep({ ...o, status: { ...SYNC_ST, pending: true } }), 'waiting');
+  assert.equal(L.syncNowStep({ ...o, requestedAt: '2026-12-09T18:38:00-05:00', status: SYNC_ST }), 'waiting');  // older sync
+  assert.equal(L.syncNowStep({ ...o, status: { available: false } }), 'waiting');
+  assert.equal(L.syncNowStep({ ...o, nowMs: 1000 + L.SYNC_NOW_TIMEOUT_MS, status: { ...SYNC_ST, pending: true } }), 'timeout');
+});
+
+test('syncNowMessage: syncing, done, failed and timeout copy', () => {
+  assert.equal(L.syncNowMessage('waiting'), 'Syncing…');
+  assert.equal(L.syncNowMessage('done', SYNC_ST), 'Server synced');
+  assert.equal(L.syncNowMessage('done', { ...SYNC_ST, ok: false, error: 'boom' }), 'Server sync failed: boom');
+  assert.match(L.syncNowMessage('timeout'), /timed out after 60 s/);
+});
+
+test('autoRefreshMs: new syncs replace the timer; 0 still turns it off', () => {
+  assert.equal(L.autoRefreshMs(undefined, false), 300000);
+  assert.equal(L.autoRefreshMs(120, false), 120000);
+  assert.equal(L.autoRefreshMs(300, true), 24 * 3600 * 1000);
+  assert.equal(L.autoRefreshMs(0, true), 0);
+  assert.equal(L.autoRefreshMs(0, false), 0);
+});

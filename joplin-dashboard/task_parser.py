@@ -19,7 +19,7 @@ EXCLUDED_ROOT_NOTEBOOKS = {"Personal", "Trash"}
 EXCLUDED_NOTE_TITLES    = {"Todo", "To Do List", "00 - To Do List"}
 
 TASK_RE = re.compile(
-    r'^(?P<indent>\s*)- \[(?P<checked>[ x])\] (?P<text>.+?)(?:\s*<!-- tid:(?P<tid>[a-z0-9]{6}) -->)?$'
+    r'^(?P<indent>\s*)(?P<bullet>[-*+]) \[(?P<checked>[ xX])\] (?P<text>.+?)(?:\s*<!-- tid:(?P<tid>[a-z0-9]{6}) -->)?$'
 )
 
 # Owner / due-date extraction patterns.
@@ -68,7 +68,7 @@ def parse_tasks(body: str) -> list[dict]:
             out.append({
                 "line_index": i,
                 "indent":     m.group("indent"),
-                "checked":    m.group("checked") == "x",
+                "checked":    m.group("checked") in "xX",
                 "text":       m.group("text").strip(),
                 "tid":        m.group("tid"),
                 "raw":        line,

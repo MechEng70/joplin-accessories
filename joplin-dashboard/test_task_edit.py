@@ -456,3 +456,25 @@ class NormalizeDueParenTests(unittest.TestCase):
         line = "- [ ] Send deck (No due date specified.) (Owner: Jason) <!-- tid:abc123 -->"
         self.assertEqual(self.edit(line, "done"),
                          "- [x] Send deck (No due date specified.) (Owner: Jason) <!-- tid:abc123 -->")
+
+
+class RichTextBulletTests(unittest.TestCase):
+    """Joplin's Rich Text editor may save "* [ ]" or "+ [ ]" and "[X]"; edits keep the bullet and mark."""
+
+    def test_due_and_owner_keep_star_bullet(self):
+        line = "* [ ] Do it (Owner: Jason, due: 2026-05-14) <!-- tid:abc123 -->\n"
+        self.assertEqual(te.set_due_line(line, "2026-06-01"),
+                         "* [ ] Do it (Owner: Jason, due: 2026-06-01) <!-- tid:abc123 -->\n")
+        self.assertEqual(te.set_owner_line(line, "Bob"),
+                         "* [ ] Do it (Owner: Bob, due: 2026-05-14) <!-- tid:abc123 -->\n")
+
+    def test_done_keeps_plus_bullet(self):
+        self.assertEqual(te.set_done_line("  + [ ] Ship <!-- tid:abc123 -->"), "  + [x] Ship <!-- tid:abc123 -->")
+
+    def test_capital_x_is_a_task_line_and_kept(self):
+        line = "- [X] Done thing (Owner: Jason, due: 2026-05-14)"
+        self.assertEqual(te.set_due_line(line, "2026-06-01"), "- [X] Done thing (Owner: Jason, due: 2026-06-01)")
+
+    def test_locate_finds_star_line_by_tid(self):
+        body = "intro\n* [ ] A <!-- tid:aaaaaa -->\n* [ ] B <!-- tid:bbbbbb -->\n"
+        self.assertEqual(te.locate_line(body, "bbbbbb", "B"), 2)

@@ -313,6 +313,57 @@
     return { cls: 'bad', text: d ? 'Not connected' : 'Connecting…' };
   }
 
+  // ── Server sync (headless Joplin) ──────────────────────────────────────────
+  // st: /api/sync-status. The headless Joplin writes it after every sync, at least every 5 minutes.
+  const SYNC_STALE_MS = 10 * 60 * 1000;
+  const SYNC_POLL_MS = 15 * 1000;
+  const SYNC_NOW_POLL_MS = 2000;
+  const SYNC_NOW_TIMEOUT_MS = 60 * 1000;
+  const SYNC_REASONS = { change: 'a change in Joplin', timer: 'the 5-minute timer', manual: 'Sync now', startup: 'a server restart' };
+  const ms = (isoStr) => { const t = Date.parse(isoStr || ''); return Number.isNaN(t) ? null : t; };
+
+  // Header text: null when the server has no sync status (not set up). Amber when older than 10 minutes
+  // or the last sync failed. fmtClock: ISO time to "HH:MM".
+  function syncStatusView(st, nowMs, fmtClock) {
+    const at = st && st.available ? ms(st.finished_at) : null;
+    if (at == null) return null;
+    const stale = nowMs - at > SYNC_STALE_MS;
+    const clock = fmtClock(st.finished_at);
+    const text = st.ok ? `Server synced ${clock}` : `Server sync failed ${clock}`;
+    const why = SYNC_REASONS[st.reason] || 'unknown';
+    const title = st.ok
+      ? `Server synced with Joplin at ${clock} (after ${why}): ${st.fetched || 0} fetched, ${st.updated || 0} updated` + (stale ? '. No sync for over 10 minutes.' : '')
+      : `Server sync failed at ${clock} (after ${why}): ${st.error || 'unknown error'}`;
+    return { text, title, cls: stale || !st.ok ? 'warn' : 'ok' };
+  }
+
+  // True when a sync finished after the one the data on screen came from.
+  function syncAdvanced(seenIso, st) {
+    const seen = ms(seenIso), at = st && st.available ? ms(st.finished_at) : null;
+    return seen != null && at != null && at > seen;
+  }
+
+  // Sync now, one poll: 'done' once a sync that started after the request has finished, 'timeout' after
+  // 60 s, else 'waiting'. requestedAt: the server's time of the request; startMs/nowMs: browser clock.
+  function syncNowStep(o) {
+    const req = ms(o.requestedAt), st = o.status;
+    const started = st && st.available ? ms(st.started_at) : null;
+    if (req != null && started != null && started >= req && !st.pending) return 'done';
+    return o.nowMs - o.startMs >= SYNC_NOW_TIMEOUT_MS ? 'timeout' : 'waiting';
+  }
+  function syncNowMessage(step, st) {
+    if (step === 'timeout') return 'Sync now timed out after 60 s. The server did not finish a sync; try again or check the joplin container.';
+    if (step !== 'done') return 'Syncing…';
+    return st && st.ok ? 'Server synced' : `Server sync failed: ${(st && st.error) || 'unknown error'}`;
+  }
+  // Data auto-refresh interval while the server reports its syncs: re-reads come from new syncs instead.
+  // refreshSeconds 0 turns both off.
+  function autoRefreshMs(refreshSeconds, syncLive) {
+    const rs = refreshSeconds != null ? refreshSeconds : 300;
+    if (!(rs > 0)) return 0;
+    return syncLive ? 24 * 3600 * 1000 : rs * 1000;
+  }
+
   // ── Today: Schedule states ─────────────────────────────────────────────────
   // events: [{title, start_h, end_h, all_day, ...}] (hours as decimals); nowH: the time now, same units.
   //   past     ended (end <= now). All-day events are never past.
@@ -952,7 +1003,7 @@
     return { prefs, changed };
   }
 
-  const api = { migratePrefs, createAutoRefresh, loadResult, connStatus, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { migratePrefs, createAutoRefresh, loadResult, connStatus, syncStatusView, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

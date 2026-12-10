@@ -67,6 +67,10 @@ SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE") or Path(__file__).parent / "sett
 OWNER_LOG = Path(os.getenv("OWNER_LOG") or SETTINGS_FILE.parent / "owner_changes.jsonl")
 BRANDING_DIR = Path(os.getenv("BRANDING_DIR") or SETTINGS_FILE.parent / "branding")
 THEMES_DIR = Path(os.getenv("THEMES_DIR") or SETTINGS_FILE.parent / "themes")
+# Small volume shared with the headless Joplin container (see headless-joplin/joplin-sync-run):
+# the dashboard drops sync-now there to ask for a sync; the loop writes last-sync.json after each one.
+SHARED_DIR = Path(os.getenv("SHARED_DIR") or "/shared")
+SYNC_STATUS_MAX_BYTES = 16 * 1024
 
 DEFAULT_COLORS = [
     "#1D9E75", "#D85A30", "#378ADD", "#7F77DD", "#BA7517",
@@ -1044,6 +1048,68 @@ def api_data():
     return jsonify(data)
 
 
+def read_sync_status():
+    """The headless Joplin loop's last-sync.json, cleaned, or {"available": False}.
+    "pending": a Sync now request is waiting for the loop to pick it up."""
+    path = SHARED_DIR / "last-sync.json"
+    out = {"available": False, "pending": (SHARED_DIR / "sync-now").exists()}
+    try:
+        if path.stat().st_size > SYNC_STATUS_MAX_BYTES:
+            return out
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return out
+    if not isinstance(raw, dict):
+        return out
+
+    def when(key):
+        v = raw.get(key)
+        try:
+            return datetime.fromisoformat(v).isoformat() if isinstance(v, str) else None
+        except ValueError:
+            return None
+
+    def count(key):
+        v = raw.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+    finished = when("finished_at")
+    if not finished:
+        return out
+    err = raw.get("error")
+    out.update(
+        available=True,
+        finished_at=finished,
+        started_at=when("started_at"),
+        reason=raw.get("reason") if raw.get("reason") in ("change", "timer", "manual", "startup") else "unknown",
+        ok=raw.get("ok") is True,
+        fetched=count("fetched"),
+        updated=count("updated"),
+        error=err[:300] if isinstance(err, str) and err else None,
+    )
+    return out
+
+
+@app.route("/api/sync-status")
+def api_sync_status():
+    return _no_cache(jsonify(read_sync_status()))
+
+
+@app.route("/api/sync-now", methods=["POST"])
+@require_write_auth
+def api_sync_now():
+    """Ask the headless Joplin to sync now: write the trigger file it checks every 5 s."""
+    if not SHARED_DIR.is_dir():
+        return jsonify({"ok": False, "error": "Sync now is not set up on this server"}), 503
+    requested = datetime.now(TZ).replace(microsecond=0)
+    try:
+        (SHARED_DIR / "sync-now").write_text(requested.isoformat() + "\n")
+    except OSError as e:
+        log.warning("cannot write the sync-now trigger: %s", e.strerror)
+        return jsonify({"ok": False, "error": "Cannot ask the server to sync (shared folder not writable)"}), 503
+    return jsonify({"ok": True, "requested_at": requested.isoformat()})
+
+
 def _plural(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
@@ -1384,7 +1450,7 @@ def _scope_notes(snap):
     return out
 
 
-_DONE_LINE_RE = re.compile(r"^\s*- \[x\]")
+_DONE_LINE_RE = re.compile(r"^\s*[-*+] \[[xX]\]")
 
 
 @app.route("/api/owners/merge/plan", methods=["POST"])

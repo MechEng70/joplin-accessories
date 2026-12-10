@@ -62,6 +62,49 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Server sync round (built 2026-12-09, awaiting review, not deployed)
+
+Goal: an edit synced from desktop or phone Joplin shows on the dashboard in about 30 s with no manual step, plus a
+Sync now button and visible server sync status. Before: the headless Joplin synced blind every 300 s and nothing showed
+when.
+
+- **Manual check first (done):** the Nextcloud Joplin folder's ETag (PROPFIND Depth 0) changed when desktop Joplin
+  synced a ZZ note edit (desktop edit 18:36:03, desktop sync 18:36:18 to 18:36:23, ETag changed by 18:36:26), and it did
+  not change during the headless Joplin's own download-only sync at 18:37:58 (it stayed the same for the 2.5 minutes
+  watched). So no-op syncs do not retrigger. The test edit was reverted (body identical to before).
+- **Sync loop:** `headless-joplin/joplin-sync-run` (bash, runs as `node` under s6), mounted read-only over the image's
+  `joplin-sync/run`. Trigger file every 5 s, ETag every 15 s, safety sync every `sync.interval` (300 s; 0 still means off,
+  like the image). One sync at a time; a trigger or ETag change during a sync gets one more sync right after (the ETag is
+  read before and after each sync; follow-ups capped at 3 in a row). E2EE decrypt step kept from the image. Only for
+  `sync.target` 5 (WebDAV/Nextcloud); other targets get the timer only. Same `net.ignoreTlsErrors` (`-k`) and login as
+  Joplin. The curl login line is built by jq from the config files and piped to curl, so the password is never in a
+  variable, argument or log line, even under `bash -x` (tested); Joplin output is passed through a redactor (`token=`,
+  `user:pass@`, `password=`). After each sync it writes `/shared/last-sync.json` (`finished_at`, `started_at`, `reason`
+  change/timer/manual/startup, `ok`, `fetched`, `updated`, `counts`, `summary`, `error`) atomically, mode 644.
+- **Dashboard:** `GET /api/sync-status` (anyone; cleans and caps the file's values; `available: false` when absent),
+  `POST /api/sync-now` (write guard: login cookie and same Origin; writes `/shared/sync-now`; 503 when the folder is
+  missing). Header: `· Server synced HH:MM`, amber dot and bold when older than 10 min or the last sync failed
+  (`Server sync failed HH:MM`, error in the tooltip). Sync now button (cloud icon) next to Refresh, only when logged in,
+  not read-only and the server reports status: shows `Syncing…`, polls every 2 s, done when a sync that started after the
+  request has finished and the trigger is gone, then re-reads data and notes `Server synced` or the error; 60 s timeout
+  message. Auto-refresh: `/api/sync-status` every 15 s (and on tab show); data is re-read only when `finished_at` is later
+  than the sync the screen came from, through the same `AR` busy rules. While the status is available the old
+  `refresh_seconds` timer steps aside (the server syncs at least every 5 min, so data is never older than that);
+  `refresh_seconds: 0` still turns auto-refresh off; without the shared folder the old timer works as before. Pure parts
+  in `logic.js`: `syncStatusView`, `syncAdvanced`, `syncNowStep`, `syncNowMessage`, `autoRefreshMs`.
+- **Also fixed:** `ParserParityTests` had been red since Task Sync commit ab9b9ee (Task Sync now reads `*`/`+` bullets
+  and `[X]`, which Joplin's Rich Text editor can save). `task_parser.TASK_RE`, `task_edit.LINE_RE` and the merge
+  done-count now accept the same, and edits keep the line's own bullet and mark (tests added).
+- **Tests:** `headless-joplin/check.sh` (17 tests: fake `joplin`, scripted ETags, fake `curl`; change triggers, no change
+  does not, trigger file, safety net, no overlap, follow-up after a change or trigger during a sync, cap, status file ok
+  and error, missing shared folder, config merge, interval 0, other targets, password never in argv/logs/trace). Dashboard
+  `check.sh`: Python 267 tests (9 sync, 2 Rich Text line, 4 editor), node 178 tests (7 sync logic, plus a headless-Chrome test: header status, Sync now with a fake loop answering the trigger, re-read and amber after a new failed sync; a mutation that stops the re-read makes it fail). The overflow test's flaky temp-folder cleanup (Chrome still writing its profile) no longer fails the run. A smoke run of the loop in
+  the live container with a fake `joplin` (files under its `/tmp`, removed after) read the real ETag; no real sync and no
+  deploy.
+- **Latency:** desktop syncs about 15 s after an edit; the server checks every 15 s and syncs in 2 to 3 s; the page checks
+  every 15 s. Typical about 30 s, worst about 50 s. The phone depends on when the phone app syncs.
+- **Deploy:** `docs/DEPLOY.md`, section "Server sync". Not run.
+
 ## Tasks tab round (built, awaiting review, not deployed)
 
 Triggered by: bulk assign to Jason looked like it removed Jason from People/Hide/Merge. Diagnosis: nothing was removed; the lists always left out `ME` (`o !== me`). Settings were untouched (`hidden_owners` and `owner_aliases` are absent on the server). The 88-line batch changed only the owner text; the log is the record of the overwritten placeholders ("Speaker 1/2", "Not identified", "Consultant", no owner).
@@ -170,7 +213,11 @@ Every write test (manual or e2e) goes against the "ZZ Dashboard test" note in th
 
 ## Open issues
 
-None open. Undo note: the first Undo that restored nothing was most likely Joplin's editor adding a trailing non-breaking space to the merged line (seen in the log), so the exact-line match failed. Undo and merge-apply now match ignoring space differences and keep the line's trailing space. a (cards stale after Select batch), b (owner picker scoped to notebook) and c (due remark in its own parens) are fixed. For a the cause was not reproduced against a live server: the fix patches the cards at once after a batch, queues a forced reload if one is already running, and clears a stuck drag flag. If cards still go stale on the device, check the browser console and `/api/data?refresh=1` output.
+- The headless Joplin's `docker logs` show Web Clipper API request lines that include `token=` (the dashboard's Joplin
+  API token). Logs stay on the server, but treat `docker logs joplin` output as sensitive until this is addressed
+  (upstream logging, not changed in the server sync round).
+
+Older: Undo note: the first Undo that restored nothing was most likely Joplin's editor adding a trailing non-breaking space to the merged line (seen in the log), so the exact-line match failed. Undo and merge-apply now match ignoring space differences and keep the line's trailing space. a (cards stale after Select batch), b (owner picker scoped to notebook) and c (due remark in its own parens) are fixed. For a the cause was not reproduced against a live server: the fix patches the cards at once after a batch, queues a forced reload if one is already running, and clears a stuck drag flag. If cards still go stale on the device, check the browser console and `/api/data?refresh=1` output.
 
 ## Notes
 

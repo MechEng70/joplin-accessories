@@ -120,6 +120,17 @@ button:disabled{cursor:default}
 .ib:hover{background:var(--header-active-bg)}
 .ib svg{width:22px;height:22px}
 .ib.spin svg{animation:spin .7s linear infinite}
+.ib[hidden]{display:none}
+.ib.busy svg{animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.ro #syncnow{display:none!important}
+.conn[hidden]{display:none}
+.top p.srvline{margin-top:0}
+.srvsync{display:inline-flex;align-items:center;gap:6px}
+.srvsync::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--header-ok);flex:none}
+.srvsync.warn{font-weight:600}
+.srvsync.warn::before{background:var(--amber)}
+.srvsync.busy::before{background:var(--header-mute)}
 @keyframes spin{to{transform:rotate(360deg)}}
 .tabs{order:2}
 .tabs button{border:0;background:none;padding:8px 16px;border-radius:var(--radius-ctl);min-height:40px;font-weight:600;color:var(--header-mute)}

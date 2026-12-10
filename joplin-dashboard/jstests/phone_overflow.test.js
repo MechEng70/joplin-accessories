@@ -98,6 +98,6 @@ test('360px and 390px: header tiles and Today pills fit, equal widths, no clippi
     const gone = new Promise((r) => chrome.once('exit', r));
     chrome.kill(); app.kill(); stub.close();
     await Promise.race([gone, sleep(3000)]);
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (_) { /* Chrome may still hold its profile; the OS cleans tmp */ }
   }
 });

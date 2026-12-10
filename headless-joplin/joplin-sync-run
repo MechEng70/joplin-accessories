@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Change-triggered sync for headless Joplin (jspiers/headless-joplin image).
+#
+# Mounted read-only over /etc/s6-overlay/s6-rc.d/joplin-sync/run, replacing
+# the image's "sync, sleep sync.interval, exit" service. s6 restarts it if it
+# ever exits.
+#
+#   every 5 s   look for the trigger file /shared/sync-now (Sync now button)
+#   every 15 s  one WebDAV PROPFIND (Depth: 0) on the sync folder; Nextcloud
+#               changes the folder ETag when anything inside it changes
+#   300 s       safety net: sync anyway if nothing else did (sync.interval)
+#
+# One sync at a time. A trigger file or ETag change that lands while a sync
+# runs is handled by one more sync right after. The folder ETag cannot tell
+# this server's own uploads from someone else's change, so a sync whose ETag
+# moved between start and end gets one follow-up (at most 3 in a row); a
+# download-only sync leaves the ETag alone and never chains.
+#
+# After every sync: /shared/last-sync.json (finished_at, reason, ok, fetched,
+# updated, counts, summary, error). Credentials come from the same config
+# file Joplin imports, go to curl on stdin (never argv), and are never logged.
+set -uo pipefail
+set +x   # never trace: a trace would print config values
+
+CONFIG=${JOPLIN_CONFIG_JSON:-/run/secrets/joplin-config.json}       # set by the image
+DEFAULTS=${JOPLIN_CONFIG_DEFAULTS_JSON:-/home/node/joplin-config-defaults.json}
+SHARED=${SYNC_SHARED_DIR:-/shared}
+JOPLIN=${SYNC_JOPLIN_CMD:-joplin}
+TICK=${SYNC_TICK_SECONDS:-5}           # seconds between trigger-file checks
+POLL_TICKS=${SYNC_POLL_TICKS:-3}       # PROPFIND every POLL_TICKS ticks (15 s)
+SAFETY_TICKS=${SYNC_SAFETY_TICKS:-}    # default: sync.interval / TICK
+MAX_FOLLOWUPS=${SYNC_MAX_FOLLOWUPS:-3}
+MAX_TICKS=${SYNC_MAX_TICKS:-0}         # tests only: stop after this many ticks
+ETAG_CMD=${SYNC_ETAG_CMD:-}            # tests only: command that prints an ETag
+
+ERROR_WORDS='(^|[^a-z])(error|failed)([^a-z]|$)'   # a sync output line that reports a failure
+TRIGGER="$SHARED/sync-now"
+STATUS="$SHARED/last-sync.json"
+
+log() { printf '%s joplin sync: %s\n' "$(date +%T)" "$*"; }
+
+# Hide anything credential-shaped that could appear in Joplin's output.
+redact() {
+  sed -E -u 's/(token=)[^&[:space:]]+/\1REDACTED/Ig; s#(https?://)[^/@[:space:]]+@#\1#g; s/(password["]?[[:space:]]*[:=][[:space:]]*)[^[:space:],}]+/\1REDACTED/Ig'
+}
+
+CONFIG_FILES=()
+[ -r "$DEFAULTS" ] && CONFIG_FILES+=("$DEFAULTS")
+[ -r "$CONFIG" ] && CONFIG_FILES+=("$CONFIG")
+
+# One setting from the image defaults overlaid with our config (the same merge the image uses).
+cfg() {
+  [ ${#CONFIG_FILES[@]} -gt 0 ] || return 0
+  jq -r -s --arg k "$1" 'add | .[$k] // empty | tostring' "${CONFIG_FILES[@]}" 2>/dev/null
+}
+
+# The curl config line with the WebDAV login, made by jq straight from the config files and piped to
+# curl, so the password is never in a shell variable, an argument or a log line.
+curl_login() {
+  [ ${#CONFIG_FILES[@]} -gt 0 ] || return 0
+  jq -r -s 'add | ((.["sync.5.username"] // "") + ":" + (.["sync.5.password"] // ""))
+            | gsub("\\\\"; "\\\\") | gsub("\""; "\\\"") | "user = \"" + . + "\""' "${CONFIG_FILES[@]}" 2>/dev/null
+}
+
+interval=$(cfg sync.interval)
+case "$interval" in ''|*[!0-9]*) interval=300 ;; esac
+if [ "$interval" -eq 0 ]; then   # same as the image: 0 turns sync off
+  log 'Disabled because "sync.interval" = 0'
+  exec sleep infinity
+fi
+if [ -z "$SAFETY_TICKS" ]; then
+  tick_s=${TICK%.*}; [ "${tick_s:-0}" -gt 0 ] 2>/dev/null || tick_s=1
+  SAFETY_TICKS=$(( (interval + tick_s - 1) / tick_s ))
+fi
+
+DAV_URL=""   # change checks need the Nextcloud/WebDAV target (5); others use the safety net only
+[ "$(cfg sync.target)" = 5 ] && DAV_URL=$(cfg sync.5.path)
+INSECURE=()
+[ "$(cfg net.ignoreTlsErrors)" = "true" ] && INSECURE=(-k)
+
+# The sync folder's ETag, or nothing if it cannot be read.
+remote_etag() {
+  if [ -n "$ETAG_CMD" ]; then
+    bash -c "$ETAG_CMD"
+    return
+  fi
+  [ -n "$DAV_URL" ] || return 0
+  curl_login |
+    curl -s "${INSECURE[@]}" --max-time 10 -K - -X PROPFIND \
+      -H 'Depth: 0' -H 'Content-Type: application/xml' \
+      --data '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>' \
+      "${DAV_URL%/}/" 2>/dev/null |
+    grep -oiE '<[a-z]*:?getetag>[^<]*' | head -n1 | sed -E 's/^<[^>]*>//; s/&quot;//g; s/"//g'
+}
+
+ENCRYPTED=no
+case "$("$JOPLIN" config encryption.enabled 2>/dev/null)" in *"= true"*) ENCRYPTED=yes ;; esac
+
+status_warned=no
+write_status() {  # reason ok started finished out error
+  local reason=$1 ok=$2 started=$3 finished=$4 out=$5 err=$6 fetched updated counts summary
+  fetched=$(grep -oE 'Fetched items: [0-9]+' <<<"$out" | tail -n1 | grep -oE '[0-9]+$')
+  updated=$(grep -oE 'Updated local items: [0-9]+' <<<"$out" | tail -n1 | grep -oE '[0-9]+$')
+  counts=$(grep -oE '(Created|Updated|Deleted) (local|remote) items: [0-9]+' <<<"$out" |
+           jq -R -s 'split("\n") | map(select(length > 0) | capture("(?<k>[A-Za-z ]+) items: (?<v>[0-9]+)")
+                     | {key: (.k | ascii_downcase | gsub(" "; "_")), value: (.v | tonumber)}) | from_entries')
+  [ -n "$counts" ] || counts='{}'
+  summary=$(grep -E 'Completed:' <<<"$out" | tail -n1)
+  if ! { [ -d "$SHARED" ] && [ -w "$SHARED" ]; }; then
+    [ "$status_warned" = yes ] || log "status not written: $SHARED is missing or not writable"
+    status_warned=yes
+    return
+  fi
+  jq -n --arg started "$started" --arg finished "$finished" --arg reason "$reason" \
+        --argjson ok "$ok" --argjson fetched "${fetched:-0}" --argjson updated "${updated:-0}" \
+        --argjson counts "$counts" --arg summary "$summary" --arg error "$err" \
+     '{finished_at: $finished, started_at: $started, reason: $reason, ok: $ok,
+       fetched: $fetched, updated: $updated, counts: $counts, summary: $summary,
+       error: (if $error == "" then null else $error end)}' > "$STATUS.tmp" &&
+    chmod 0644 "$STATUS.tmp" && mv -f "$STATUS.tmp" "$STATUS"
+}
+
+SYNC_COUNT=0
+run_sync() {  # reason
+  local reason=$1 started finished out rc ok err
+  SYNC_COUNT=$((SYNC_COUNT + 1))
+  started=$(date -Iseconds)
+  log "starting ($reason)"
+  out=$("$JOPLIN" sync 2>&1 | redact); rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/joplin sync: /'
+  if [ "$ENCRYPTED" = yes ]; then
+    "$JOPLIN" e2ee decrypt 2>&1 | redact | sed 's/^/joplin e2ee decrypt: /'
+  fi
+  finished="$(date -Iseconds)"
+  err="$(printf '%s\n' "$out" | grep -iE "$ERROR_WORDS" | tail -n1 | cut -c1-300)"
+  if [ "$rc" -eq 0 ] && [ -z "$err" ]; then ok=true; else ok=false; fi
+  [ "$ok" = false ] && [ -z "$err" ] && err="joplin sync exited with code $rc"
+  write_status "$reason" "$ok" "$started" "$finished" "$out" "$err"
+  log "finished ($reason, ok=$ok)"
+}
+
+take_trigger() {  # true if a Sync now request was waiting (and is now consumed)
+  [ -e "$TRIGGER" ] || return 1
+  if ! rm -f "$TRIGGER" 2>/dev/null || [ -e "$TRIGGER" ]; then
+    log "cannot remove $TRIGGER; ignoring it"
+    return 1
+  fi
+  return 0
+}
+
+LAST_ETAG=""
+SINCE=0
+etag_warned=no
+sync_cycle() {  # reason: one sync plus any follow-ups for what arrived meanwhile
+  local reason=$1 before after follow=0
+  while :; do
+    before=$(remote_etag)
+    run_sync "$reason"
+    after=$(remote_etag)
+    [ -n "$after" ] && LAST_ETAG=$after
+    SINCE=0
+    if take_trigger; then
+      reason=manual
+      continue
+    fi
+    if [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ] && [ "$follow" -lt "$MAX_FOLLOWUPS" ]; then
+      follow=$((follow + 1))
+      reason=change
+      continue
+    fi
+    break
+  done
+}
+
+log "change-triggered sync: trigger every ${TICK}s, ETag every $((POLL_TICKS))x${TICK}s, safety net every $((SAFETY_TICKS))x${TICK}s"
+take_trigger || true
+sync_cycle startup
+
+tick=0
+while :; do
+  sleep "$TICK"
+  tick=$((tick + 1))
+  SINCE=$((SINCE + 1))
+  if [ "$MAX_TICKS" -gt 0 ] && [ "$tick" -gt "$MAX_TICKS" ]; then
+    log "stopping after $MAX_TICKS ticks ($SYNC_COUNT syncs)"
+    exit 0
+  fi
+  if take_trigger; then
+    sync_cycle manual
+    continue
+  fi
+  if [ "$SINCE" -ge "$SAFETY_TICKS" ]; then
+    sync_cycle timer
+    continue
+  fi
+  if [ $((tick % POLL_TICKS)) -eq 0 ]; then
+    etag=$(remote_etag)
+    if [ -z "$etag" ]; then
+      [ "$etag_warned" = yes ] || log "cannot read the sync folder ETag; relying on the ${SAFETY_TICKS}-tick safety net"
+      etag_warned=yes
+      continue
+    fi
+    etag_warned=no
+    if [ "$etag" != "$LAST_ETAG" ]; then
+      sync_cycle change
+    fi
+  fi
+done

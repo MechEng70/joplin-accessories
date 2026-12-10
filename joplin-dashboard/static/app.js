@@ -151,7 +151,7 @@
   addEventListener('pagehide', flushPending);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushPending();
-    else AR.onVisible();
+    else { AR.onVisible(); pollSync(); }
   });
 
   // ── Undo button and note ───────────────────────────────────────────────────
@@ -186,6 +186,7 @@
   async function load(refresh) {
     if (S.loading) { if (refresh) S.again = true; return null; }
     S.loading = true;
+    const syncAt = S.sync && S.sync.available ? S.sync.finished_at : null;   // the server sync this read includes
     $('refresh').classList.add('spin');
     try {
       const r = await fetch(refresh ? '/api/data?refresh=1' : '/api/data', { cache: 'no-store' });
@@ -198,6 +199,7 @@
         S.tasks = d.tasks || [];
         S.tz = d.tz || S.tz;
         setToday(d.today);
+        if (syncAt && (S.syncSeen == null || Date.parse(syncAt) > Date.parse(S.syncSeen))) S.syncSeen = syncAt;
       }
     } catch (e) {
       S.error = 'Network error: ' + e.message;
@@ -219,13 +221,72 @@
   // data changes: filters, tab, folded sections and the Board week live in S and P, which a load never touches.
   const anySheetOpen = () => !!document.querySelector('.sheetwrap:not([hidden])') || $('menu').style.display === 'block' || $('set').style.display === 'block';
   const AR = L.createAutoRefresh({
-    intervalMs: () => ((S.data && S.data.refresh_seconds != null) ? S.data.refresh_seconds : 300) * 1000,
+    // While the server reports its syncs (it does at least every 5 minutes), re-reads follow them instead; see pollSync.
+    intervalMs: () => L.autoRefreshMs(S.data && S.data.refresh_seconds, !!(S.sync && S.sync.available)),
     // Wait for: a load under way, the undo countdown (a held change or the Undo button), a drag, Select mode, any sheet, menu or dialog.
     busy: () => S.loading || Q.size() > 0 || $('toast').style.display === 'flex' || S.dragging || S.selecting || anySheetOpen(),
     hidden: () => document.hidden,
     run: () => load(true),
     now: () => Date.now(),
   });
+
+  // ── Server sync ────────────────────────────────────────────────────────────
+  // The headless Joplin writes last-sync.json after every sync (a change in Joplin, Sync now, or every 5 minutes).
+  // Polled every 15 s (one small file); the data is re-read only when a sync finished after the one on screen,
+  // waiting like auto-refresh while you are busy. Sync now asks the server to sync and waits up to 60 s.
+  S.sync = null; S.syncSeen = null; S.syncNow = null;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function pollSync() {
+    if (document.hidden && !S.syncNow) return;
+    let st;
+    try {
+      const r = await fetch('/api/sync-status', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      st = await r.json();
+    } catch (_) { return; }
+    S.sync = st;
+    if (st.available && S.syncSeen == null && S.lastLoad && !S.loading) S.syncSeen = st.finished_at;
+    if (!S.syncNow && L.syncAdvanced(S.syncSeen, st)) AR.check(true);
+    renderSync();
+  }
+  function renderSync() {
+    const el = $('srvsync'), line = $('srvline'), btn = $('syncnow');
+    btn.hidden = !(S.data && S.data.can_write && S.sync && S.sync.available);
+    btn.disabled = !!S.syncNow;
+    btn.classList.toggle('busy', !!S.syncNow);
+    el.classList.toggle('busy', !!S.syncNow);
+    if (S.syncNow) {
+      line.hidden = false;
+      el.classList.remove('warn');
+      el.textContent = L.syncNowMessage('waiting');
+      el.title = 'Waiting for the server to sync with Joplin';
+      return;
+    }
+    const v = L.syncStatusView(S.sync, Date.now(), fmtClock);
+    line.hidden = !v;
+    if (!v) return;
+    el.textContent = v.text;
+    el.title = v.title;
+    el.classList.toggle('warn', v.cls === 'warn');
+  }
+  async function syncNow() {
+    if (S.syncNow) return;
+    let req;
+    try { req = await apiJson('/api/sync-now', { method: 'POST' }); } catch (e) { note(e.message); return; }
+    S.syncNow = { requestedAt: req.requested_at, startMs: Date.now() };
+    renderSync();
+    let step = 'waiting';
+    while (step === 'waiting') {
+      await wait(L.SYNC_NOW_POLL_MS);
+      await pollSync();
+      step = L.syncNowStep({ ...S.syncNow, nowMs: Date.now(), status: S.sync });
+    }
+    S.syncNow = null;
+    renderSync();
+    if (step === 'done') await load(true);
+    note(L.syncNowMessage(step, S.sync));
+  }
+  $('syncnow').onclick = syncNow;
 
   // ── Cards ──────────────────────────────────────────────────────────────────
   function whenHTML(t, full) {
@@ -607,6 +668,7 @@
     $('refresh').title = 'Refresh · ' + connMsg;
     $('ro').innerHTML = d && !d.can_write ? ' <span class="rotag">READ-ONLY</span>' : '';
     document.body.classList.toggle('ro', !!(d && !d.can_write));
+    renderSync();
     const b = $('banner');
     b.hidden = !S.error;
     b.textContent = S.error ? `Tasks may be out of date: ${S.error}` : '';
@@ -1781,4 +1843,6 @@
   showView(fromHash());
   load();
   AR.start();
+  pollSync();
+  setInterval(pollSync, L.SYNC_POLL_MS);
 })();

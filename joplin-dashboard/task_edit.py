@@ -16,7 +16,7 @@ from datetime import date, datetime
 from typing import Optional
 
 LINE_RE = re.compile(
-    r'^(?P<head>\s*- \[)(?P<mark>[ x])(?P<mid>\] )'
+    r'^(?P<head>\s*[-*+] \[)(?P<mark>[ xX])(?P<mid>\] )'
     r'(?P<body>.+?)(?P<tail>\s*<!-- tid:(?P<tid>[a-z0-9]{6}) -->)?$'
 )
 

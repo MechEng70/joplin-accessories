@@ -19,6 +19,144 @@ after review. The live site is `https://dash.glithero.icu` (container `joplin-da
 - The existing `settings.json` keeps working as is (tested with a pre-redesign copy). Per-device prefs in each browser migrate on first load: Orbit becomes Frost, old Plan toggles map to Board.
 - No new environment variables are required. The env file stays as it is.
 
+## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
+
+Built 2026-12-09, waits for Jason's OK. Two containers change: `joplin` (headless Joplin) gets the new sync loop and a
+shared folder, and `joplin-dashboard` gets the same shared folder. Do part A, then the dashboard with the normal steps 0
+to 4 below plus the one extra `-v` line, then part C.
+
+| What | Where |
+|---|---|
+| Sync loop script | Repo `headless-joplin/joplin-sync-run`; server `/home/plex/media/configs/joplin-headless/joplin-sync-run` |
+| Shared folder | Server `/home/plex/media/configs/joplin-shared`, mounted at `/shared` in both containers |
+| Files in it | `sync-now` (the dashboard writes it, the loop deletes it), `last-sync.json` (the loop writes it after every sync) |
+| Headless DB | `/home/plex/media/configs/joplin-headless/data/database.sqlite` (back it up first, A3) |
+
+How it works: the loop replaces the image's `joplin-sync` service by a read-only bind mount over
+`/etc/s6-overlay/s6-rc.d/joplin-sync/run`, so the upstream repo and `build.sh` stay untouched and an image rebuild keeps
+working. Every 5 s it looks for `/shared/sync-now`; every 15 s it sends one WebDAV PROPFIND (Depth 0) for the Nextcloud
+Joplin folder's ETag (it changes when desktop or phone uploads anything); every `sync.interval` (300 s) it syncs anyway.
+The login and TLS setting come from `joplin-config.json`, the same file Joplin imports; the password goes to curl on stdin
+and is never in an argument or a log line.
+
+### A. Headless Joplin (server)
+
+A1. Laptop: both checks green.
+
+```bash
+cd ~/Documents/git/joplin-accessories
+headless-joplin/check.sh && joplin-dashboard/check.sh     # both end with "all checks passed"
+```
+
+A2. Copy the script and create the shared folder. The folder is owned by `plex` (uid 1000, the same uid as `node` in the
+joplin container) with group 10001 (the dashboard's `app` user), mode 2770, so both can create and delete files in it and
+nobody else can.
+
+```bash
+scp ~/Documents/git/joplin-accessories/headless-joplin/joplin-sync-run plex@172.16.5.250:/home/plex/media/configs/joplin-headless/joplin-sync-run
+ssh plex@172.16.5.250
+chmod 755 /home/plex/media/configs/joplin-headless/joplin-sync-run
+sudo install -d -m 2770 -o plex -g 10001 /home/plex/media/configs/joplin-shared
+ls -ld /home/plex/media/configs/joplin-shared        # drwxrws--- plex 10001
+```
+
+A3. Record the current container and back up the DB. Stop the container first so the SQLite copy is consistent.
+
+```bash
+docker inspect joplin > ~/joplin-inspect-$(date +%Y%m%d).json && chmod 600 ~/joplin-inspect-$(date +%Y%m%d).json
+docker stop joplin
+cp -a /home/plex/media/configs/joplin-headless/data /home/plex/media/configs/joplin-headless/data.bak-$(date +%Y%m%d-%H%M%S)
+ls -la /home/plex/media/configs/joplin-headless/ | grep data.bak
+```
+
+A4. Keep the old container for rollback and start the new one with the same settings plus two mounts. The name must stay
+`joplin` (the dashboard reaches it by that name on the `joplin` network). No ports are published, as before.
+
+```bash
+docker rename joplin joplin-old
+docker update --restart no joplin-old
+docker run -d --name joplin \
+  --restart unless-stopped \
+  --network joplin \
+  -e TZ=America/New_York \
+  -v /home/plex/media/configs/joplin-headless/data:/home/node/.config/joplin \
+  -v /home/plex/media/configs/joplin-headless/joplin-config.json:/run/secrets/joplin-config.json:ro \
+  -v /home/plex/media/configs/joplin-headless/joplin-sync-run:/etc/s6-overlay/s6-rc.d/joplin-sync/run:ro \
+  -v /home/plex/media/configs/joplin-shared:/shared \
+  headless-joplin:local
+```
+
+A5. Check it. Compare with the old container: only the two new mounts may differ.
+
+```bash
+diff <(docker inspect joplin-old --format '{{json .Config.Env}} {{.HostConfig.RestartPolicy.Name}} {{json .HostConfig.NetworkMode}} {{json .Config.Entrypoint}} {{json .Config.Cmd}}') \
+     <(docker inspect joplin     --format '{{json .Config.Env}} {{.HostConfig.RestartPolicy.Name}} {{json .HostConfig.NetworkMode}} {{json .Config.Entrypoint}} {{json .Config.Cmd}}') && echo same-settings
+docker inspect joplin --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} ({{if .RW}}rw{{else}}ro{{end}}){{"\n"}}{{end}}'
+sleep 20; docker logs --tail 20 joplin 2>&1 | grep -av 'Request:'
+cat /home/plex/media/configs/joplin-shared/last-sync.json
+```
+
+Expect `same-settings`, four mounts, a log line `joplin sync: change-triggered sync: trigger every 5s, ETag every 3x5s,
+safety net every 60x5s`, then `starting (startup)` and `finished (startup, ok=true)`, and a `last-sync.json` with
+`"reason": "startup"`, `"ok": true`. There must be no `cannot read the sync folder ETag` line (if there is, change
+detection is off and only the 300 s timer runs; tell Claude). The dashboard keeps working during all of this: it talks
+to the Joplin API, which the new container serves as before.
+
+A6. Change test (ZZ note only). In desktop Joplin add a word to the "ZZ Dashboard test" note. Desktop syncs about 15 s
+after an edit. Within 15 s after that the joplin log shows `starting (change)`:
+
+```bash
+docker logs --since 2m joplin 2>&1 | grep -a 'joplin sync: \(starting\|finished\)'
+```
+
+Then remove the word again.
+
+### B. Dashboard
+
+Do steps 0 to 3 below with one extra line in the `docker run` of step 3, before the image name:
+
+```bash
+  -v /home/plex/media/configs/joplin-shared:/shared \
+```
+
+No new environment variables (`SHARED_DIR` defaults to `/shared`).
+
+### C. Smoke tests (in addition to section 4)
+
+- [ ] Header shows `· Server synced HH:MM` next to the connection text, with a time from the last few minutes. The
+      tooltip says why it synced and how many items were fetched and updated.
+- [ ] Logged in: a cloud "Sync now" button next to Refresh. Click it: the header reads `Syncing…`, the button pulses,
+      and within about 10 s a note says `Server synced`; `docker logs --since 1m joplin` shows `starting (manual)`.
+- [ ] Private window (read-only): no Sync now button, the `Server synced` text still shows, and
+      `curl -i -X POST https://dash.glithero.icu/api/sync-now` returns 403.
+- [ ] Edit the ZZ note in desktop Joplin and leave the dashboard open without touching it: the change appears in about
+      30 to 50 s (desktop waits about 15 s to sync, the server checks every 15 s, the page checks every 15 s), and the
+      `fetched` time advances. Same from the phone app after it syncs.
+- [ ] `curl -s https://dash.glithero.icu/api/sync-status` returns `available: true` and the same time as the header.
+- [ ] Optional amber check: `docker stop joplin`, wait 11 minutes, the header text turns amber with a dot; `docker start joplin`
+      and it turns normal after the startup sync (within about 30 s).
+- [ ] No credentials in the logs: `P=$(jq -r '."sync.5.password"' /home/plex/media/configs/joplin-headless/joplin-config.json); docker logs joplin 2>&1 | grep -acF "$P"; unset P` prints 0.
+
+### D. Rollback
+
+Headless Joplin, back to the old container (its DB is the same folder; restore the backup only if the DB is damaged):
+
+```bash
+docker rm -f joplin
+docker rename joplin-old joplin
+docker update --restart unless-stopped joplin
+docker start joplin
+# Only if the DB is damaged (replace <stamp> with the A3 backup's name):
+#   cd /home/plex/media/configs/joplin-headless && docker stop joplin && mv data data.broken && cp -a data.bak-<stamp> data && docker start joplin
+```
+
+Dashboard: section 5 as usual. The old image ignores `/shared`, and the new image without the shared folder simply
+hides the Sync now button and the server sync text.
+
+After a few good days: `docker rm joplin-old`, and remove `data.bak-<stamp>` with the next cleanup date in HANDOFF.md.
+After a future `build.sh` image rebuild, recreate the container with the A4 command (the script and folder are mounts,
+not part of the image).
+
 ## 0. Before you start (laptop)
 
 ```bash

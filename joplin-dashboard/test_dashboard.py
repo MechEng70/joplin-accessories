@@ -483,5 +483,103 @@ class ParserParityTests(unittest.TestCase):
                              orig._normalize_date(orig.extract_due(text)))
 
 
+class RichTextTaskLineTests(unittest.TestCase):
+    """Same task line rule as Task Sync: "-", "*" or "+" bullets, "x" or "X" marks."""
+
+    def test_star_plus_and_capital_x_are_tasks(self):
+        tasks = tp.parse_tasks("* [ ] one <!-- tid:aaaaaa -->\n+ [X] two\n- [x] three\n-[ ] not a task\n")
+        self.assertEqual([(t["text"], t["checked"], t["tid"]) for t in tasks],
+                         [("one", False, "aaaaaa"), ("two", True, None), ("three", True, None)])
+
+    def test_merge_counts_done_lines_with_any_bullet(self):
+        for line in ("- [x] a", "* [x] a", "+ [X] a", "  - [x] a"):
+            self.assertTrue(jd._DONE_LINE_RE.match(line), line)
+        self.assertFalse(jd._DONE_LINE_RE.match("- [ ] a"))
+
+
+class SyncStatusTests(unittest.TestCase):
+    """Server sync status (last-sync.json) and the Sync now trigger on the shared volume."""
+    ORIGIN = {"Origin": "http://localhost"}
+    GOOD = {"finished_at": "2026-12-09T18:38:01-05:00", "started_at": "2026-12-09T18:37:58-05:00",
+            "reason": "change", "ok": True, "fetched": 2, "updated": 1,
+            "counts": {"updated_local": 1}, "summary": "Completed", "error": None}
+
+    def setUp(self):
+        import json, tempfile
+        self.json = json
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.shared = Path(tmp.name)
+        for name, value in (("SHARED_DIR", self.shared), ("DASHBOARD_KEY", "s3cret-key")):
+            patch = mock.patch.object(jd, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.client = jd.app.test_client()
+
+    def write_status(self, data):
+        (self.shared / "last-sync.json").write_text(data if isinstance(data, str) else self.json.dumps(data))
+
+    def status(self):
+        resp = self.client.get("/api/sync-status")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("no-cache", resp.headers.get("Cache-Control", ""))
+        return resp.get_json()
+
+    def test_missing_file_means_not_available(self):
+        self.assertEqual(self.status(), {"available": False, "pending": False})
+
+    def test_good_status_is_passed_through_cleaned(self):
+        self.write_status(self.GOOD)
+        st = self.status()
+        self.assertTrue(st["available"])
+        self.assertEqual(st["finished_at"], "2026-12-09T18:38:01-05:00")
+        self.assertEqual((st["reason"], st["ok"], st["fetched"], st["updated"], st["error"]),
+                         ("change", True, 2, 1, None))
+        self.assertNotIn("summary", st)
+
+    def test_error_status(self):
+        self.write_status({**self.GOOD, "ok": False, "error": "x" * 900})
+        st = self.status()
+        self.assertIs(st["ok"], False)
+        self.assertEqual(len(st["error"]), 300)
+
+    def test_bad_files_are_ignored(self):
+        for bad in ("not json", "[]", self.json.dumps({**self.GOOD, "finished_at": "yesterday"}),
+                    self.json.dumps({**self.GOOD, "finished_at": None}), "{" + " " * 20000 + "}"):
+            self.write_status(bad)
+            self.assertFalse(self.status()["available"], bad[:30])
+
+    def test_odd_values_are_cleaned(self):
+        self.write_status({**self.GOOD, "reason": "<script>", "ok": "yes", "fetched": -3, "updated": True})
+        st = self.status()
+        self.assertEqual((st["reason"], st["ok"], st["fetched"], st["updated"]), ("unknown", False, 0, 0))
+
+    def test_status_is_readable_without_login(self):
+        self.write_status(self.GOOD)
+        self.assertTrue(self.status()["available"])
+
+    def test_sync_now_needs_login(self):
+        resp = self.client.post("/api/sync-now", headers=self.ORIGIN)
+        self.assertEqual(resp.status_code, 403)
+        self.assertFalse((self.shared / "sync-now").exists())
+
+    def test_sync_now_writes_the_trigger(self):
+        self.client.get("/login?key=s3cret-key")
+        resp = self.client.post("/api/sync-now", headers=self.ORIGIN)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertTrue(body["ok"])
+        self.assertEqual((self.shared / "sync-now").read_text().strip(), body["requested_at"])
+        datetime.fromisoformat(body["requested_at"])
+        self.assertTrue(self.status()["pending"])
+
+    def test_sync_now_without_shared_volume(self):
+        self.client.get("/login?key=s3cret-key")
+        with mock.patch.object(jd, "SHARED_DIR", self.shared / "missing"):
+            resp = self.client.post("/api/sync-now", headers=self.ORIGIN)
+        self.assertEqual(resp.status_code, 503)
+        self.assertIn("not set up", resp.get_json()["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
