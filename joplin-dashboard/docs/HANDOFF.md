@@ -62,7 +62,33 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
-## Server sync round (built 2026-12-09, awaiting review, not deployed)
+## Deploy record (v2.3.0, 2026-12-09, server sync; awaiting Jason's smoke test)
+
+Deployed by Claude per `docs/DEPLOY.md` "Server sync" A to C after Jason's OK. Tag `v2.3.0` (annotated, pushed) is
+commit `9264169`. Jason rotated the Nextcloud app password first (new value in `joplin-config.json`, never read).
+
+- **Headless Joplin:** new container `joplin` started 19:23 with the same env, network, entrypoint, command and no ports
+  (checked by diff against `joplin-old`) plus the two mounts. First sync 19:23:31 to 19:23:34 `ok: true` with the new
+  password; ETag polling runs (no warning). A Sync now trigger written as the dashboard user was taken in about 4 s and
+  ran `starting (manual)` / `finished (manual, ok=true)`.
+  - `joplin-old` (stopped, restart policy `no`): keep until Jason confirms, then `docker rm joplin-old`.
+  - DB backup: `/home/plex/media/configs/joplin-headless/data.bak-20261209-192257` (taken with the container stopped,
+    `cmp` identical). Remove on or after **2026-12-23**.
+  - Old container settings: `/home/plex/joplin-inspect-20261209-192257.json` (600). Remove with `joplin-old`.
+  - The image declares a `/sync` volume; the new container got a new anonymous one. Both old and new are empty (the
+    sync target is Nextcloud), nothing to carry over.
+  - Shared folder `/home/plex/media/configs/joplin-shared` (`drwxrws--- plex 10001`, created by Jason with sudo).
+- **Dashboard:** `joplin-dashboard:local` = `1406c2839158` (v2.3.0), healthy after about a minute. Rollback
+  `joplin-dashboard:prev` = `4212f51fb3e7` (v2.2.0). Settings backup
+  `/home/plex/media/configs/joplin-dashboard.bak-20261209-1925`: remove on or after **2026-12-23**, with
+  `docker rmi joplin-dashboard:prev`.
+- **Checks run:** `/api/sync-status` `available: true`; `POST /api/sync-now` without login 403; `/api/summary` fields
+  unchanged; logs: 0 lines with `password`, `sync.5.` or `user:pass@` in `joplin`, 0 `key=`/`token=` in the dashboard
+  (the 8 `token=` lines in `joplin` are the known upstream clipper request lines).
+- **Not run yet:** A6 (desktop edit of the ZZ note shows `starting (change)`): desktop Joplin was not running on the
+  laptop. It is the ZZ item in Jason's C smoke test, with the browser checks.
+
+## Server sync round (built 2026-12-09, deployed as v2.3.0)
 
 Goal: an edit synced from desktop or phone Joplin shows on the dashboard in about 30 s with no manual step, plus a
 Sync now button and visible server sync status. Before: the headless Joplin synced blind every 300 s and nothing showed
@@ -103,7 +129,7 @@ when.
   deploy.
 - **Latency:** desktop syncs about 15 s after an edit; the server checks every 15 s and syncs in 2 to 3 s; the page checks
   every 15 s. Typical about 30 s, worst about 50 s. The phone depends on when the phone app syncs.
-- **Deploy:** `docs/DEPLOY.md`, section "Server sync". Not run.
+- **Deploy:** `docs/DEPLOY.md`, section "Server sync". Deployed as v2.3.0, see the deploy record above.
 
 ## Tasks tab round (built, awaiting review, not deployed)
 
