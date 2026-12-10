@@ -62,6 +62,19 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.3.1, 2026-12-09)
+
+Live at `https://dash.glithero.icu`. Dashboard only; the `joplin` container was not touched. Tag `v2.3.1` (annotated,
+pushed) is commit `84584d9`. Only `static/app.js` and `static/logic.js` changed (rsync dry run, checksums matched).
+Healthy after about a minute; logs clean; the live `logic.js` has `syncAge`.
+
+- **Images (server):** running `joplin-dashboard:local` = `78e772d74e60` (v2.3.1). Rollback `joplin-dashboard:prev` =
+  `1406c2839158` (v2.3.0). The v2.2.0 image `4212f51fb3e7` lost its tag when `:prev` moved to v2.3.0: it is not a
+  rollback target any more (rebuild from tag `v2.2.0` if ever needed).
+- **Backups and cleanup (server):** settings backup `/home/plex/media/configs/joplin-dashboard.bak-20261209-1936`: remove
+  on or after **2026-12-23**, with the other 2026-12-23 items.
+- Rollback: `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev`, keeping the `-v .../joplin-shared:/shared` line.
+
 ## v2.3.1 (2026-12-09): server sync time with seconds and age
 
 The status line reads `Server synced 19:31:19 · 12 s ago` (or `Server sync failed HH:MM:SS · ...`). The age is
