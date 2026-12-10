@@ -62,6 +62,36 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.3.3, 2026-12-09)
+
+Live at `https://dash.glithero.icu`. Dashboard only; the `joplin` container was not touched. Tag `v2.3.3` (annotated,
+pushed) is commit `2f68189`. rsync dry run listed only code (`.dockerignore`, `joplin_dashboard.py`, the test modules,
+`static/app.css`, `app.js`, `index.html`, `logic.js`); checksums matched after the real run. Built with
+`APP_VERSION=v2.3.3 APP_COMMIT=2f68189`; `import joplin_dashboard` ok and `version.json` checked before the swap. Healthy
+after about a minute; logs show no traceback and no `/login?key=` line.
+
+- **Smoke (read-only, no key):** `/api/version` = `v2.3.3 · 2f68189 · built 2026-12-09 21:38`; `/api/status` =
+  `can_write false, auth_required true, calendar_configured true, calendar_source "Google Calendar (iCal)", joplin_host
+  joplin:80`; `/api/data` 200, connected, 7 events today; `/api/summary` same fields as before; `POST /api/task/due` and
+  `POST /api/task/revert` without the cookie return 403; served `app.js`, `app.css`, `logic.js` match the repo. Pixel 7
+  emulation of the live page without the key (all non-GET requests blocked): title "fractional MedTech" not cut, "Synced
+  21:39 · 1 min" on one line, Settings: Joplin Connected, Edit access Read-only (correct with no key), Calendar OK
+  "Google Calendar (iCal) · 7 meetings today", card actions disabled with "Log in to edit", footer v2.3.3, no console
+  errors, no failed requests. No write was made on the live site.
+- **Not checked by me (needs your phone and key):** logged-in phone flow on the live site: icon row, Set date sheet,
+  Undo above the nav, Settings scrolling with the address bar shown. Test on the ZZ note only.
+- **Speed:** `/api/data` takes about 3.5 s per call: the iCal download is now cached (1.5 s to 0), but parsing the 5.8 MB
+  feed takes about 2.7 s each time. Settings no longer depends on it (`/api/status`). Follow-up: cache the parsed calendar.
+- **Images (server):** running `joplin-dashboard:local` = `15a1862c98d6` (v2.3.3). Rollback `joplin-dashboard:prev` =
+  `cd554cb9a1fa` (v2.3.2). The v2.3.1 image `78e772d74e60` lost its tag when `:prev` moved: not a rollback target any
+  more (rebuild from tag `v2.3.1` if ever needed).
+- **Backups and cleanup (server):** settings backup `/home/plex/media/configs/joplin-dashboard.bak-20261209-2138`: remove
+  on or after **2026-12-23**, with the other 2026-12-23 items. `task_changes.jsonl` appears in `/data` on the first write.
+- **Screenshots:** the before/after set in `docs/screenshots/phone/` (before-*, after-*) is on the laptop, not committed:
+  they show real task titles. Commit them only if you want them in the repo.
+- **SBME task:** not changed. Still `due: 2026-12-15` from the 20:54:26 write.
+- Rollback: `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev` (keeps the `/shared` mount).
+
 ## v2.3.3 (2026-12-09): phone fixes (status, ghost tap, undo, card actions, scrolling, header)
 
 Reported from Android Chrome on v2.3.2 (screenshots 20:54 and 20:56). Before/after screenshots: `docs/screenshots/phone/before-*` and `after-*`

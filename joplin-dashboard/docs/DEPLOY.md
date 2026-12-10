@@ -27,7 +27,8 @@ after review. The live site is `https://dash.glithero.icu` (container `joplin-da
 - New env (optional): `CAL_CACHE_SECONDS` (default 300). `docker logs` now shows one INFO line per task write
   (`task change due note=… tid=… change=…`), no task text, no token.
 - Extra smoke checks: `curl -s https://dash.glithero.icu/api/status` returns `can_write`, `calendar_configured: true`,
-  `calendar_source`; `/api/data` answers in under a second on a second call (calendar cached).
+  `calendar_source`. The iCal download is cached, but the 5.8 MB feed still takes about 2.7 s to parse on every
+  `/api/data` (measured 3.5 s per call after the deploy); caching the parsed calendar is a follow-up.
 
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 
