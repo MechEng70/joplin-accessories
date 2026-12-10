@@ -62,6 +62,22 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## v2.3.4 (2026-12-09): calendar parse cache, Today pills, screenshots kept local
+
+Jason retested v2.3.3 on the phone: all passed.
+
+- **Phone screenshots stay local.** `.gitignore` ignores `docs/screenshots/phone/*` except the committed stub-data set
+  (`360x780-*`, `390x844-*`, `mobile1.jpg`, `mobile2.jpg`). The before/after set from v2.3.3 shows real client task
+  titles and is only on the laptop.
+- **Calendar cache.** `_calendar_events` keeps the parsed feed until the downloaded bytes change (sha256 of the
+  download) and the expanded events until the feed or the day changes. Download still every `CAL_CACHE_SECONDS`. Colors
+  are still matched on every read. Tests: hit, re-download with the same bytes (no re-parse), changed feed (re-parse,
+  new events show), new day (re-expand only), colors follow settings. Measured locally on the real feed: cold 3.9 s,
+  warm 0.24 s per build.
+- **Today pills.** "Coming up" becomes "Next" only when a pill would be cut (`fitPills`, re-checked on resize and after
+  fonts load), so all four fit with two-digit counts at 360 px; 390 px keeps "Coming up". The overflow test now runs with
+  12 in every pill (stub iCal feed for Schedule) and checks the label per width.
+
 ## Deploy record (v2.3.3, 2026-12-09)
 
 Live at `https://dash.glithero.icu`. Dashboard only; the `joplin` container was not touched. Tag `v2.3.3` (annotated,

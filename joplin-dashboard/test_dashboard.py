@@ -785,9 +785,68 @@ class CalendarCacheTests(unittest.TestCase):
 
     def setUp(self):
         for target in (mock.patch.object(jd, "GCAL_ICAL_URL", "https://calendar.google.com/x.ics"),
-                       mock.patch.dict(jd._cal_cache, {"at": None, "body": None})):
+                       mock.patch.dict(jd._cal_cache, {"at": None, "body": None, "digest": None}),
+                       mock.patch.dict(jd._cal_parsed, {"digest": None, "cal": None, "window": None, "events": None})):
             target.start()
             self.addCleanup(target.stop)
+
+    def expire_download(self):
+        jd._cal_cache["at"] = -1e9   # older than CAL_CACHE_SECONDS: the next read downloads again
+
+    def test_parse_cache_hit_same_feed(self):
+        """Warm cache: no download, no parse, no expansion; the result is the same."""
+        ok = fake_response(200, self.ICS.decode())
+        with mock.patch.object(jd.requests, "get", return_value=ok), \
+                mock.patch.object(jd.icalendar.Calendar, "from_ical", wraps=jd.icalendar.Calendar.from_ical) as parse, \
+                mock.patch.object(jd.recurring_ical_events, "of", wraps=jd.recurring_ical_events.of) as expand:
+            a = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+            b = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+        self.assertEqual((parse.call_count, expand.call_count), (1, 1))
+        self.assertEqual(a, b)
+        self.assertEqual([e["title"] for e in a["today"]], ["Standup"])
+
+    def test_redownload_with_same_bytes_does_not_reparse(self):
+        ok = fake_response(200, self.ICS.decode())
+        with mock.patch.object(jd.requests, "get", return_value=ok) as get, \
+                mock.patch.object(jd.icalendar.Calendar, "from_ical", wraps=jd.icalendar.Calendar.from_ical) as parse:
+            jd.fetch_calendar(date(2026, 12, 9), {}, {})
+            self.expire_download()
+            jd.fetch_calendar(date(2026, 12, 9), {}, {})
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(parse.call_count, 1)
+
+    def test_changed_feed_is_parsed_again(self):
+        """Cache miss: the download changed, so the new events show."""
+        v2 = self.ICS.replace(b"Standup", b"Retro")
+        with mock.patch.object(jd.requests, "get", side_effect=[fake_response(200, self.ICS.decode()),
+                                                                 fake_response(200, v2.decode())]), \
+                mock.patch.object(jd.icalendar.Calendar, "from_ical", wraps=jd.icalendar.Calendar.from_ical) as parse:
+            a = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+            self.expire_download()
+            b = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+        self.assertEqual(parse.call_count, 2)
+        self.assertEqual([e["title"] for e in a["today"]], ["Standup"])
+        self.assertEqual([e["title"] for e in b["today"]], ["Retro"])
+
+    def test_new_day_expands_again_without_parsing(self):
+        ok = fake_response(200, self.ICS.decode())
+        with mock.patch.object(jd.requests, "get", return_value=ok), \
+                mock.patch.object(jd.icalendar.Calendar, "from_ical", wraps=jd.icalendar.Calendar.from_ical) as parse, \
+                mock.patch.object(jd.recurring_ical_events, "of", wraps=jd.recurring_ical_events.of) as expand:
+            a = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+            b = jd.fetch_calendar(date(2026, 12, 10), {}, {})
+        self.assertEqual((parse.call_count, expand.call_count), (1, 2))
+        self.assertEqual(len(a["today"]), 1)
+        self.assertEqual(b["today"], [])
+
+    def test_colors_follow_settings_on_a_cached_feed(self):
+        """Only download, parse and expansion are cached: notebook color rules still apply on every read."""
+        ok = fake_response(200, self.ICS.decode())
+        with mock.patch.object(jd.requests, "get", return_value=ok), \
+                mock.patch.object(jd, "match_event_color", side_effect=[("#111111", "a"), ("#222222", "b")]):
+            a = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+            b = jd.fetch_calendar(date(2026, 12, 9), {}, {})
+        self.assertEqual((a["today"][0]["color"], b["today"][0]["color"]), ("#111111", "#222222"))
 
     def test_feed_downloaded_once_within_cache_time(self):
         ok = fake_response(200, self.ICS.decode())

@@ -389,6 +389,13 @@
     </article>`;
   }
 
+  // Today pills: short names only when a full one would be cut.
+  function fitPills(row) {
+    row.classList.remove('short');
+    if (!isPhone()) return;
+    if ([...row.children].some((b) => b.scrollWidth > b.clientWidth + 1)) row.classList.add('short');
+  }
+
   // ── Pill rows (phone) ──────────────────────────────────────────────────────
   // Rebuilt in place, never reset to the start; the selected pill is kept centered.
   function setPills(row, html, key) {
@@ -658,7 +665,8 @@
   setInterval(schedTick, 15000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) schedTick(true); });
 
-  const TSECS = [['schedule', 'Schedule'], ['today', 'Due today'], ['overdue', 'Overdue'], ['coming', 'Coming up']];
+  // [key, name, short name used when a pill would be cut (narrow phone, large font)]
+  const TSECS = [['schedule', 'Schedule'], ['today', 'Due today'], ['overdue', 'Overdue'], ['coming', 'Coming up', 'Next']];
   S.tsec = 'today';
   function renderToday() {
     const v = filtered();
@@ -685,7 +693,8 @@
     $('agendaNote').textContent = msg;
     // Phone: one section at a time with a pill row.
     const cnt = { schedule: evs.length, today: m.dueToday.count, overdue: m.overdue.count, coming: m.coming.tomorrow.length + m.coming.week.length };
-    setPills($('tpick'), TSECS.map(([k, n]) => `<button data-tsec="${k}" aria-pressed="${k === S.tsec}">${n}<b class="num">${cnt[k]}</b></button>`).join(''), 't:' + S.tsec);
+    setPills($('tpick'), TSECS.map(([k, n, sn]) => `<button data-tsec="${k}" aria-pressed="${k === S.tsec}" title="${n}">${sn ? `<span class="tl">${n}</span><span class="ts">${sn}</span>` : n}<b class="num">${cnt[k]}</b></button>`).join(''), 't:' + S.tsec);
+    fitPills($('tpick'));
     document.querySelectorAll('#v-today .tcol').forEach((c) => c.classList.toggle('active', c.dataset.tsec === S.tsec));
   }
 
@@ -2017,8 +2026,8 @@
 
   // ── Start ──────────────────────────────────────────────────────────────────
   let wasPhone = isPhone(), wasNarrow = boardNarrow();
-  addEventListener('resize', () => { if (wasPhone !== isPhone() || wasNarrow !== boardNarrow()) { wasPhone = isPhone(); wasNarrow = boardNarrow(); render(); } else fitHeader(); });
-  if (document.fonts) document.fonts.ready.then(fitHeader);
+  addEventListener('resize', () => { if (wasPhone !== isPhone() || wasNarrow !== boardNarrow()) { wasPhone = isPhone(); wasNarrow = boardNarrow(); render(); } else { fitHeader(); fitPills($('tpick')); } });
+  if (document.fonts) document.fonts.ready.then(() => { fitHeader(); fitPills($('tpick')); });
   applyPrefs();
   window.Theme.load();
   applyBrand(BR);

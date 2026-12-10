@@ -676,6 +676,9 @@ ul.chk{list-style:none;padding-left:0}
   #v-today .pick#tpick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:visible;padding:10px 0 4px}
   #tpick button{min-width:0;padding:4px 2px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #tpick button b{display:inline;margin-left:3px;font-size:11px}
+  #tpick .ts{display:none}
+  #tpick.short .tl{display:none}
+  #tpick.short .ts{display:inline}
   .tgrid{display:block}
   .tcol{display:none}
   .tcol.active{display:block}

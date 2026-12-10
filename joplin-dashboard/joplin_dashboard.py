@@ -702,20 +702,38 @@ def match_event_color(summary, email_domains, settings, notebooks):
     return CAL_DEFAULT_COLOR, ""
 
 
-_cal_cache = {"at": None, "body": None}
+_cal_cache = {"at": None, "body": None, "digest": None}
+# The live feed is about 6 MB: parsing takes about 2.8 s and expanding recurring events about 0.3 s. Both are kept
+# until the downloaded bytes change (parse) or the bytes or the day change (expansion).
+_cal_parsed = {"digest": None, "cal": None, "window": None, "events": None}
 _cal_lock = threading.Lock()
 
 
 def _calendar_bytes():
-    """The iCal feed, downloaded at most every CAL_CACHE_SECONDS. A failed download raises and keeps no cache
-    entry, so the next read tries again."""
+    """(body, sha256) of the iCal feed, downloaded at most every CAL_CACHE_SECONDS. A failed download raises and
+    keeps no cache entry, so the next read tries again."""
     with _cal_lock:
         fresh = _cal_cache["at"] is not None and time.monotonic() - _cal_cache["at"] < CAL_CACHE_SECONDS
         if not fresh:
             resp = requests.get(GCAL_ICAL_URL, timeout=15)
             resp.raise_for_status()
-            _cal_cache.update(at=time.monotonic(), body=resp.content)
-        return _cal_cache["body"]
+            _cal_cache.update(at=time.monotonic(), body=resp.content,
+                              digest=hashlib.sha256(resp.content).hexdigest())
+        return _cal_cache["body"], _cal_cache["digest"]
+
+
+def _calendar_events(window_start, window_end):
+    """Expanded events in the window. Re-parses only when the downloaded feed changed, re-expands only when the
+    feed or the window changed."""
+    body, digest = _calendar_bytes()
+    window = (window_start.isoformat(), window_end.isoformat())
+    with _cal_lock:
+        if _cal_parsed["digest"] != digest:
+            _cal_parsed.update(digest=digest, cal=icalendar.Calendar.from_ical(body), window=None, events=None)
+        if _cal_parsed["window"] != window:
+            _cal_parsed.update(window=window,
+                               events=recurring_ical_events.of(_cal_parsed["cal"]).between(window_start, window_end))
+        return _cal_parsed["events"]
 
 
 def calendar_source():
@@ -733,9 +751,8 @@ def fetch_calendar(today, settings, notebooks):
         return {"today": [], "week_counts": {}, "week_events": {},
                 "error": "Calendar libraries not installed (icalendar, recurring_ical_events)."}
     try:
-        cal = icalendar.Calendar.from_ical(_calendar_bytes())
         window_start = datetime.combine(today, datetime.min.time(), TZ)  # midnight in TZ
-        events = recurring_ical_events.of(cal).between(window_start, window_start + timedelta(days=14))
+        events = _calendar_events(window_start, window_start + timedelta(days=14))
 
         week_counts: dict = {}
         week_events: dict = {}

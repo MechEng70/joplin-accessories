@@ -16,3 +16,9 @@ done_snapshot.json.tmp
 owner_changes.jsonl
 version.json
 task_changes.jsonl
+# Phone screenshots from real data (client task titles): local only. The committed stub-data set stays tracked.
+docs/screenshots/phone/*
+!docs/screenshots/phone/360x780-*.png
+!docs/screenshots/phone/390x844-*.png
+!docs/screenshots/phone/mobile1.jpg
+!docs/screenshots/phone/mobile2.jpg
