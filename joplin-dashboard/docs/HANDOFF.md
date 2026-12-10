@@ -62,6 +62,23 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.3.2, 2026-12-09)
+
+Live at `https://dash.glithero.icu`. Dashboard only; the `joplin` container was not touched. Tag `v2.3.2` (annotated,
+pushed) is commit `43f1f71`. rsync sent the Dockerfile, `joplin_dashboard.py`, `test_dashboard.py` and three static files
+(checksums matched). Built with `APP_VERSION=v2.3.2 APP_COMMIT=43f1f71`; `version.json` in the image checked before
+the swap. Healthy after about a minute; logs clean; `/api/data` 200; `/api/version` returns `v2.3.2 · 43f1f71 · built
+2026-12-09 19:53`. Jason confirmed the version shows correctly on the page.
+
+- **Images (server):** running `joplin-dashboard:local` = `cd554cb9a1fa` (v2.3.2). Rollback `joplin-dashboard:prev` =
+  `78e772d74e60` (v2.3.1). The v2.3.0 image `1406c2839158` lost its tag when `:prev` moved to v2.3.1: it is not a
+  rollback target any more (rebuild from tag `v2.3.0` if ever needed).
+- **Backups and cleanup (server):** settings backup `/home/plex/media/configs/joplin-dashboard.bak-20261209-1953`: remove
+  on or after **2026-12-23**, with the other 2026-12-23 items.
+- **Laptop:** Task Sync installed into `~/Applications/MeetingGui` with port discovery; previous copies kept as
+  `joplin_task_sync.py.bak-20261209-195238` and `joplin_task_sync_gui.py.bak-20261209-195238`.
+- Rollback: `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev` (keeps the `/shared` mount).
+
 ## v2.3.2 (2026-12-09): version shown, Joplin port discovery
 
 - **Version:** `docker build --build-arg APP_VERSION=<tag> --build-arg APP_COMMIT=<short sha> --build-arg
