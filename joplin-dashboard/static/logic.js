@@ -322,14 +322,23 @@
   const SYNC_REASONS = { change: 'a change in Joplin', timer: 'the 5-minute timer', manual: 'Sync now', startup: 'a server restart' };
   const ms = (isoStr) => { const t = Date.parse(isoStr || ''); return Number.isNaN(t) ? null : t; };
 
+  // "12 s ago" under a minute, then "3 min ago", "2 h ago", "1 d ago". A server clock slightly ahead reads 0 s.
+  function syncAge(ageMs) {
+    const s = Math.max(0, Math.floor(ageMs / 1000));
+    if (s < 60) return `${s} s ago`;
+    if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+    return `${Math.floor(s / 86400)} d ago`;
+  }
+
   // Header text: null when the server has no sync status (not set up). Amber when older than 10 minutes
-  // or the last sync failed. fmtClock: ISO time to "HH:MM".
+  // or the last sync failed. fmtClock: ISO time to "HH:MM:SS". The page repaints it every 5 s for the age.
   function syncStatusView(st, nowMs, fmtClock) {
     const at = st && st.available ? ms(st.finished_at) : null;
     if (at == null) return null;
     const stale = nowMs - at > SYNC_STALE_MS;
     const clock = fmtClock(st.finished_at);
-    const text = st.ok ? `Server synced ${clock}` : `Server sync failed ${clock}`;
+    const text = `${st.ok ? 'Server synced' : 'Server sync failed'} ${clock} · ${syncAge(nowMs - at)}`;
     const why = SYNC_REASONS[st.reason] || 'unknown';
     const title = st.ok
       ? `Server synced with Joplin at ${clock} (after ${why}): ${st.fetched || 0} fetched, ${st.updated || 0} updated` + (stale ? '. No sync for over 10 minutes.' : '')
@@ -1003,7 +1012,7 @@
     return { prefs, changed };
   }
 
-  const api = { migratePrefs, createAutoRefresh, loadResult, connStatus, syncStatusView, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { migratePrefs, createAutoRefresh, loadResult, connStatus, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

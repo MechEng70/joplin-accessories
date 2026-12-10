@@ -262,7 +262,7 @@
       el.title = 'Waiting for the server to sync with Joplin';
       return;
     }
-    const v = L.syncStatusView(S.sync, Date.now(), fmtClock);
+    const v = L.syncStatusView(S.sync, Date.now(), fmtClockSec);
     line.hidden = !v;
     if (!v) return;
     el.textContent = v.text;
@@ -643,6 +643,11 @@
   $('tkGroup').onclick = (e) => { const b = e.target.closest('[data-tkg]'); if (b) { P.tkGroup = b.dataset.tkg; saveP(); render(); } };
 
   // ── Header, filters, settings status ───────────────────────────────────────
+  function fmtClockSec(isoStr) {
+    try {
+      return new Intl.DateTimeFormat('en-GB', { timeZone: S.tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(isoStr));
+    } catch (_) { return ''; }
+  }
   function fmtClock(isoStr) {
     try {
       return new Intl.DateTimeFormat('en-GB', { timeZone: S.tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(isoStr));
@@ -1845,4 +1850,5 @@
   AR.start();
   pollSync();
   setInterval(pollSync, L.SYNC_POLL_MS);
+  setInterval(() => { if (!document.hidden) renderSync(); }, 5000);   // keeps "12 s ago" current between polls
 })();

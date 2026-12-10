@@ -62,7 +62,13 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
-## Deploy record (v2.3.0, 2026-12-09, server sync; awaiting Jason's smoke test)
+## v2.3.1 (2026-12-09): server sync time with seconds and age
+
+The status line reads `Server synced 19:31:19 · 12 s ago` (or `Server sync failed HH:MM:SS · ...`). The age is
+`Logic.syncAge`: `N s ago` under a minute, then `N min ago`, `N h ago`, `N d ago`, never negative; the page repaints it
+every 5 s while visible (`renderSync`), between the 15 s status polls. Dashboard only; the joplin container is unchanged.
+
+## Deploy record (v2.3.0, 2026-12-09, server sync; smoke test passed)
 
 Deployed by Claude per `docs/DEPLOY.md` "Server sync" A to C after Jason's OK. Tag `v2.3.0` (annotated, pushed) is
 commit `9264169`. Jason rotated the Nextcloud app password first (new value in `joplin-config.json`, never read).
@@ -71,10 +77,10 @@ commit `9264169`. Jason rotated the Nextcloud app password first (new value in `
   (checked by diff against `joplin-old`) plus the two mounts. First sync 19:23:31 to 19:23:34 `ok: true` with the new
   password; ETag polling runs (no warning). A Sync now trigger written as the dashboard user was taken in about 4 s and
   ran `starting (manual)` / `finished (manual, ok=true)`.
-  - `joplin-old` (stopped, restart policy `no`): keep until Jason confirms, then `docker rm joplin-old`.
+  - `joplin-old`: removed after the smoke test. Its empty anonymous `/sync` volume is left dangling (harmless).
   - DB backup: `/home/plex/media/configs/joplin-headless/data.bak-20261209-192257` (taken with the container stopped,
     `cmp` identical). Remove on or after **2026-12-23**.
-  - Old container settings: `/home/plex/joplin-inspect-20261209-192257.json` (600). Remove with `joplin-old`.
+  - Old container settings file `/home/plex/joplin-inspect-20261209-192257.json`: removed with `joplin-old`.
   - The image declares a `/sync` volume; the new container got a new anonymous one. Both old and new are empty (the
     sync target is Nextcloud), nothing to carry over.
   - Shared folder `/home/plex/media/configs/joplin-shared` (`drwxrws--- plex 10001`, created by Jason with sudo).
@@ -85,8 +91,9 @@ commit `9264169`. Jason rotated the Nextcloud app password first (new value in `
 - **Checks run:** `/api/sync-status` `available: true`; `POST /api/sync-now` without login 403; `/api/summary` fields
   unchanged; logs: 0 lines with `password`, `sync.5.` or `user:pass@` in `joplin`, 0 `key=`/`token=` in the dashboard
   (the 8 `token=` lines in `joplin` are the known upstream clipper request lines).
-- **Not run yet:** A6 (desktop edit of the ZZ note shows `starting (change)`): desktop Joplin was not running on the
-  laptop. It is the ZZ item in Jason's C smoke test, with the browser checks.
+- **Smoke test (Jason):** passed: header status, Sync now, private window without the button, and a ZZ edit in
+  desktop Joplin appeared on its own in about 30 to 50 s with `starting (change)` in the joplin log (covers A6).
+  `joplin-old` and its inspect file were removed afterwards.
 
 ## Server sync round (built 2026-12-09, deployed as v2.3.0)
 

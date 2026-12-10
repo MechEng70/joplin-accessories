@@ -85,7 +85,7 @@ test('Sync now and new server syncs re-read the data; header shows the server sy
     await send('Page.navigate', { url: `http://127.0.0.1:${dport}/#tasks` });
 
     // 1. Status in the header, button shown (no DASHBOARD_KEY means logged in).
-    assert.ok(await until(`/^Server synced \\d\\d:\\d\\d$/.test(document.getElementById('srvsync').textContent) && document.body.innerText.includes('first task')`, 10000), JSON.stringify(await snap()));
+    assert.ok(await until(`/^Server synced \\d\\d:\\d\\d:\\d\\d · 1 min ago$/.test(document.getElementById('srvsync').textContent) && document.body.innerText.includes('first task')`, 10000), JSON.stringify(await snap()));
     let s = await snap();
     assert.strictEqual(s.hidden, false);
     assert.strictEqual(s.warn, false);
@@ -98,15 +98,18 @@ test('Sync now and new server syncs re-read the data; header shows the server sy
     assert.ok(await until(`document.body.innerText.includes('added by sync now')`, 15000), 'data re-read after Sync now');
     s = await snap();
     assert.strictEqual(s.note, 'Server synced');
-    assert.match(s.sync, /^Server synced \d\d:\d\d$/);
+    assert.match(s.sync, /^Server synced \d\d:\d\d:\d\d · \d+ s ago$/);
     assert.strictEqual(manualSyncs, 1);
+    const age = (t) => Number((t.match(/· (\d+) s ago$/) || [])[1]);
+    const before = age(s.sync);
+    assert.ok(await until(`(document.getElementById('srvsync').textContent.match(/· (\\d+) s ago$/) || [])[1] >= ${before + 5}`, 8000), 'age ticks every 5 s: ' + (await snap()).sync);
 
     // 3. A change-triggered sync (no click) that failed: the next 15 s poll re-reads and the header turns amber.
     notes[0].body += '\n- [ ] arrived by change (Owner: Jason) <!-- tid:a00003 -->';
     fs.writeFileSync(path.join(shared, 'last-sync.json'), status({ reason: 'change', ok: false, error: 'Error: test', started_at: new Date().toISOString(), finished_at: new Date(Date.now() + 1000).toISOString() }));
     assert.ok(await until(`document.body.innerText.includes('arrived by change')`, 20000), 'data re-read after a new sync time');
     s = await snap();
-    assert.match(s.sync, /^Server sync failed \d\d:\d\d$/);
+    assert.match(s.sync, /^Server sync failed \d\d:\d\d:\d\d · \d+ s ago$/);
     assert.strictEqual(s.warn, true);
   } finally {
     clearInterval(loop);

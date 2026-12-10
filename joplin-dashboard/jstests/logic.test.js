@@ -1748,7 +1748,7 @@ test('auto-refresh wiring: the page uses the server interval, 0 turns it off, an
 
 // ── Server sync status and Sync now ──────────────────────────────────────────
 const SYNC_ST = { available: true, pending: false, finished_at: '2026-12-09T18:38:01-05:00', started_at: '2026-12-09T18:37:58-05:00', reason: 'change', ok: true, fetched: 2, updated: 1, error: null };
-const syncClock = (s) => s.slice(11, 16);
+const syncClock = (s) => s.slice(11, 19);   // HH:MM:SS
 const AT = (s) => Date.parse(s);
 
 test('syncStatusView: hidden without a status file', () => {
@@ -1758,8 +1758,8 @@ test('syncStatusView: hidden without a status file', () => {
 });
 
 test('syncStatusView: fresh ok sync is green with the time', () => {
-  const v = L.syncStatusView(SYNC_ST, AT('2026-12-09T18:40:00-05:00'), syncClock);
-  assert.equal(v.text, 'Server synced 18:38');
+  const v = L.syncStatusView(SYNC_ST, AT('2026-12-09T18:38:13-05:00'), syncClock);
+  assert.equal(v.text, 'Server synced 18:38:01 · 12 s ago');
   assert.equal(v.cls, 'ok');
   assert.match(v.title, /a change in Joplin.*2 fetched, 1 updated/);
 });
@@ -1772,7 +1772,7 @@ test('syncStatusView: amber after 10 minutes or after an error', () => {
   assert.match(old.title, /over 10 minutes/);
   const bad = L.syncStatusView({ ...SYNC_ST, ok: false, error: 'Could not connect' }, at, syncClock);
   assert.equal(bad.cls, 'warn');
-  assert.equal(bad.text, 'Server sync failed 18:38');
+  assert.equal(bad.text, 'Server sync failed 18:38:01 · 0 s ago');
   assert.match(bad.title, /Could not connect/);
 });
 
@@ -1806,4 +1806,21 @@ test('autoRefreshMs: new syncs replace the timer; 0 still turns it off', () => {
   assert.equal(L.autoRefreshMs(300, true), 24 * 3600 * 1000);
   assert.equal(L.autoRefreshMs(0, true), 0);
   assert.equal(L.autoRefreshMs(0, false), 0);
+});
+
+test('syncAge: seconds under a minute, then minutes, hours, days; never negative', () => {
+  assert.equal(L.syncAge(0), '0 s ago');
+  assert.equal(L.syncAge(12400), '12 s ago');
+  assert.equal(L.syncAge(59999), '59 s ago');
+  assert.equal(L.syncAge(60000), '1 min ago');
+  assert.equal(L.syncAge(3 * 60000 + 59000), '3 min ago');
+  assert.equal(L.syncAge(59 * 60000), '59 min ago');
+  assert.equal(L.syncAge(60 * 60000), '1 h ago');
+  assert.equal(L.syncAge(26 * 3600000), '1 d ago');
+  assert.equal(L.syncAge(-5000), '0 s ago');   // server clock slightly ahead
+});
+
+test('syncStatusView: relative age switches to minutes past 60 s', () => {
+  const at = AT(SYNC_ST.finished_at);
+  assert.equal(L.syncStatusView(SYNC_ST, at + 3 * 60000 + 5000, syncClock).text, 'Server synced 18:38:01 · 3 min ago');
 });
