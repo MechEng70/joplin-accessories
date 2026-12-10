@@ -62,6 +62,27 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.3.4, 2026-12-09)
+
+Live at `https://dash.glithero.icu`. Dashboard only; the `joplin` container was not touched. Tag `v2.3.4` (annotated,
+pushed) is commit `46d7bb5`. rsync dry run listed only `joplin_dashboard.py`, `test_dashboard.py`, `static/app.css`,
+`static/app.js`; checksums matched. Built with `APP_VERSION=v2.3.4 APP_COMMIT=46d7bb5`; import and `version.json`
+checked before the swap. Healthy after about a minute; no traceback, no `/login?key=` line in the logs.
+
+- **Smoke (read-only, no key):** `/api/version` = `v2.3.4 · 46d7bb5 · built 2026-12-09 21:57`; `/api/status` unchanged
+  (`calendar_source` "Google Calendar (iCal)"); `/api/data` 5.4 s on the first call after the start (download and
+  parse), then 0.56 s and 0.50 s end to end over the internet (was about 3.5 s every call); 7 events today, no calendar
+  error; `/api/summary` same fields; `POST /api/task/revert` without the cookie 403; served `app.js` and `app.css` match
+  the repo. Live Today pills at 360 and 412 px (Pixel 7 style emulation, no key, non-GET blocked): none cut, no page
+  errors. Live counts are one digit today, so the full "Coming up" shows; the two-digit case is covered by
+  `jstests/phone_overflow.test.js`. No write was made on the live site.
+- **Images (server):** running `joplin-dashboard:local` = `6fbe7e39796a` (v2.3.4). Rollback `joplin-dashboard:prev` =
+  `15a1862c98d6` (v2.3.3). The v2.3.2 image `cd554cb9a1fa` lost its tag when `:prev` moved: not a rollback target any
+  more (rebuild from tag `v2.3.2` if ever needed).
+- **Backups and cleanup (server):** settings backup `/home/plex/media/configs/joplin-dashboard.bak-20261209-2157`: remove
+  on or after **2026-12-23**, with the other 2026-12-23 items (including `.bak-20261209-2138`).
+- Rollback: `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev` (keeps the `/shared` mount).
+
 ## v2.3.4 (2026-12-09): calendar parse cache, Today pills, screenshots kept local
 
 Jason retested v2.3.3 on the phone: all passed.
