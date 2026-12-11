@@ -114,7 +114,7 @@ returns `['No Due Date']`, `update_due_in_text(..., "2026-12-16")` returns `... 
 - Before Task Sync has written the file, the panel shows the tree but does not save (saving an empty config would
   delete every 00 note).
 - Footer: "Applies on the next Task Sync pass (up to 15 min)." and the last run time from the status file.
-- Separate from Settings > Notebook colors (dashboard visibility).
+- Separate from Settings > Notebook configuration and colors (dashboard visibility; "Notebook colors" before v2.3.7).
 
 ## Tasks
 

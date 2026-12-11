@@ -62,6 +62,53 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.3.8, includes v2.3.7, 2026-12-10)
+
+Live at `https://dash.glithero.icu`. Dashboard only. Deployed from branch `v2.3.7` (worktree
+`~/Documents/git/joplin-accessories-v2.3.7`, branched from `9417b1e`) because the main checkout holds uncommitted
+Phase 1 work. Tags `v2.3.7` (`46a3dfd`) and `v2.3.8` (`6876d50`), annotated and pushed with the branch. **`main` does
+not have them yet:** Jason merges after Phase 1 commits (`git merge refs/heads/v2.3.7`; the branch and tag share a name,
+so use the full ref). `./check.sh` green on the tag (340 Python, 211 node incl. the Chrome phone tests, Semgrep). Jason
+reviewed the rsync dry run (41 files, no data files) before the real run. Built with `APP_VERSION=v2.3.8
+APP_COMMIT=6876d50`; import and `version.json` checked; Jason approved the swap. Swapped 21:46, healthy after about a
+minute; no traceback, no `/login?key=` line.
+
+- **Code check:** all 41 rsynced files in `/home/plex/apps/JoplinDashboard` and 14 key files in the running container
+  have the same sha256 as tag `v2.3.8`. No stale files in the server's `static/`.
+- **Smoke (read-only, no key):** `/api/version` = `v2.3.8 · 6876d50 · built 2026-12-10 21:44`; `/api/status`
+  `calendar_configured: true`; `/api/data` 0.50 s, 269 tasks, all with `notebook_path_ids` / `notebook_path_titles`.
+  Teaching splits into `MSM - MSBT / MSBT` (32 open) and `UGA` (1). `POST /api/task/due` and `POST /api/settings`
+  without the cookie 403. `/api/summary` has the same six keys; Home Assistant's sensor values equal it (its last poll
+  was 21:33, before the swap).
+- **Settings healing (server):** compared with the backup, the only change to `notebooks` is the PapEasy
+  (`dc84066f7d0843298044e3b9727a7c10`) root entry, removed; every kept root has the same color. PapEasy's sub entry
+  (path `00 - fractional MedTech / 99 Past Engagements / PapEasy`) kept its own switch, off (it was off before too, so
+  nothing on screen changed) and gained `former_color`. `calendar_keywords` and `calendar_domains` equal the backup; no
+  `_live` key saved. `GET /api/settings` `_live`: 9 roots, 83 sub-notebooks; no hidden stale root entries.
+- **Images (server):** running `joplin-dashboard:local` = `9f53d3be5bbd` (v2.3.8). Rollback `joplin-dashboard:prev` =
+  `bb91a2ad7d9c` (v2.3.6). The v2.3.5 image `8b3aa9307905` lost its tag.
+- **Backups and cleanup (server):** settings backup `/home/plex/media/configs/joplin-dashboard.bak-20261210-214112`:
+  remove on or after **2026-12-24** (with `bak-20261210-205837` from v2.3.6).
+- **Still to do:** Jason's visual checks on the laptop (v2.3.7 and v2.3.8 lists in `docs/DEPLOY.md`) and phone (list in the
+  chat of 2026-12-10); confirm the Home Assistant sensor updates on its next poll; merge `v2.3.7` into `main` after
+  Phase 1.
+- Rollback: `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev`. v2.3.6 works with the healed settings as they are.
+
+## v2.3.8 (2026-12-10): sub-notebooks in Tasks > Notebook and the notebook chips (deployed 2026-12-10)
+
+- Tasks > Notebook: root header with total, foldable subgroups per notebook path below the root, root's own tasks
+  first; one subgroup shows no header. Folds per device in `dashPrefs.tkClosed`.
+- Second chip row under a picked root: sub-notebooks at every level with open tasks for the person filter; filters every
+  view to that subtree. In-memory like the root chip. Shown on the phone under the notebook menu.
+- Details and smoke checks: `docs/DEPLOY.md` "v2.3.8 notes".
+
+## v2.3.7 (2026-12-10): Settings notebook sheet follows moved notebooks, collapsible roots (deployed 2026-12-10)
+
+- `nv.reconcile_root_moves`: demoted roots leave `notebooks` (existing sub switch wins, color kept as `former_color`);
+  promoted sub-notebooks get a root entry. The sheet lists only live notebooks (`_live` from `GET /api/settings`).
+- Renamed "Notebook configuration and colors"; roots collapse, open state per device in `dashPrefs.nbOpen`.
+- Details and smoke checks: `docs/DEPLOY.md` "v2.3.7 notes".
+
 ## Deploy record (v2.3.6, 2026-12-10)
 
 Live at `https://dash.glithero.icu`. Dashboard only. `notebook-visibility` fast-forwarded into `main`; tag `v2.3.6`

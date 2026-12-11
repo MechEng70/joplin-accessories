@@ -26,7 +26,7 @@ hidden in code or in the env file alone. The template is `.env.example`.
 | `TZ` | `America/New_York` | Time zone for due dates and the calendar. |
 | `BIND_HOST`, `PORT` | `127.0.0.1`, `5050` | Where the server listens. |
 | `DASHBOARD_KEY` | empty | Key for `/login?key=`; without it every write is open. Secret. |
-| `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebook titles, comma-separated, whose notes are never read. **Leave it unset.** Which notebooks and sub-notebooks show is set in Settings > Notebook colors. Set but empty hides nothing, not even Trash. Does not affect Task Sync, which has its own list. |
+| `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebook titles, comma-separated, whose notes are never read. **Leave it unset.** Which notebooks and sub-notebooks show is set in Settings > Notebook configuration and colors. Set but empty hides nothing, not even Trash. Does not affect Task Sync, which has its own list. |
 | `SETTINGS_FILE`, `OWNER_LOG`, `TASK_LOG`, `BRANDING_DIR`, `THEMES_DIR`, `SHARED_DIR`, `VERSION_FILE` | see `joplin_dashboard.py` | File locations. The image sets `SETTINGS_FILE=/data/settings.json`; the logs, branding and themes default to the same folder, `SHARED_DIR` to `/shared`. |
 
 ## What changed since the running version
@@ -47,22 +47,6 @@ hidden in code or in the env file alone. The template is `.env.example`.
 - Extra smoke checks: `curl -s https://dash.glithero.icu/api/status` returns `can_write`, `calendar_configured: true`,
   `calendar_source`. Since v2.3.4 the parsed feed is cached too: the first `/api/data` after a start or a changed feed
   takes a few seconds, later calls are well under 1 s.
-
-## v2.4.0 notes: shared parser, new build context, Kanban configuration (not deployed)
-
-Part of Phase 1 (Task Sync on the server): deploy together with `docs/TASK-SYNC-DEPLOY.md` (repo root docs), dashboard
-first.
-
-- Build context is now the mirror's root, `/home/plex/apps/joplin-accessories/` (step 1 and step 3 changed). The task
-  parser lives in `joplin_common/`, shared with Task Sync; the image copies it to `/app/joplin_common/`.
-- Owners split on `&`, `+`, `/`, commas and " and " everywhere (`Owner: Jason & Katie` is two people). Due dates with
-  a comma (`due: May 14, 2026`) were already read right here; Task Sync now reads them the same way.
-- New Settings row, Kanban configuration: which notebooks get Task Sync's 00 notes. Reads and writes
-  `/shared/task-sync-views.json` (mode 0640, atomic) through `GET`/`POST /api/task-sync/views`; both need the key
-  cookie. Saving is off until Task Sync's first pass has written the file. It shows Task Sync's last run from
-  `/shared/task-sync-status.json`. No new env variables; `/shared` is the mount the dashboard already has.
-- Extra smoke check after the deploy: Settings > Kanban configuration opens and lists the notebook tree. Before Task
-  Sync runs on the server it says it has not written its configuration yet.
 
 ## v2.3.6 notes: notebook visibility from the GUI only (deployed 2026-12-10)
 
@@ -105,6 +89,99 @@ Extra smoke checks (after section 4):
       Tasks after Done; turn it back on and they return.
 - [ ] No task from Personal / Health or Personal / Finance on any tab, and none of their owners in Settings > People.
 
+## v2.3.8 notes: sub-notebooks in Tasks > Notebook and the notebook chips (deployed 2026-12-10)
+
+On the same `v2.3.7` branch, one commit after v2.3.7, from the same worktree
+(`~/Documents/git/joplin-accessories-v2.3.7/joplin-dashboard`). Deploying v2.3.8 also deploys v2.3.7, so do the
+v2.3.7 smoke checks below as well. `TAG` / `COMMIT` in step 0 must print `v2.3.8` and the v2.3.8 commit.
+
+- Tasks > Notebook: each root shows its total, then a subgroup per notebook its tasks sit in, labelled with the path
+  below the root (`MSM - MSBT / MSBT`), each with its own count. Tasks directly in the root come first, under the root's
+  name. A root with one subgroup shows no subgroup header. Both levels fold; folds are kept per device in the existing
+  `dashPrefs.tkClosed` list (subgroups as `notebook:<root>/<notebook>`). Everything starts open.
+- Notebook chips: picking a root (chip on desktop, the notebook menu on the phone) shows a second row with its
+  sub-notebooks at every level that have open tasks for the person filter, with counts. A sub-notebook chip filters
+  every view (tiles, Today, Board, Tasks) to that notebook and everything below it. "All" or another root clears it.
+  Like the root chip, the choice is not kept across a reload. Merge names still scopes by root.
+- Hidden sub-notebooks (Settings switches) never send tasks, so they never appear as groups or chips.
+- `/api/data` tasks gain `notebook_path_ids` and `notebook_path_titles`. `/api/summary` is unchanged. No settings
+  change, no new env, no Dockerfile change. Rollback (section 5) is safe: v2.3.7 ignores the new fields, and the new fold ids
+  in `dashPrefs` do nothing there.
+
+Extra smoke checks (after section 4):
+
+- [ ] Tasks > Group by Notebook: Teaching shows its total, then subgroups for the MSM - MSBT paths and UGA, each with its
+      own count, and the counts add up to Teaching's total. Tasks directly in Teaching, if any, come first under "Teaching".
+- [ ] A root with tasks in one notebook only (no sub-notebooks used) shows its cards with no subgroup header.
+- [ ] Fold one subgroup and one root, hard refresh: both stay folded, the rest open. Unfold them again.
+- [ ] Chip drill-down (laptop): click Teaching; a second row shows "All of Teaching" and its sub-notebooks with counts.
+      Click UGA: the tiles, Today, Board and Tasks show only UGA tasks. Click All: both rows reset and every task is back.
+- [ ] Pick a person chip with no UGA tasks while UGA is picked: the UGA chip stays (count 0) and can be cleared.
+- [ ] Switch a ZZ Test sub-notebook off in Settings: it disappears from Tasks subgroups and the second chip row; switch
+      it back on.
+- [ ] Phone: pick Teaching in the notebook menu; the second row wraps under the menus with big enough chips, scrolls
+      inside itself if long, and nothing scrolls sideways. Subgroup headers in Tasks are easy to tap.
+
+## v2.3.7 notes: Settings notebook sheet (deployed 2026-12-10 with v2.3.8)
+
+Built on branch `v2.3.7` from `9417b1e` in its own worktree, `~/Documents/git/joplin-accessories-v2.3.7`, because
+the main checkout holds uncommitted Phase 1 work. **Run steps 0 and 1 from
+`~/Documents/git/joplin-accessories-v2.3.7/joplin-dashboard`**, not the main checkout (its working tree is not v2.3.7).
+`main` does not have v2.3.7 until Jason merges it after Phase 1.
+
+- Bug fixed: a root that was later moved under another notebook (PapEasy, `dc84066f7d0843298044e3b9727a7c10`, now
+  under 99 Past Engagements) showed twice in the sheet, once as a root with its own color and once as a sub-notebook.
+- `settings.json` changes on the first page load or sheet open after the deploy, for notebooks that changed level only:
+  - Demoted root: its entry leaves `notebooks`. Its sub-notebook entry keeps its own `enabled` (that switch already
+    decided visibility in v2.3.6, so nothing on screen changes) and gains `former_color` (unused).
+    `calendar_keywords` and `calendar_domains` for it stay in the file, unused.
+  - Promoted sub-notebook: gets a root entry with its `enabled` and its `former_color` if it has one, else the next
+    color. Its sub entry is removed.
+  - Notebooks deleted from Joplin: kept in the file, hidden from the sheet (a resync can still reclaim them).
+- `GET /api/settings` now reads the notebook list from Joplin (the same cached read as `/api/data`) and adds a
+  read-only `_live` list; `POST` drops it. If Joplin can't be read the sheet says so and lists nothing.
+- Settings: "Notebook colors" is now "Notebook configuration and colors". Each root with sub-notebooks has an arrow that
+  shows or hides them, collapsed by default, with "N sub-notebooks, M off" on the collapsed row. Open roots are
+  remembered per device (`localStorage` `dashPrefs.nbOpen`).
+- No new env, no Dockerfile change, no new module. Rollback (section 5) needs no settings change: v2.3.6 makes root
+  entries only for live roots and ignores `former_color`.
+
+Extra smoke checks (after section 4):
+
+- [ ] Settings > Notebook configuration and colors: the row and the sheet heading use the new name.
+- [ ] PapEasy appears only under 99 Past Engagements (open its arrow): no PapEasy root row, no second color picker for it.
+- [ ] Server file check (replace `<stamp>` with step 0's backup). Expect `False True True`: PapEasy is not a root
+      entry, it has a sub entry, and the calendar keywords are unchanged:
+
+      ```bash
+      ssh plex@172.16.5.250 "python3 -c \"import json; d='/home/plex/media/configs/joplin-dashboard'; n=json.load(open(d+'/settings.json')); o=json.load(open(d+'.bak-<stamp>/settings.json')); p='dc84066f7d0843298044e3b9727a7c10'; print(p in n['notebooks'], p in n.get('subnotebooks', {}), n.get('calendar_keywords')==o.get('calendar_keywords'))\""
+      ```
+- [ ] Every root with sub-notebooks starts collapsed with an arrow and a line like "12 sub-notebooks, 7 off" that
+      matches the switches when opened. Roots with none have no arrow.
+- [ ] Open two roots, Done, hard refresh, reopen the sheet: the same two are open. Close one, reload: it stays closed.
+- [ ] While collapsed, the root switch and color picker still work: change a ZZ Test color, Done, it shows on the cards;
+      change it back.
+- [ ] Keyboard (laptop): Tab reaches each arrow, Enter and Space open and close it; a screen reader announces it as a
+      button, collapsed or expanded.
+- [ ] Phone: the sheet is full screen with no sideways scroll; the arrows are easy to hit; the count line wraps under the
+      name cleanly; opening a long root scrolls inside the sheet.
+
+
+## v2.4.0 notes: shared parser, new build context, Kanban configuration (not deployed)
+
+Part of Phase 1 (Task Sync on the server): deploy together with `docs/TASK-SYNC-DEPLOY.md` (repo root docs), dashboard
+first.
+
+- Build context is now the mirror's root, `/home/plex/apps/joplin-accessories/` (step 1 and step 3 changed). The task
+  parser lives in `joplin_common/`, shared with Task Sync; the image copies it to `/app/joplin_common/`.
+- Owners split on `&`, `+`, `/`, commas and " and " everywhere (`Owner: Jason & Katie` is two people). Due dates with
+  a comma (`due: May 14, 2026`) were already read right here; Task Sync now reads them the same way.
+- New Settings row, Kanban configuration: which notebooks get Task Sync's 00 notes. Reads and writes
+  `/shared/task-sync-views.json` (mode 0640, atomic) through `GET`/`POST /api/task-sync/views`; both need the key
+  cookie. Saving is off until Task Sync's first pass has written the file. It shows Task Sync's last run from
+  `/shared/task-sync-status.json`. No new env variables; `/shared` is the mount the dashboard already has.
+- Extra smoke check after the deploy: Settings > Kanban configuration opens and lists the notebook tree. Before Task
+  Sync runs on the server it says it has not written its configuration yet.
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 
 Built 2026-12-09, waits for Jason's OK. Two containers change: `joplin` (headless Joplin) gets the new sync loop and a
@@ -344,7 +421,7 @@ Laptop browser, hard refresh (Ctrl+Shift+R) first:
 - [ ] Assign all shown on Unassigned: the preview lists Speaker 1/2, Not identified, (no owner) as groups with ticks; unticking a line leaves it as it was (use the ZZ test note).
 - [ ] Typing Siva when Shiva exists (or Katy when Katie exists) shows the "looks like" warning.
 - [ ] Settings > Appearance: Frost is selected (or your saved theme), glass levels change the look, Aurora and Brand Dark switch cleanly, no "Skipped" warning.
-- [ ] Settings > Notebook colors still shows your saved colors and visibility; Branding shows your title.
+- [ ] Settings > Notebook configuration and colors still shows your saved colors and visibility; Branding shows your title.
 - [ ] A browser that had Orbit saved comes up in Frost, not blank or unstyled.
 - [ ] Old `#plan` bookmark opens the Board.
 - [ ] Auto-refresh: change a task in Joplin, leave the page open for the interval (300 s by default); it appears without a reload and the scroll, tab and filters stay. With a sheet or Select mode open nothing moves until it is closed. The `fetched` time in the header advances.
