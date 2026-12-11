@@ -59,6 +59,7 @@ Migration: a state.json without "base_version" (written before bases
 existed) gets one run that seeds bases from the source notes and writes no
 source note. List-side edits it drops go to conflicts.log.
 
+Data folder   : TASK_SYNC_DATA (default ~/.local/share/joplin-task-sync; /data in Docker)
 State file    : ~/.local/share/joplin-task-sync/state.json
 Log file      : ~/.local/share/joplin-task-sync/sync.log
 Conflicts log : ~/.local/share/joplin-task-sync/conflicts.log (JSON lines)
@@ -66,12 +67,18 @@ Backups       : ~/.local/share/joplin-task-sync/backups/ (before each real run)
 
 Usage:
   python3 joplin_task_sync.py                    # one pass (timer default)
+  python3 joplin_task_sync.py --loop             # a pass every TASK_SYNC_INTERVAL s (Docker)
   python3 joplin_task_sync.py --once --dry-run   # print planned writes only
   python3 joplin_task_sync.py --reset            # clear last_run, rescan everything
   python3 joplin_task_sync.py --note-id X        # targeted sync for one note
 
 Environment:
-  JOPLIN_TOKEN   Joplin Web Clipper API token (must be exported)
+  JOPLIN_TOKEN           Joplin Web Clipper API token (must be exported)
+  JOPLIN_URL             Joplin API address (default http://localhost:41184)
+  TASK_SYNC_DATA         state, config, logs, backups (default ~/.local/share/joplin-task-sync)
+  TASK_SYNC_VIEWS_FILE   views config (default TASK_SYNC_DATA/task-sync-views.json)
+  TASK_SYNC_STATUS_FILE  last-run status (default TASK_SYNC_DATA/task-sync-status.json)
+  TASK_SYNC_INTERVAL     --loop: seconds between passes (default 900)
 """
 
 import argparse
@@ -83,10 +90,15 @@ import os
 import random
 import re
 import shutil
+import signal
 import stat
 import string
 import sys
+import tempfile
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
@@ -101,14 +113,16 @@ from joplin_common import views as vc
 # Configuration
 # ---------------------------------------------------------------------------
 
-JOPLIN_BASE_URL = "http://localhost:41184"
+# Laptop: desktop Joplin's Web Clipper. Server (Docker): JOPLIN_URL=http://joplin:80.
+JOPLIN_BASE_URL = os.environ.get("JOPLIN_URL") or "http://localhost:41184"
 # When JOPLIN_BASE_URL is on this machine and does not answer, the Web Clipper is looked for on these
 # ports (extra Joplin instances push it up from 41184).
 CLIPPER_PORTS = range(41184, 41195)
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 JOPLIN_TOKEN    = os.environ.get("JOPLIN_TOKEN", "")
 
-STATE_DIR  = Path.home() / ".local" / "share" / "joplin-task-sync"
+# State, config, logs and backups. Server (Docker): TASK_SYNC_DATA=/data.
+STATE_DIR  = Path(os.environ.get("TASK_SYNC_DATA") or Path.home() / ".local" / "share" / "joplin-task-sync")
 STATE_FILE = STATE_DIR / "state.json"
 LOG_FILE   = STATE_DIR / "sync.log"
 CONFIG_FILE = STATE_DIR / "config.json"
@@ -133,6 +147,18 @@ VIEW_KINDS = (
 # the dashboard's Kanban configuration panel. Default: next to state.json.
 VIEWS_FILE: Optional[Path] = (Path(os.environ["TASK_SYNC_VIEWS_FILE"])
                               if os.environ.get("TASK_SYNC_VIEWS_FILE") else None)
+
+# After every real pass: when it ran and what it did, for the dashboard's Kanban
+# configuration panel. Server: /shared/task-sync-status.json (TASK_SYNC_STATUS_FILE).
+STATUS_FILE: Optional[Path] = (Path(os.environ["TASK_SYNC_STATUS_FILE"])
+                               if os.environ.get("TASK_SYNC_STATUS_FILE") else None)
+
+# --loop: seconds between the start of one pass and the next (TASK_SYNC_INTERVAL).
+DEFAULT_INTERVAL = 900
+
+# Joplin answers SQLITE_BUSY while a sync holds its database (headless Joplin on the
+# server syncs often): retry after these pauses, like the dashboard.
+RETRY_DELAYS = (0.5, 1, 2)
 
 # state["sweep_scope"]: 2 = tracking covers every notebook except Trash. A state without
 # it (excluded_notebooks used to limit the sweep) gets one full sweep.
@@ -197,7 +223,8 @@ def secure_files() -> None:
 def setup_logging() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     fmt = RedactingFormatter("%(asctime)s [%(levelname)s] %(message)s", "%Y-%m-%d %H:%M:%S")
-    handlers = [logging.FileHandler(LOG_FILE), logging.StreamHandler(sys.stdout)]
+    handlers = [RotatingFileHandler(LOG_FILE, maxBytes=5_000_000, backupCount=3),
+                logging.StreamHandler(sys.stdout)]
     for h in handlers:
         h.setFormatter(fmt)
     logging.basicConfig(level=logging.INFO, handlers=handlers)
@@ -309,10 +336,13 @@ def connect_joplin(token: str, base_url: str = JOPLIN_BASE_URL, ports=None) -> O
     """A client for the Joplin that answers (see find_joplin), logging which address it uses; None if none."""
     found = find_joplin(base_url, token, ports)
     if found is None:
-        scanned = CLIPPER_PORTS if ports is None else ports
-        span = f"{min(scanned)}-{max(scanned)}" if len(scanned) else "none"
-        log.error(f"Cannot reach Joplin at {base_url} or on localhost ports {span}. "
-                  "Ensure Joplin is running with Web Clipper enabled.")
+        if urlsplit(base_url).hostname in _LOCAL_HOSTS:
+            scanned = CLIPPER_PORTS if ports is None else ports
+            span = f"{min(scanned)}-{max(scanned)}" if len(scanned) else "none"
+            log.error(f"Cannot reach Joplin at {base_url} or on localhost ports {span}. "
+                      "Ensure Joplin is running with Web Clipper enabled.")
+        else:
+            log.error(f"Cannot reach Joplin at {base_url}, or it refused the token.")
         return None
     if found == base_url.rstrip("/"):
         log.info(f"Joplin Web Clipper at {found}")
@@ -324,6 +354,11 @@ def connect_joplin(token: str, base_url: str = JOPLIN_BASE_URL, ports=None) -> O
 # ---------------------------------------------------------------------------
 # Joplin REST API client
 # ---------------------------------------------------------------------------
+
+def db_locked(text: str) -> bool:
+    t = (text or "").lower()
+    return "sqlite_busy" in t or "database is locked" in t
+
 
 class JoplinClient:
     def __init__(self, base_url: str, token: str):
@@ -344,27 +379,42 @@ class JoplinClient:
         except requests.RequestException:
             return False
 
+    def _call(self, method: str, path: str, **kw) -> requests.Response:
+        """One API call. Retries after RETRY_DELAYS while Joplin reports its database
+        busy (SQLITE_BUSY / "database is locked"); any other answer is returned as is."""
+        kw.setdefault("timeout", 30)
+        for delay in (*RETRY_DELAYS, None):
+            try:
+                r = self.session.request(method, f"{self.base_url}/{path}", **kw)
+            except requests.RequestException as e:
+                if delay is None or not db_locked(str(e)):
+                    raise
+            else:
+                if r.status_code < 400 or delay is None or not db_locked(r.text or ""):
+                    return r
+            log.info(f"Joplin database busy; retrying {method} /{path.split('/')[0]} in {delay}s.")
+            time.sleep(delay)
+        raise AssertionError("unreachable")
+
     def get_note(self, nid: str) -> dict:
-        r = self.session.get(f"{self.base_url}/notes/{nid}",
-                             params=self._p({"fields": "id,title,body,parent_id,updated_time"}))
+        r = self._call("GET", f"notes/{nid}",
+                       params=self._p({"fields": "id,title,body,parent_id,updated_time"}))
         r.raise_for_status()
         return r.json()
 
     def update_note(self, nid: str, body: str) -> None:
-        self.session.put(f"{self.base_url}/notes/{nid}",
-                         params=self._p(), json={"body": body}).raise_for_status()
+        self._call("PUT", f"notes/{nid}", params=self._p(), json={"body": body}).raise_for_status()
 
     def create_note(self, title: str, body: str, parent_id: str) -> dict:
-        r = self.session.post(f"{self.base_url}/notes",
-                              params=self._p(), json={"title": title, "body": body, "parent_id": parent_id})
+        r = self._call("POST", "notes", params=self._p(),
+                       json={"title": title, "body": body, "parent_id": parent_id})
         r.raise_for_status()
         return r.json()
 
     def get_all_notebooks(self) -> list[dict]:
         results, page = [], 1
         while True:
-            r = self.session.get(f"{self.base_url}/folders",
-                                 params=self._p({"page": page, "fields": "id,title,parent_id"}))
+            r = self._call("GET", "folders", params=self._p({"page": page, "fields": "id,title,parent_id"}))
             r.raise_for_status()
             data = r.json()
             results.extend(data.get("items", []))
@@ -376,8 +426,8 @@ class JoplinClient:
     def get_all_notes(self, since_ms: Optional[int] = None) -> list[dict]:
         results, page = [], 1
         while True:
-            r = self.session.get(
-                f"{self.base_url}/notes",
+            r = self._call(
+                "GET", "notes",
                 params=self._p({"page": page, "fields": "id,title,body,parent_id,updated_time",
                                 "order_by": "updated_time", "order_dir": "DESC"}))
             r.raise_for_status()
@@ -396,12 +446,11 @@ class JoplinClient:
         return results
 
     def delete_note(self, nid: str) -> None:
-        self.session.delete(f"{self.base_url}/notes/{nid}",
-                            params=self._p()).raise_for_status()
+        self._call("DELETE", f"notes/{nid}", params=self._p()).raise_for_status()
 
     def search_notes_by_title(self, title: str) -> list[dict]:
-        r = self.session.get(f"{self.base_url}/search",
-                             params=self._p({"query": f'title:"{title}"',
+        r = self._call("GET", "search",
+                       params=self._p({"query": f'title:"{title}"',
                                             "fields": "id,title,parent_id,body"}))
         r.raise_for_status()
         return r.json().get("items", [])
@@ -2048,11 +2097,164 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     log.info("Sync complete.")
     return summary
 
+def status_path() -> Path:
+    return STATUS_FILE or STATE_DIR / "task-sync-status.json"
+
+
+def write_status(status: dict) -> None:
+    """Write the last-run status atomically, mode 0640 (the dashboard, same group,
+    reads it). Never raises: a status file problem must not fail the pass."""
+    path = status_path()
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        with os.fdopen(fd, "w") as f:
+            json.dump(status, f, indent=2)
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+    except OSError as e:
+        log.warning(f"Could not write the status file {path}: {e}")
+
+
+def status_from(summary: Optional[dict], started: datetime, ok: bool, error: Optional[str],
+                interval: Optional[int]) -> dict:
+    finished = datetime.now().astimezone()
+    s = summary or {}
+    failed = set(s.get("failed", []))
+    out = {
+        "started_at":      started.isoformat(timespec="seconds"),
+        "finished_at":     finished.isoformat(timespec="seconds"),
+        "ok":              ok,
+        "error":           redact(error)[:300] if error else None,
+        "notes_written":   len([n for n in s.get("planned", []) if n not in failed]),
+        "source_writes":   len([n for n in s.get("source_writes", []) if n not in failed]),
+        "failed_writes":   len(failed),
+        "conflicts":       len(s.get("conflicts", [])),
+        "rollup_rejected": s.get("rollup_rejected", 0),
+        "views_deleted":   len(s.get("deleted", [])),
+        "interval_seconds": interval,
+        "next_run_at":     ((started + timedelta(seconds=interval)).isoformat(timespec="seconds")
+                            if interval else None),
+    }
+    return out
+
+
+def run_once(args, token: str, interval: Optional[int] = None) -> bool:
+    """One pass, exactly as the timer ran it: connect, lock, back up, load state,
+    run, save state; then the status file (not on a dry run). True when it worked."""
+    started = datetime.now().astimezone()
+    summary, error = None, None
+
+    client = connect_joplin(token, JOPLIN_BASE_URL)
+    if client is None:
+        if not args.dry_run:
+            write_status(status_from(None, started, False, "cannot reach Joplin", interval))
+        return False
+
+    # One run at a time: the timer and the GUI's manual sync could overlap and
+    # the last one to save state would leave bases out of step with the notes.
+    with open(STATE_DIR / "sync.lock", "w") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log.warning("Another sync is running. Skipping this run.")
+            return False
+
+        if not args.dry_run:
+            bdir = backup_state_files()
+            if bdir is None:
+                log.error("Could not back up state.json and config.json. Not running.")
+                write_status(status_from(None, started, False, "backup failed", interval))
+                return False
+            log.info(f"Backed up state.json and config.json to {bdir}")
+
+        state = load_state()
+
+        if getattr(args, "full_reset", False):
+            # Back up the stale state, then wipe every derived field so the sync
+            # re-registers all tasks against the CURRENT note/notebook IDs.
+            try:
+                if STATE_FILE.exists():
+                    stamp  = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    backup = STATE_FILE.with_suffix(f".bak-{stamp}.json")
+                    backup.write_text(STATE_FILE.read_text())
+                    log.info(f"Backed up old state to {backup}")
+            except OSError as e:
+                log.warning(f"Could not back up state: {e}")
+            state = {
+                "last_run": None,
+                "notebook_task_lists":    {},
+                "notebook_kanban_boards": {},
+                "notebook_weekly_boards": {},
+                "tasks":     {},
+                "conflicts": [],
+            }
+            log.info("FULL RESET: all derived state cleared. Rebuilding from notes.")
+            if not args.dry_run:
+                delete_ghost_mgmt_notes(client)
+
+        if getattr(args, "reset", False):
+            state["last_run"] = None
+            log.info("last_run cleared. Next sweep will reprocess all notes.")
+
+        if args.dry_run:
+            log.info("DRY RUN: nothing will be written.")
+            # run_sync never writes in dry-run; these guard the helpers it calls.
+            client.update_note = lambda *a, **kw: None
+            client.create_note = lambda *a, **kw: {"id": "dryrun"}
+            client.delete_note = lambda *a, **kw: None
+
+        try:
+            summary = run_sync(client, state, target_note_id=getattr(args, "note_id", None),
+                               dry_run=args.dry_run)
+            if args.dry_run:
+                print(summary["plan"])
+        except KeyboardInterrupt:
+            error = "interrupted"
+            log.info("Interrupted.")
+        except vc.ViewsConfigError as e:
+            error = f"views config: {e}"
+            log.error(f"Views config {views_path()} is not valid ({e}). Nothing was "
+                      "written; fix or remove the file.")
+        except Exception as e:
+            error = f"{e.__class__.__name__}: {e}"
+            log.exception(f"Unhandled error: {e}")
+        finally:
+            if not args.dry_run:
+                save_state(state)
+                log.info("State saved.")
+
+    ok = error is None and not (summary or {}).get("failed")
+    if not args.dry_run:
+        write_status(status_from(summary, started, ok, error, interval))
+    return ok
+
+
+def run_loop(args, token: str, interval: int, stop: Optional[threading.Event] = None) -> None:
+    """--loop: run_once, then wait until `interval` seconds after that pass started.
+    SIGTERM/SIGINT (docker stop) let the running pass finish, then exit."""
+    stop = stop or threading.Event()
+    if threading.current_thread() is threading.main_thread():
+        def _stop(signum, _frame):
+            log.info(f"Signal {signum}: stopping after the current pass.")
+            stop.set()
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+    log.info(f"Loop: one pass every {interval}s. Joplin at {JOPLIN_BASE_URL}, data in {STATE_DIR}.")
+    while not stop.is_set():
+        t0 = time.monotonic()
+        try:
+            run_once(args, token, interval)
+        except Exception as e:   # never let one bad pass end the loop
+            log.exception(f"Pass failed: {e}")
+        stop.wait(max(0.0, interval - (time.monotonic() - t0)))
+    log.info("Loop stopped.")
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
-def main() -> None:
+def main(argv: Optional[list[str]] = None) -> None:
     p = argparse.ArgumentParser(description="Joplin Task Sync")
     p.add_argument("--note-id", metavar="ID",    default=None)
     p.add_argument("--token",   metavar="TOKEN", default=None)
@@ -2063,10 +2265,14 @@ def main() -> None:
                         "rebuild from scratch. Use after reloading Joplin / creating a new "
                         "profile, which reassigns note and notebook IDs.")
     p.add_argument("--once", action="store_true",
-                   help="run one pass and exit (also the default; there is no loop yet)")
+                   help="run one pass and exit (the default)")
+    p.add_argument("--loop", action="store_true",
+                   help="run a pass every TASK_SYNC_INTERVAL seconds (default 900) until stopped")
     p.add_argument("--dry-run", action="store_true",
                    help="print the planned writes; write nothing (notes, state, logs of conflicts)")
-    args = p.parse_args()
+    args = p.parse_args(argv)
+    if args.loop and (args.once or args.dry_run or args.reset or args.full_reset or args.note_id):
+        p.error("--loop runs plain passes: use --once for --dry-run, --reset, --full-reset, --note-id")
 
     setup_logging()
 
@@ -2075,74 +2281,18 @@ def main() -> None:
         log.error("No JOPLIN_TOKEN found. Export it in your environment.")
         sys.exit(1)
 
-    client = connect_joplin(token)
-    if client is None:
-        sys.exit(1)
-
-    # One run at a time: the timer and the GUI's manual sync could overlap and
-    # the last one to save state would leave bases out of step with the notes.
-    lock_file = open(STATE_DIR / "sync.lock", "w")
-    try:
-        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        log.warning("Another sync is running. Skipping this run.")
+    if args.loop:
+        try:
+            interval = int(os.environ.get("TASK_SYNC_INTERVAL") or DEFAULT_INTERVAL)
+        except ValueError:
+            p.error("TASK_SYNC_INTERVAL must be a whole number of seconds")
+        if interval < 60:
+            p.error("TASK_SYNC_INTERVAL must be at least 60 seconds")
+        run_loop(args, token, interval)
         return
 
-    if not args.dry_run:
-        bdir = backup_state_files()
-        if bdir is None:
-            log.error("Could not back up state.json and config.json. Not running.")
-            sys.exit(1)
-        log.info(f"Backed up state.json and config.json to {bdir}")
-
-    state = load_state()
-
-    if args.full_reset:
-        # Back up the stale state, then wipe every derived field so the sync
-        # re-registers all tasks against the CURRENT note/notebook IDs.
-        try:
-            if STATE_FILE.exists():
-                stamp  = datetime.now().strftime("%Y%m%d-%H%M%S")
-                backup = STATE_FILE.with_suffix(f".bak-{stamp}.json")
-                backup.write_text(STATE_FILE.read_text())
-                log.info(f"Backed up old state to {backup}")
-        except OSError as e:
-            log.warning(f"Could not back up state: {e}")
-        state = {
-            "last_run": None,
-            "notebook_task_lists":    {},
-            "notebook_kanban_boards": {},
-            "notebook_weekly_boards": {},
-            "tasks":     {},
-            "conflicts": [],
-        }
-        log.info("FULL RESET: all derived state cleared. Rebuilding from notes.")
-        if not args.dry_run:
-            delete_ghost_mgmt_notes(client)
-
-    if args.reset:
-        state["last_run"] = None
-        log.info("last_run cleared. Next sweep will reprocess all notes.")
-
-    if args.dry_run:
-        log.info("DRY RUN: nothing will be written.")
-        # run_sync never writes in dry-run; these guard the helpers it calls.
-        client.update_note = lambda *a, **kw: None
-        client.create_note = lambda *a, **kw: {"id": "dryrun"}
-        client.delete_note = lambda *a, **kw: None
-
-    try:
-        summary = run_sync(client, state, target_note_id=args.note_id, dry_run=args.dry_run)
-        if args.dry_run:
-            print(summary["plan"])
-    except KeyboardInterrupt:
-        log.info("Interrupted.")
-    except Exception as e:
-        log.exception(f"Unhandled error: {e}")
-    finally:
-        if not args.dry_run:
-            save_state(state)
-            log.info("State saved.")
+    if not run_once(args, token):
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

@@ -123,9 +123,9 @@ def load_views(path) -> Optional[dict]:
     return normalize_views(raw)
 
 
-def save_views(path, views: dict, mode: int = 0o660) -> None:
+def save_views(path, views: dict, mode: int = 0o640) -> None:
     """Write the config atomically: a temp file in the same folder, then rename. Mode
-    0660 so the other container (same group) can read and replace it."""
+    0640: both containers run as uid 10001; owner writes, group reads."""
     p = Path(path)
     data = json.dumps(normalize_views(views), indent=2, sort_keys=True) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)

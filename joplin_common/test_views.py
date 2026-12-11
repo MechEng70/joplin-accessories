@@ -69,7 +69,7 @@ class FileTests(unittest.TestCase):
         conf = {"fm": {"task_list": True, "kanban": False, "weekly": False, "include_subnotebooks": True}}
         v.save_views(self.path, conf)
         self.assertEqual(v.load_views(self.path), conf)
-        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o660)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o640)
         self.assertEqual([p.name for p in Path(self.tmp.name).iterdir()], [self.path.name])
 
     def test_broken_file_raises_instead_of_reading_as_empty(self):

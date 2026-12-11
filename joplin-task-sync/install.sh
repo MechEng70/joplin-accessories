@@ -30,6 +30,10 @@ echo "[3/6] Copying application files..."
 mkdir -p "$APP_DIR" "$STATE_DIR"
 cp "$SCRIPT_DIR/joplin_task_sync.py" "$APP_DIR/"
 cp "$SCRIPT_DIR/joplin_task_sync_gui.py" "$APP_DIR/"
+# The task parser and views rules shared with the dashboard (imported as joplin_common).
+rm -rf "$APP_DIR/joplin_common"
+mkdir -p "$APP_DIR/joplin_common"
+cp "$REPO_ROOT"/joplin_common/*.py "$APP_DIR/joplin_common/"
 
 # 4. Icon
 echo "[4/6] Installing icon..."

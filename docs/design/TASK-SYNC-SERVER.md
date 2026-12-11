@@ -101,7 +101,7 @@ returns `['No Due Date']`, `update_due_in_text(..., "2026-12-16")` returns `... 
 - `--loop`: one pass exactly as `--once` (backup, lock, load, run, save), then wait. SIGTERM finishes the current pass.
   Every Joplin call retries on SQLITE_BUSY / "database is locked" (0.5 s, 1 s, 2 s), like the dashboard.
 - After every real pass: `/shared/task-sync-status.json` (`started_at`, `finished_at`, `ok`, `error`, counts),
-  mode 0660 so the dashboard (same group) can read it.
+  mode 0640 (both containers run as uid 10001).
 
 ### Dashboard "Kanban configuration" panel
 
@@ -110,7 +110,7 @@ returns `['No Due Date']`, `update_due_in_text(..., "2026-12-16")` returns `... 
 - Each row shows where its tasks go: `home: <notebook>` or `no 00 notes`, and `also in: A, B` for roll-ups. Computed
   live in `logic.js` (`kanbanRouting`), same rules as `joplin_common/views.py`, tested on one shared fixture.
 - `GET /api/task-sync/views` (notebooks, views, whether the file exists, Task Sync status) and
-  `POST /api/task-sync/views` (behind `require_write_auth`), atomic write (temp file, rename), mode 0660.
+  `POST /api/task-sync/views` (behind `require_write_auth`), atomic write (temp file, rename), mode 0640.
 - Before Task Sync has written the file, the panel shows the tree but does not save (saving an empty config would
   delete every 00 note).
 - Footer: "Applies on the next Task Sync pass (up to 15 min)." and the last run time from the status file.
