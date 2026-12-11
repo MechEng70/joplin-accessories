@@ -92,9 +92,9 @@ docs/ROADMAP.md: move Joplin Task Sync to the media server.
 
 **Done when** the per-notebook task lists update with the laptop asleep, the dashboard and the lists show the same tasks, and a week goes by with no new conflict copies.
 
-**Later: Kanban configuration panel** (agreed 2026-12-11, not built yet). A save takes effect at the next Task Sync pass, up to 15 minutes later, and the panel doesn't say so.
-- After Save, show "Changes apply at the next pass, about HH:MM" from `next_run_at` in `/shared/task-sync-status.json`.
-- A "Run now" option on Save that starts a pass at once instead of waiting for the loop.
+**Later: Joplin: 00 notes (Kanban) panel** ("Kanban configuration" before v2.4.2). A save takes effect at the next Task Sync pass, up to 15 minutes later.
+- Done in dashboard v2.4.2: the panel shows "Changes apply at the next pass, about HH:MM" from `next_run_at` in `/shared/task-sync-status.json`, and "Saved. Applies at about HH:MM." after Save.
+- Still later: a "Run now" option on Save that starts a pass at once instead of waiting for the loop (needs a Task Sync change).
 
 ---
 

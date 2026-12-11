@@ -601,6 +601,15 @@ test('360x780: sheet header buttons never overlap or clip (Dashboard: notebooks 
     await page.go(`${base}/#today`);
     await page.until(loaded);
     // The page shows times in the server's zone (TZ, default America/New_York), like the app's fmtClock.
+    // Settings rows at 360px: the longer v2.4.2 descriptions wrap, every Edit button keeps its full size.
+    await page.tap('#gear');
+    await sleep(300);
+    const squeezed = await page.ev(`[...document.querySelectorAll('#set .row button.chip')].filter((b) => { const r = b.getBoundingClientRect(); return b.scrollWidth > b.clientWidth + 1 || r.width < 44 || r.right > innerWidth; }).map((b) => b.id)`);
+    assert.deepStrictEqual(squeezed, [], 'squeezed Settings buttons: ' + squeezed.join(', '));
+    const widths = await page.ev(`[...new Set(['apEdit', 'calEdit', 'pplEdit', 'nbedit', 'kvEdit'].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().width)))]`);
+    assert.strictEqual(widths.length, 1, 'all Edit buttons the same width: ' + widths.join(', '));
+    await page.tap('#gear');
+    await sleep(300);
     const clock = (iso) => new Intl.DateTimeFormat('en-GB', { timeZone: process.env.TZ || 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
     const status = JSON.parse(fs.readFileSync(path.join(path.dirname(settingsFile), 'shared', 'task-sync-status.json')));
     for (const [btn, sheet, ready, close, label, nbtn] of [

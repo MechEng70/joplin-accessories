@@ -144,7 +144,10 @@ class _RedactSecrets(logging.Filter):
 
     def filter(self, record):
         urls = _redact_urls()
-        msg = record.getMessage()
+        try:
+            msg = record.getMessage()
+        except Exception:  # bad format args: let logging report it, never break the caller
+            return True
         clean = cf.redact(self._re.sub(r"\1***", msg) if "key=" in msg else msg, urls)
         if clean != msg:
             record.msg, record.args = clean, ()

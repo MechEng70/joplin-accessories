@@ -43,7 +43,8 @@ Real environment variables win over `.env`. Names and purpose only; never paste 
 | `JOPLIN_TOKEN` | *(none, required)* | Joplin API token. Full read and write access to your notes |
 | `JOPLIN_URL` | `http://localhost:41184` | Joplin Data API address, as seen from the server |
 | `DASHBOARD_KEY` | *(none)* | Turns on login for writes (see below). Unset means anyone who can reach the page can edit |
-| `GCAL_ICAL_URL` | *(none)* | Google Calendar secret iCal address. Unset hides the schedule |
+| `GCAL_ICAL_URL` | *(none)* | Fallback Google Calendar secret iCal address. A link saved in Settings > Calendar wins over it; with neither, the schedule is off (see Calendar link below) |
+| `CALENDAR_SECRET_FILE` | `secrets/calendar.json` next to the settings file | Where Settings > Calendar stores its link (mode 600, folder 700) |
 | `TZ` | `America/New_York` | Time zone for overdue, today and this week, and meeting times |
 | `BIND_HOST` | `127.0.0.1` (image: `0.0.0.0`) | Address to listen on |
 | `PORT` | `5050` | Port to listen on |
@@ -66,12 +67,29 @@ change dates or owners, or save settings. Others see a READ-ONLY badge and no ed
 The key is in that URL, so it stays in the browser history of that device. Use https or a network you trust.
 The server keeps its access log off so the key is not written down; keep it off.
 
+## Calendar link
+
+Settings > Calendar shows whether a calendar is connected, its name (from the feed), the last good download, how many
+events fall in the next 14 days, and the last error. The link itself is write-only: no endpoint returns it, the page
+never shows it, and the logs replace it with `<calendar feed>`.
+
+- **Which link is used:** the one saved from Settings > Calendar (`CALENDAR_SECRET_FILE`), else `GCAL_ICAL_URL` from
+  `.env` or the env file, else no calendar. The link is read at each fetch, so a change applies without a restart.
+- **Replace calendar link:** paste the secret iCal address (Google Calendar: Settings, your calendar, Integrate
+  calendar). It must be `https://calendar.google.com/...` (the allow-list is `calendar_feed.ALLOWED_HOSTS`).
+- **Test link** downloads the pasted link on the server and reports the calendar name and event count without saving.
+  Guards: https only, allowed host only, 10 s, 20 MB, no redirect to another host, 5 tests a minute.
+- **Remove link** deletes the saved link; the env link applies again if there is one, otherwise the calendar is off.
+- All of this needs the key cookie, like every write.
+
 ## Where settings live
 
 | What | Where | Per |
 |---|---|---|
 | Theme, glass level, accent, background, text size, density, navigation, Hide completed, Board toggles (Overdue, Expand week, Show weekend, Later), name list sort | Browser `localStorage`, key `dashPrefs` (theme cache in `dashThemeCache`) | Device. A phone and a laptop can look different |
 | Notebook colors and visibility, branding (title, subtitle, logo), hidden people, name aliases, calendar keyword and domain mapping, `refresh_seconds` (auto-refresh, default 300, 0 = off, 30 to 3600) | `settings.json` on the server (path from `SETTINGS_FILE`) | Whole dashboard. Every device sees the same |
+| Calendar link saved from Settings > Calendar | `secrets/calendar.json` next to `settings.json` (a secret, mode 600) | Whole dashboard |
+| Which notebooks get Task Sync's 00 notes (Settings > Joplin: 00 notes (Kanban)) | `/shared/task-sync-views.json` (Task Sync's file) | Task Sync |
 
 Clearing site data in a browser resets that device to the defaults (Frost, glass on, comfortable). `settings.json` is
 backed up by copying it; it holds no secrets, but it names your notebooks, so keep it out of git (it is git-ignored).
@@ -142,6 +160,7 @@ docker run -d --name joplin-dashboard --restart unless-stopped -p 5050:5050 \
   ```
   `due_week` counts tasks after today through Sunday. `meetings_today` is `null`, and `calendar_error`
   is added, when the calendar feed fails.
+- `GET /api/calendar` (status, never the link), `POST /api/calendar/test`, `POST /api/calendar/link` and `DELETE /api/calendar/link` back Settings > Calendar. All need the key cookie.
 - `POST /api/task/complete`, `POST /api/task/due` and `POST /api/settings` are the write endpoints, guarded by `DASHBOARD_KEY`. The task endpoints re-read the note and return 409 if the line changed in Joplin.
 - `GET /api/data` is what the page loads (`?refresh=1` bypasses the notes cache).
 - `done_snapshot.json` (next to `settings.json`) remembers which tasks were checked at the first read of each day, to count "Done today".
@@ -151,6 +170,7 @@ docker run -d --name joplin-dashboard --restart unless-stopped -p 5050:5050 \
 - `joplin_dashboard.py`: the server
 - `static/`: the page (`index.html`, `app.js`, `app.css`, `logic.js`, `theme.js`), themes, vendored SortableJS and fonts, no CDN
 - `themes.py`, `branding.py`, `owner_merge.py`, `owner_bulk.py`: theme validation, logo upload, People merge and bulk assign
+- `calendar_feed.py`: calendar link storage, precedence, allow-list, guarded download, calendar name, redaction (pure)
 - `task_edit.py`: parse and rewrite one task line, board buckets (pure functions)
 - `done_snapshot.py`: the daily done-today snapshot
 - `check.sh`: runs the Python tests, the JS tests (`node --test jstests/*.test.js`) and Semgrep

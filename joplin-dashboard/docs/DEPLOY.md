@@ -20,7 +20,8 @@ hidden in code or in the env file alone. The template is `.env.example`.
 |---|---|---|
 | `JOPLIN_TOKEN` | (required) | Joplin Web Clipper API token. Secret. |
 | `JOPLIN_URL` | `http://localhost:41184` | Joplin API address (`http://joplin:80` on the server). |
-| `GCAL_ICAL_URL` | empty | Private Google Calendar iCal feed. Secret. |
+| `GCAL_ICAL_URL` | empty | Private Google Calendar iCal feed. Secret. **Fallback since v2.4.2:** a link saved in Settings > Calendar (`/data/secrets/calendar.json`) wins over it; with neither, the calendar is off. |
+| `CALENDAR_SECRET_FILE` | `/data/secrets/calendar.json` | Where Settings > Calendar stores the link (mode 600 in a 700 folder, owned by the container user `app`, uid 10001). |
 | `CAL_CACHE_SECONDS` | `300` | How long the calendar feed is cached. |
 | `TASK_CACHE_SECONDS` | `300` | How long the Joplin notes snapshot is cached. |
 | `TZ` | `America/New_York` | Time zone for due dates and the calendar. |
@@ -191,6 +192,61 @@ first.
   `touchcancel` now resets the card; a 10 s cap means a lost touchend can never block drawing for good. No server change.
 - Extra smoke check (phone): with Sync now pressed (or right after a Task Sync pass), swipe a ZZ card right: Done edge,
   Undo, Undo restores, a second swipe works.
+
+## v2.4.2 notes: clearer Settings names, Settings > Calendar, next Task Sync pass
+
+Dashboard only. Task Sync and `joplin_common/` are not changed (the Task Sync container is not rebuilt or restarted).
+
+- **Renames.** "Notebook configuration and colors" is now "Dashboard: notebooks and colors"; "Kanban configuration"
+  is now "Joplin: 00 notes (Kanban)". Same sheets, same files.
+- **Settings > Calendar** (the old read-only "Calendar feed" row, now with Edit). Shows connected or not, the
+  calendar name from the feed, the last good download, the event count in the next 14 days, the last error. Replace,
+  Test and Remove the link from the page. The link is never sent to the browser, logged or returned.
+- **Where the link lives.** A link saved from the page goes to `/data/secrets/calendar.json` (folder 0700, file 0600,
+  owned by `app`, written atomically). It wins over `GCAL_ICAL_URL`, which stays as the fallback; with neither the
+  calendar is off. The link is read on every fetch, so a change applies without a restart. Nothing changes until
+  someone saves a link: after this deploy the sheet says "Set in the server env file".
+- **Backups:** the step 0 copy of `/home/plex/media/configs/joplin-dashboard` now includes `secrets/` once a link is
+  saved. `cp -a` keeps the 600/700 modes. Treat those backups as secrets.
+- **Guards on Test link and Save:** https only, host `calendar.google.com` only (`calendar_feed.ALLOWED_HOSTS`),
+  10 s, 20 MB, no redirect to another host, 5 tests a minute. The main feed download now has the same 20 MB cap and
+  follows redirects only on its own host or the allow-list (15 s budget, as before).
+- **Logs:** the existing `/login?key=` filter now also replaces any calendar link (saved, env, tested, or any
+  `calendar.google.com/calendar/ical/...` URL or path) with `<calendar feed>`, on the app, werkzeug, urllib3 and
+  gunicorn loggers and in tracebacks. New INFO lines: `calendar link replaced (saved in the data folder)`,
+  `calendar link removed; ...`, `calendar link tested: ok, N event(s) in 14 days`.
+- **Joplin: 00 notes (Kanban)** shows "Changes apply at the next pass, about HH:MM" under "Task Sync last ran HH:MM"
+  (from `next_run_at` in `/shared/task-sync-status.json`); after Save, "Saved. Applies at about HH:MM." Missing status,
+  or `next_run_at` more than 5 minutes in the past: "Task Sync hasn't reported recently." Read-only.
+- New module `calendar_feed.py` (the Dockerfile copies it; a test checks every local import is copied). New endpoints
+  `GET /api/calendar`, `POST /api/calendar/test`, `POST /api/calendar/link`, `DELETE /api/calendar/link`, all behind
+  the key cookie. `/api/summary` keeps its six fields. No new required env variable.
+- **Rollback (section 5):** v2.4.1 ignores `/data/secrets/` and uses `GCAL_ICAL_URL` only. If a link was saved and the
+  env file holds an older link, the old image shows the env link's calendar.
+
+Extra smoke checks (after section 4), laptop browser, hard refresh:
+
+- [ ] Settings shows "Dashboard: notebooks and colors" and "Joplin: 00 notes (Kanban)" with the new small text; both
+      sheets open with the new headings.
+- [ ] Settings > Calendar: Status Connected, Link "Set in the server env file", the calendar name, a last fetch time
+      from the last few minutes, and an event count. Today's events on the Schedule match the Board/Today schedule.
+- [ ] The link is not in the page source or the settings answer. Run on the laptop (prints `0 0 0`; the private part
+      of a Google link is the `private-...` path segment, so look for that and for `calendar/ical`):
+
+      ```bash
+      for p in / /api/settings /api/status; do curl -s "https://dash.glithero.icu$p" | grep -ciE 'calendar/ical|private-' ; done | tr '\n' ' '; echo
+      ```
+
+      Logged-in only: in the browser DevTools Network tab, the `/api/calendar` answer has `"set": true` and no URL.
+- [ ] `docker logs --since 10m joplin-dashboard 2>&1 | grep -ciE 'calendar/ical|private-'` prints 0.
+- [ ] Settings > Joplin: 00 notes (Kanban): "Task Sync last ran HH:MM." then "Changes apply at the next pass, about
+      HH:MM." The second time equals `next_run_at` in the status file:
+      `ssh plex@172.16.5.250 "python3 -c \"import json; print(json.load(open('/home/plex/media/configs/joplin-shared/task-sync-status.json'))['next_run_at'])\""`.
+- [ ] Phone: Settings rows wrap their new small text and every Edit button is full size; the Calendar sheet is full
+      screen, its buttons fit, nothing scrolls sideways.
+- [ ] Optional, only with a link you want to keep: paste it in Settings > Calendar, Test link (name and count, nothing
+      saved), Save link (Link "Set here", Today's schedule follows), Remove link (back to "Set in the server env file").
+      `ssh plex@172.16.5.250 'ls -ln /home/plex/media/configs/joplin-dashboard/secrets'` shows `-rw------- 10001`.
 
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 
@@ -437,6 +493,8 @@ Laptop browser, hard refresh (Ctrl+Shift+R) first:
 - [ ] Auto-refresh: change a task in Joplin, leave the page open for the interval (300 s by default); it appears without a reload and the scroll, tab and filters stay. With a sheet or Select mode open nothing moves until it is closed. The `fetched` time in the header advances.
 - [ ] Write test on the ZZ test note only: mark one task done, then Undo within 4 seconds; the note line matches the original. Then mark a ZZ task done and let it commit; check the note in Joplin.
 - [ ] Without the key (private window): READ-ONLY badge, and `curl -i -X POST https://dash.glithero.icu/api/task/due -H 'content-type: application/json' -d '{}'` returns 403.
+- [ ] Settings > Calendar: Status Connected, the calendar name, today's events match the Schedule. The link is not in
+      the page source or any API answer.
 - [ ] `curl -s https://dash.glithero.icu/api/summary` returns the same fields as before: `overdue`, `due_today`, `due_week`, `meetings_today`, `first_meeting`, `summary`.
 - [ ] Home Assistant: `sensor.joplin_dashboard_summary` updates (Developer tools > States), and the 7:00 notification text still reads right.
 - [ ] `docker logs --tail 50 joplin-dashboard` shows no tracebacks and no `/login?key=` lines.

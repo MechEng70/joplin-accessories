@@ -62,6 +62,16 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## v2.4.2 (2026-12-11): clearer Settings names, Settings > Calendar, next Task Sync pass (built, not deployed yet)
+
+- Renamed Settings rows and sheets: "Dashboard: notebooks and colors" and "Joplin: 00 notes (Kanban)".
+- Settings > Calendar: status (connected, calendar name, where the link comes from, last fetch, events in 14 days,
+  last error), write-only Replace / Test / Remove. Link in `/data/secrets/calendar.json` (0600) wins over
+  `GCAL_ICAL_URL`; neither = off. Read per fetch, no restart. `calendar_feed.py` holds the allow-list, guards and
+  redaction. Details: `docs/design/TECH-DESIGN.md` section J, `docs/DEPLOY.md` v2.4.2 notes.
+- 00 notes sheet: "Changes apply at the next pass, about HH:MM" from Task Sync's `next_run_at`; stale (over 5 min)
+  or missing says "Task Sync hasn't reported recently". Task Sync not changed.
+
 ## Deploy record (v2.4.0 + Task Sync on the server, then v2.4.1, 2026-12-11)
 
 Phase 1 cutover, run with Jason watching; he ran every sudo step. `phase1-task-sync` merged into `main` (`--no-ff`,
