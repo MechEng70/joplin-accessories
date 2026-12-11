@@ -206,8 +206,12 @@ Dashboard only. Task Sync and `joplin_common/` are not changed (the Task Sync co
   owned by `app`, written atomically). It wins over `GCAL_ICAL_URL`, which stays as the fallback; with neither the
   calendar is off. The link is read on every fetch, so a change applies without a restart. Nothing changes until
   someone saves a link: after this deploy the sheet says "Set in the server env file".
-- **Backups:** the step 0 copy of `/home/plex/media/configs/joplin-dashboard` now includes `secrets/` once a link is
-  saved. `cp -a` keeps the 600/700 modes. Treat those backups as secrets.
+- **Backups:** `secrets/` is owned by the container user (uid 10001, folder 0700, file 0600), so the step 0 `cp -a`
+  run as `plex` cannot read it. Once a link has been saved, step 0 prints `cp: cannot open .../secrets/calendar.json
+  for reading: Permission denied` (or cannot access the folder) and exits non-zero; every other file is still copied.
+  That is expected: the link is not in the backup (paste it again from Google Calendar if ever needed). Check the
+  rest of the backup with `ls -la` as usual. Note: `/home/plex/media/configs/joplin-dashboard` itself is mode 777
+  (since before v2.4.2); `secrets/` is the only part that is private.
 - **Guards on Test link and Save:** https only, host `calendar.google.com` only (`calendar_feed.ALLOWED_HOSTS`),
   10 s, 20 MB, no redirect to another host, 5 tests a minute. The main feed download now has the same 20 MB cap and
   follows redirects only on its own host or the allow-list (15 s budget, as before).
@@ -246,7 +250,8 @@ Extra smoke checks (after section 4), laptop browser, hard refresh:
       screen, its buttons fit, nothing scrolls sideways.
 - [ ] Optional, only with a link you want to keep: paste it in Settings > Calendar, Test link (name and count, nothing
       saved), Save link (Link "Set here", Today's schedule follows), Remove link (back to "Set in the server env file").
-      `ssh plex@172.16.5.250 'ls -ln /home/plex/media/configs/joplin-dashboard/secrets'` shows `-rw------- 10001`.
+      `ssh plex@172.16.5.250 'docker exec joplin-dashboard ls -ln /data/secrets'` shows `-rw------- 1 10001` for
+      `calendar.json` (`plex` cannot list the folder itself; that is the point).
 
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 
