@@ -1955,3 +1955,31 @@ test('queue: a revert waits for the write still in flight', async () => {
   await q.idle();
   assert.deepEqual(order, ['send a', 'sent', 'revert a', 'reverted true']);
 });
+
+test('notebookRows: roots A-Z, each followed by its sub-notebooks in path order, indented by depth', () => {
+  const nbs = { w: { label: 'Work', color: '#111111', enabled: true }, p: { label: 'Personal', enabled: false } };
+  const subs = {
+    h: { root: 'p', label: 'Health', path: 'Personal / Health', enabled: false },
+    d: { root: 'p', label: 'Dentist', path: 'Personal / Health / Dentist', enabled: false },
+    a: { root: 'p', label: 'Admin', path: 'Personal / Admin' },
+    hb: { root: 'p', label: 'Health B', path: 'Personal / Health B', enabled: true },
+    x: { root: 'gone', label: 'Orphan', path: 'Gone / Orphan', enabled: true },
+    j: 'junk',
+  };
+  const rows = L.notebookRows(nbs, subs);
+  assert.deepEqual(rows.map((r) => [r.id, r.kind, r.depth, r.enabled]), [
+    ['p', 'root', 0, false],
+    ['a', 'sub', 1, true],
+    ['h', 'sub', 1, false],
+    ['d', 'sub', 2, false],
+    ['hb', 'sub', 1, true],
+    ['w', 'root', 0, true],
+  ]);
+  assert.equal(rows[5].color, '#111111');
+  assert.equal(rows[3].path, 'Personal / Health / Dentist');
+});
+
+test('notebookRows: old settings without subnotebooks give roots only', () => {
+  assert.deepEqual(L.notebookRows({ r: { label: 'R' } }, undefined).map((r) => r.id), ['r']);
+  assert.deepEqual(L.notebookRows(undefined, undefined), []);
+});

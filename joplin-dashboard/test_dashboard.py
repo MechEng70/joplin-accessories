@@ -140,6 +140,7 @@ class TaskExtractionTests(unittest.TestCase):
         {"id": "r1", "title": "Georgia Tech OTL", "parent_id": ""},
         {"id": "s1", "title": "Yeo", "parent_id": "r1"},
         {"id": "p1", "title": "Personal", "parent_id": ""},
+        {"id": "t1", "title": "Trash", "parent_id": ""},
     ]
 
     def note(self, title, body, parent="s1", **kw):
@@ -151,10 +152,12 @@ class TaskExtractionTests(unittest.TestCase):
             self.note("Meeting", "- [ ] Send draft (Owner: Jason, due: 2026-11-03) <!-- tid:aaaaaa -->\n"
                                  "- [x] Done thing <!-- tid:bbbbbb -->\n- [ ] Untagged task"),
             self.note(tp.TASK_LIST_TITLE, "- [ ] Send draft <!-- tid:aaaaaa -->", parent="r1"),
-            self.note("Diary", "- [ ] private", parent="p1"),
+            self.note("Binned", "- [ ] deleted", parent="t1"),
         ]
-        tasks = jd.extract_tasks(notes, self.FOLDERS)
+        with mock.patch.object(jd, "EXCLUDED_NOTEBOOKS", {"Trash"}):
+            tasks = jd.extract_tasks(notes, self.FOLDERS)
         self.assertEqual(len(tasks), 3)
+        self.assertEqual(tasks[0]["path_ids"], ["r1", "s1"])
         first = tasks[0]
         self.assertEqual(first["path"], "Georgia Tech OTL / Yeo")
         self.assertEqual(first["root_id"], "r1")

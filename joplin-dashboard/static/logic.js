@@ -1092,6 +1092,31 @@
   // Per-device prefs saved by earlier builds. Orbit (removed) becomes Frost; old Plan keys map to their
   // Board equivalents (an existing Board value wins) or are dropped. Returns { prefs, changed }.
   const PLAN_KEYS = { planWeekend: 'weekend', planLater: 'bdLater', planOverdue: 'bdOverdue' };
+  // Settings > Notebook colors rows: each root (A-Z) followed by its sub-notebooks in path order, indented by depth.
+  // Sub-notebooks whose root is not in the list (deleted root) are left out.
+  function notebookRows(notebooks, subnotebooks) {
+    const roots = Object.entries(notebooks || {}).sort((a, b) => (a[1].label || a[0]).localeCompare(b[1].label || b[0]));
+    const subs = Object.entries(subnotebooks || {}).filter(([, c]) => c && typeof c === 'object');
+    const rows = [];
+    for (const [id, c] of roots) {
+      rows.push({ id, kind: 'root', label: c.label || id, enabled: c.enabled !== false, color: c.color || '', depth: 0 });
+      subs.filter(([, s]) => s.root === id)
+        .sort((a, b) => {
+          const pa = (a[1].path || '').split(' / '), pb = (b[1].path || '').split(' / ');
+          for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+            const c = pa[i].localeCompare(pb[i]);
+            if (c) return c;
+          }
+          return pa.length - pb.length;
+        })
+        .forEach(([sid, s]) => {
+          const parts = (s.path || s.label || sid).split(' / ');
+          rows.push({ id: sid, kind: 'sub', label: s.label || parts[parts.length - 1], path: s.path || '', enabled: s.enabled !== false, depth: Math.max(1, parts.length - 1) });
+        });
+    }
+    return rows;
+  }
+
   function migratePrefs(raw) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const prefs = {};
@@ -1110,7 +1135,7 @@
     return { prefs, changed };
   }
 
-  const api = { migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { notebookRows, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

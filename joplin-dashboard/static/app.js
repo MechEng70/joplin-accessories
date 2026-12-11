@@ -1551,14 +1551,18 @@
       draft = await r.json();
     } catch (e) { return note('Could not load settings: ' + e.message); }
     const nbs = draft.notebooks || {}, kw = draft.calendar_keywords || {}, dom = draft.calendar_domains || {};
-    $('nblist').innerHTML = Object.entries(nbs).sort((a, b) => (a[1].label || '').localeCompare(b[1].label || '')).map(([id, c]) => `
-      <div class="nbrow" data-id="${esc(id)}">
-        <button class="tg" data-f="enabled" aria-pressed="${c.enabled !== false}" aria-label="Show ${esc(c.label || id)}"></button>
-        <span class="nm">${esc(c.label || id)}</span>
-        <input type="color" data-f="color" value="${esc(c.color || NB_DEFAULT_COLOR)}" aria-label="Color for ${esc(c.label || id)}">
+    $('nblist').innerHTML = L.notebookRows(nbs, draft.subnotebooks).map((r) => r.kind === 'sub' ? `
+      <div class="nbsub" data-id="${esc(r.id)}" style="--d:${r.depth}">
+        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.path || r.label)}"></button>
+        <span class="nm">${esc(r.label)}</span>
+      </div>` : `
+      <div class="nbrow" data-id="${esc(r.id)}">
+        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.label)}"></button>
+        <span class="nm">${esc(r.label)}</span>
+        <input type="color" data-f="color" value="${esc(r.color || NB_DEFAULT_COLOR)}" aria-label="Color for ${esc(r.label)}">
         <div class="match">
-          <input type="text" data-f="kw" placeholder="Calendar title keywords" value="${esc((kw[id] || []).join(', '))}">
-          <input type="text" data-f="dom" placeholder="Calendar email domains" value="${esc((dom[id] || []).join(', '))}">
+          <input type="text" data-f="kw" placeholder="Calendar title keywords" value="${esc((kw[r.id] || []).join(', '))}">
+          <input type="text" data-f="dom" placeholder="Calendar email domains" value="${esc((dom[r.id] || []).join(', '))}">
         </div>
       </div>`).join('') || '<p class="sample">No notebooks yet.</p>';
     $('nbsheet').hidden = false;
@@ -1586,6 +1590,10 @@
       const k = splitList(row.querySelector('[data-f=kw]').value), d = splitList(row.querySelector('[data-f=dom]').value);
       if (k.length) kw[id] = k;
       if (d.length) dom[id] = d;
+    });
+    document.querySelectorAll('#nblist .nbsub').forEach((row) => {
+      const c = (draft.subnotebooks || {})[row.dataset.id];
+      if (c) c.enabled = row.querySelector('[data-f=enabled]').getAttribute('aria-pressed') === 'true';
     });
     draft.calendar_keywords = kw;
     draft.calendar_domains = dom;

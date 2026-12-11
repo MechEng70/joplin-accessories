@@ -313,6 +313,8 @@ html.locked,html.locked body{overflow:hidden;overscroll-behavior:none}
 .nbrow .match{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .nbrow input[type=text]{font:14px var(--font-text);padding:8px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--bg);color:var(--ink);width:100%}
 .nbrow input[type=color]{width:44px;height:36px;padding:0;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:none}
+.nbsub{display:flex;gap:12px;align-items:center;padding:6px 0 6px calc(var(--d,1) * 24px)}
+.nbsub .nm{overflow-wrap:anywhere}
 
 /* Phone */
 @media(max-width:700px){

@@ -11,6 +11,24 @@ after review. The live site is `https://dash.glithero.icu` (container `joplin-da
 | Settings and data (`/data`) | `/home/plex/media/configs/joplin-dashboard/` |
 | Depends on the dashboard | Home Assistant `sensor.joplin_dashboard_summary` reads `/api/summary` |
 
+## Environment variables (server env file)
+
+Every variable the dashboard reads. Keep this table complete: nothing that changes what the dashboard shows may be
+hidden in code or in the env file alone. The template is `.env.example`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `JOPLIN_TOKEN` | (required) | Joplin Web Clipper API token. Secret. |
+| `JOPLIN_URL` | `http://localhost:41184` | Joplin API address (`http://joplin:80` on the server). |
+| `GCAL_ICAL_URL` | empty | Private Google Calendar iCal feed. Secret. |
+| `CAL_CACHE_SECONDS` | `300` | How long the calendar feed is cached. |
+| `TASK_CACHE_SECONDS` | `300` | How long the Joplin notes snapshot is cached. |
+| `TZ` | `America/New_York` | Time zone for due dates and the calendar. |
+| `BIND_HOST`, `PORT` | `127.0.0.1`, `5050` | Where the server listens. |
+| `DASHBOARD_KEY` | empty | Key for `/login?key=`; without it every write is open. Secret. |
+| `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebook titles, comma-separated, whose notes are never read. **Leave it unset.** Which notebooks and sub-notebooks show is set in Settings > Notebook colors. Set but empty hides nothing, not even Trash. Does not affect Task Sync, which has its own list. |
+| `SETTINGS_FILE`, `OWNER_LOG`, `TASK_LOG`, `BRANDING_DIR`, `THEMES_DIR`, `SHARED_DIR`, `VERSION_FILE` | see `joplin_dashboard.py` | File locations. The image sets `SETTINGS_FILE=/data/settings.json`; the logs, branding and themes default to the same folder, `SHARED_DIR` to `/shared`. |
+
 ## What changed since the running version
 
 - New Python modules the app imports: `themes.py`, `branding.py`, `owner_merge.py`, `owner_bulk.py`. The Dockerfile now copies them. An image built from the old Dockerfile would crash on start.
@@ -29,6 +47,42 @@ after review. The live site is `https://dash.glithero.icu` (container `joplin-da
 - Extra smoke checks: `curl -s https://dash.glithero.icu/api/status` returns `can_write`, `calendar_configured: true`,
   `calendar_source`. Since v2.3.4 the parsed feed is cached too: the first `/api/data` after a start or a changed feed
   takes a few seconds, later calls are well under 1 s.
+
+## v2.3.6 notes: notebook visibility from the GUI only (not deployed)
+
+- The dashboard no longer hides Personal in code. Only `Trash` is hard-excluded (`EXCLUDED_NOTEBOOKS`, see the table
+  above). Before, the default was `Personal,Trash`, borrowed from Task Sync's list.
+- Settings > Notebook colors now lists sub-notebooks indented under their root, each with its own on/off switch (no
+  color; colors stay on roots). A task shows only when its root and every notebook on its path are on. New
+  sub-notebooks start on, except Personal / Health and Personal / Finance and everything below them, which start off.
+- `settings.json` gains a `subnotebooks` key on the first load (one entry per sub-notebook: `enabled`, `label`, `path`,
+  `root`). Root colors, root switches, calendar keywords and everything else are kept as they are. The old image
+  ignores the new key, so rollback needs no settings change.
+- People lists, owner counts and the merge scope follow the same switches, so hidden notebooks do not leak names.
+- New module `notebook_visibility.py`; the Dockerfile copies it (a test checks every local import is copied).
+- **Behavior change to expect:** the root Personal is `enabled: true` in the laptop `settings.json` (it never mattered
+  before because the env default hid it). If the server copy is the same, Personal tasks appear after the deploy,
+  without Health and Finance. Turn Personal off in Settings > Notebook colors if that is not wanted.
+- Task Sync is not changed. For Personal tasks to get `tid` markers, Personal must be checked in Task Sync's own GUI
+  (its exclusion list is separate). Until then Personal tasks show with `line-…` IDs, which work but change when lines move.
+
+Before step 3, check the server env file does not set the variable (it would override the new default):
+
+```bash
+ssh plex@172.16.5.250 "grep '^EXCLUDED_NOTEBOOKS=' /home/plex/media/configs/joplin-dashboard.env || echo not-set"
+```
+
+Expect `not-set`. If it prints a line with `Personal`, remove that line (or set it to `Trash`) before the `docker run`.
+
+Extra smoke checks (after section 4):
+
+- [ ] Settings > Notebook colors: roots keep their colors; sub-notebooks are indented under their root with a switch
+      and no color picker; Personal / Health and Personal / Finance (and their children) are off.
+- [ ] `ssh plex@172.16.5.250 "jq '.subnotebooks | length' /home/plex/media/configs/joplin-dashboard/settings.json"`
+      prints a number above 0; `jq '.notebooks'` still shows the same colors as the backup from step 0.
+- [ ] Turn one ZZ Test sub-notebook off (create one under ZZ Test if there is none): its tasks leave Today, Board and
+      Tasks after Done; turn it back on and they return.
+- [ ] No task from Personal / Health or Personal / Finance on any tab, and none of their owners in Settings > People.
 
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 

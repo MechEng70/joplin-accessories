@@ -62,6 +62,20 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## v2.3.6 (2026-12-10): notebook visibility from the GUI only (built, awaiting review, not deployed)
+
+- Hard exclusion is `Trash` only (`EXCLUDED_NOTEBOOKS`, default changed from `Personal,Trash`). Env override still works,
+  now documented in `.env.example` and the env table at the top of `docs/DEPLOY.md`.
+- Settings > Notebook colors: sub-notebooks indented under their root with their own switch (`settings.json`
+  `subnotebooks`, filled on first load; colors stay on roots). A task shows only if every notebook on its path is on.
+  New sub-notebooks start on, except under Personal / Health and Personal / Finance. Logic: `notebook_visibility.py`;
+  rows: `Logic.notebookRows`. People counts and merge scope follow the same switches.
+- Personal root is `enabled: true` in the laptop `settings.json`, so expect Personal tasks (without Health and Finance)
+  after deploy. Turn it off in the GUI if not wanted.
+- **Task Sync (not changed in this round):** its exclusion list is separate and set in its own GUI. Re-check Personal
+  there so Personal tasks get `tid` markers; until then they appear on the dashboard with `line-` IDs.
+- Deploy steps: `docs/DEPLOY.md` "v2.3.6 notes" (env file check first) then steps 0 to 4 and the extra checks.
+
 ## Deploy record (v2.3.5, 2026-12-09)
 
 Live at `https://dash.glithero.icu`. Dashboard only. Tag `v2.3.5` (annotated, pushed) is commit `9800cc0`. rsync dry run

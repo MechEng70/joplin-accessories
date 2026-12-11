@@ -15,6 +15,8 @@ TASK_LIST_TITLE = "00 - Task List"
 KANBAN_TITLE    = "00 - Kanban Board"
 WEEKLY_BOARD_TITLE    = "00 - Weekly Board"
 
+# Task Sync's own default. The dashboard does NOT use it: see notebook_visibility.py (Trash only,
+# everything else from the GUI) and EXCLUDED_NOTEBOOKS in .env.example.
 EXCLUDED_ROOT_NOTEBOOKS = {"Personal", "Trash"}
 EXCLUDED_NOTE_TITLES    = {"Todo", "To Do List", "00 - To Do List"}
 

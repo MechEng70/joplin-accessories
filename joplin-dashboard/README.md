@@ -52,7 +52,7 @@ Real environment variables win over `.env`. Names and purpose only; never paste 
 | `THEMES_DIR` | `themes/` next to the settings file | Your own theme files and uploaded backgrounds |
 | `BRANDING_DIR` | `branding/` next to the settings file | Uploaded logo |
 | `TASK_CACHE_SECONDS` | `300` | How long Joplin notes are cached. Refresh bypasses it |
-| `EXCLUDED_NOTEBOOKS` | `Personal,Trash` | Root notebooks whose tasks are ignored |
+| `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebooks whose notes are never read. Leave unset: which notebooks and sub-notebooks show is set in Settings > Notebook colors |
 
 ## Logging in to edit (`DASHBOARD_KEY`)
 

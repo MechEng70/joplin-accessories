@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory
 
 import done_snapshot
+import notebook_visibility as nv
 import owner_bulk
 import owner_merge
 import branding
@@ -57,12 +58,10 @@ BIND_HOST = os.getenv("BIND_HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "5050"))
 TZ = ZoneInfo(TZ_NAME)
 TASK_CACHE_SECONDS = int(os.getenv("TASK_CACHE_SECONDS", "300"))
-# Root notebooks whose tasks are ignored (same default as joplin_task_sync.py).
-EXCLUDED_NOTEBOOKS = {
-    n.strip() for n in
-    os.getenv("EXCLUDED_NOTEBOOKS", ",".join(sorted(tp.EXCLUDED_ROOT_NOTEBOOKS))).split(",")
-    if n.strip()
-}
+# Root notebooks whose notes are never read (comma-separated titles). Default "Trash" only: which other notebooks
+# show is set in the GUI (settings.json, see notebook_visibility.py). Documented in .env.example and docs/DEPLOY.md.
+# Task Sync has its own, separate list.
+EXCLUDED_NOTEBOOKS = nv.parse_excluded(os.getenv("EXCLUDED_NOTEBOOKS"))
 
 # Optional. When set, write endpoints need the cookie that /login?key=<key> sets.
 DASHBOARD_KEY = os.getenv("DASHBOARD_KEY", "")
@@ -412,6 +411,7 @@ def extract_tasks(notes, folders):
             "note_id":    note["id"],
             "note_title": note.get("title", ""),
             "root_id":    chain[0]["id"] if chain else "",
+            "path_ids":   [f["id"] for f in chain],
             "path":       " / ".join(f["title"] for f in chain),
         }
         if note.get("is_todo"):
@@ -505,6 +505,7 @@ def get_notebooks(settings, folders_raw):
         live_ids_by_title.pop(title, None)
 
     changed = reconcile_stale_notebooks(settings, live_ids_by_title)
+    changed = nv.sync_subnotebooks(settings, folder_chains(folders_raw)) or changed
     color_idx = len([v for v in nb_settings.values() if "color" in v])
 
     notebooks = {}
@@ -539,7 +540,8 @@ def get_notebooks(settings, folders_raw):
 
 # ── Task classification ───────────────────────────────────────────────────────
 
-def classify_tasks(tasks, notebooks, enabled_nb_ids, today):
+def classify_tasks(tasks, notebooks, enabled_ids, today):
+    """enabled_ids: notebook IDs switched on (roots and sub-notebooks), see nv.is_visible."""
     # End of the current calendar week (Sunday); if today is Sunday, show through next Sunday
     days_to_sunday = (6 - today.weekday()) % 7 or 7
     w_end = today + timedelta(days=days_to_sunday)
@@ -553,7 +555,7 @@ def classify_tasks(tasks, notebooks, enabled_nb_ids, today):
 
     for task in tasks:
         root_nb_id = task["root_id"]
-        if root_nb_id not in enabled_nb_ids:
+        if not nv.is_visible(task, enabled_ids):
             continue
         due_date = task["due"]
         if not due_date:
@@ -636,12 +638,13 @@ def done_snapshot_path():
     return SETTINGS_FILE.parent / "done_snapshot.json"
 
 
-def build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked, aliases=None):
+def build_tasks(tasks, notebooks, enabled_ids, today, snapshot_checked, aliases=None):
     """Every open task, plus tasks finished today, as plain dicts for the UI.
-    Due dates are ISO strings; free-text dues are no date with due_text kept."""
+    Due dates are ISO strings; free-text dues are no date with due_text kept.
+    enabled_ids: notebook IDs switched on (roots and sub-notebooks), see nv.is_visible."""
     out = []
     for task in tasks:
-        if task["root_id"] not in enabled_nb_ids:
+        if not nv.is_visible(task, enabled_ids):
             continue
         if task["native"]:
             done = task["checked"] and task["completed_on"] == today
@@ -1095,14 +1098,17 @@ def build_dashboard(force_refresh=False):
     notebooks = get_notebooks(settings, snap["folders"])
 
     tasks = extract_tasks(snap["notes"], snap["folders"])
-    enabled_nb_ids = {nb_id for nb_id, nb in notebooks.items() if nb.get("enabled", True)}
+    enabled_ids = nv.enabled_folder_ids(settings, folder_chains(snap["folders"]))
+    # Done-today snapshot over every task, so switching a notebook on later in the day does not
+    # make its old done tasks look done today. Everything shown uses visible tasks only.
     checked_now = {t["tid"] for t in tasks if t["checked"] and not t["native"]}
+    visible = [t for t in tasks if nv.is_visible(t, enabled_ids)]
     snapshot_checked = done_snapshot.snapshot_for_today(
         done_snapshot_path(), today.isoformat(), checked_now)
-    flat_tasks = build_tasks(tasks, notebooks, enabled_nb_ids, today, snapshot_checked,
+    flat_tasks = build_tasks(visible, notebooks, enabled_ids, today, snapshot_checked,
                              aliases=owner_aliases(settings))
     today_list, overdue_list, week_map, next_week_map, future_map, completed_today, completed_by_nb = \
-        classify_tasks(tasks, notebooks, enabled_nb_ids, today)
+        classify_tasks(visible, notebooks, enabled_ids, today)
     cal = fetch_calendar(today, settings, notebooks)
     chart = build_chart(today_list, overdue_list, week_map, completed_by_nb, notebooks)
 
@@ -1127,8 +1133,8 @@ def build_dashboard(force_refresh=False):
         "tasks":      flat_tasks,
         "hidden_owners": hidden_owners(settings),
         "refresh_seconds": refresh_seconds(settings),
-        "owner_stats": owner_stats(tasks, owner_aliases(settings)),
-        "owner_stats_nb": owner_stats_by_notebook(tasks, owner_aliases(settings)),
+        "owner_stats": owner_stats(visible, owner_aliases(settings)),
+        "owner_stats_nb": owner_stats_by_notebook(visible, owner_aliases(settings)),
         "joplin_host":         urlsplit(JOPLIN_BASE).netloc,
         "calendar_configured": bool(GCAL_ICAL_URL),
         "notebooks":  nb_info,
@@ -1704,9 +1710,13 @@ def api_owners_apply():
 # ── Merge names: same plan/apply flow, plus undo from the log ─────────────────
 
 def _scope_notes(snap):
-    """Notes a merge may touch: the ones the task list reads (same exclusions).
+    """Notes a merge may touch: the ones the task list shows (same exclusions, same GUI visibility).
     [(note, root_notebook_id, root_notebook_name)]."""
-    chains = folder_chains(snap["folders"] or [])
+    folders = snap["folders"] or []
+    chains = folder_chains(folders)
+    settings = load_settings()
+    get_notebooks(settings, folders)  # adds settings for notebooks seen for the first time
+    enabled_ids = nv.enabled_folder_ids(settings, chains)
     out = []
     for note in snap["notes"] or []:
         if note.get("title") in GENERATED_NOTE_TITLES:
@@ -1714,6 +1724,8 @@ def _scope_notes(snap):
         chain = chains.get(note.get("parent_id") or "", [])
         if chain and chain[0]["title"] in EXCLUDED_NOTEBOOKS:
             continue
+        if chain and not nv.is_visible({"path_ids": [f["id"] for f in chain]}, enabled_ids):
+            continue  # switched off in Settings > Notebook colors (notes with no notebook stay in scope, as before)
         out.append((note, chain[0]["id"] if chain else "", chain[0]["title"] if chain else "Other"))
     return out
 
