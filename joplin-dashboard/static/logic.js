@@ -1117,6 +1117,56 @@
     return rows;
   }
 
+  // ── Kanban configuration (Task Sync's views config) ──────────────────────────
+  // Same rules as joplin_common/views.py, tested on the same fixture (joplin_common/fixtures/routing.json).
+  const KV_VIEWS = ['task_list', 'kanban', 'weekly'];
+  const KV_FLAGS = [...KV_VIEWS, 'include_subnotebooks'];
+  const kvSelected = (c) => !!c && typeof c === 'object' && KV_VIEWS.some((k) => c[k] === true);
+
+  // notebooks: [{id, title, parent_id}]; views: {id: flags}. Returns {id: {home: id|null, also: [ids]}}:
+  // home = nearest selected notebook at or above; also = selected ancestors above home with
+  // include_subnotebooks on, nearest first. Nothing under a root titled Trash gets views.
+  function kanbanRouting(notebooks, views) {
+    const parents = {}, titles = {};
+    for (const nb of notebooks || []) { parents[nb.id] = nb.parent_id || ''; titles[nb.id] = nb.title; }
+    const chainUp = (id) => {
+      const out = [], seen = new Set();
+      for (let cur = id; cur && cur in parents && !seen.has(cur); cur = parents[cur]) { out.push(cur); seen.add(cur); }
+      return out;
+    };
+    const eff = {};
+    for (const [id, c] of Object.entries(views || {})) {
+      const ch = chainUp(id);
+      if (kvSelected(c) && ch.length && titles[ch[ch.length - 1]] !== 'Trash') eff[id] = c;
+    }
+    const out = {};
+    for (const id of Object.keys(parents)) {
+      const home = chainUp(id).find((i) => i in eff) || null;
+      const also = home ? chainUp(home).slice(1).filter((i) => i in eff && eff[i].include_subnotebooks === true) : [];
+      out[id] = { home, also };
+    }
+    return out;
+  }
+
+  // The one line under a notebook in the panel: where its tasks' 00 notes go.
+  function kanbanRouteText(route, titleOf) {
+    if (!route || !route.home) return 'no 00 notes';
+    const t = `home: ${titleOf(route.home)}`;
+    return route.also.length ? `${t} · also in: ${route.also.map(titleOf).join(', ')}` : t;
+  }
+
+  // Views a save turns off: [{id, views: ['task_list', ...]}]. Their 00 notes are deleted on the next pass.
+  function kanbanRemovals(before, after) {
+    const names = { task_list: 'Task List', kanban: 'Kanban', weekly: 'Weekly' };
+    const out = [];
+    for (const [id, c] of Object.entries(before || {})) {
+      const now = (after || {})[id] || {};
+      const off = KV_VIEWS.filter((k) => c && c[k] === true && now[k] !== true).map((k) => names[k]);
+      if (off.length) out.push({ id, views: off });
+    }
+    return out;
+  }
+
   function migratePrefs(raw) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const prefs = {};
@@ -1135,7 +1185,7 @@
     return { prefs, changed };
   }
 
-  const api = { notebookRows, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { notebookRows, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

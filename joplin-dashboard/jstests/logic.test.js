@@ -1983,3 +1983,30 @@ test('notebookRows: old settings without subnotebooks give roots only', () => {
   assert.deepEqual(L.notebookRows({ r: { label: 'R' } }, undefined).map((r) => r.id), ['r']);
   assert.deepEqual(L.notebookRows(undefined, undefined), []);
 });
+
+// ── Kanban configuration: same routing fixture as joplin_common/test_views.py ──
+const ROUTING = require('../joplin_common/fixtures/routing.json');
+
+test('kanbanRouting follows the shared fixture', () => {
+  for (const c of ROUTING.cases) {
+    const r = L.kanbanRouting(ROUTING.notebooks, c.views);
+    for (const [id, want] of Object.entries(c.expect)) {
+      assert.deepEqual(r[id], { home: want.home, also: want.also }, `${c.name}: ${id}`);
+    }
+  }
+});
+
+test('kanbanRouteText says home, roll-ups or no notes', () => {
+  const t = (id) => ({ fm: 'fractional MedTech', ae: 'Active Engagements', md: 'medara' }[id]);
+  assert.equal(L.kanbanRouteText({ home: null, also: [] }, t), 'no 00 notes');
+  assert.equal(L.kanbanRouteText({ home: 'md', also: [] }, t), 'home: medara');
+  assert.equal(L.kanbanRouteText({ home: 'md', also: ['ae', 'fm'] }, t),
+    'home: medara · also in: Active Engagements, fractional MedTech');
+});
+
+test('kanbanRemovals lists the views a save turns off', () => {
+  const on = { task_list: true, kanban: true, weekly: false, include_subnotebooks: true };
+  assert.deepEqual(L.kanbanRemovals({ a: on, b: on }, { a: { ...on, kanban: false } }),
+    [{ id: 'a', views: ['Kanban'] }, { id: 'b', views: ['Task List', 'Kanban'] }]);
+  assert.deepEqual(L.kanbanRemovals({ a: on }, { a: { ...on, include_subnotebooks: false, weekly: true } }), []);
+});

@@ -1606,6 +1606,86 @@
     load();
   };
 
+  // ── Settings > Kanban configuration (Task Sync's views config in /shared) ──
+  let kv = null;   // {notebooks, saved: views as loaded, views: views being edited}
+  const kvTitle = (id) => ((kv && kv.notebooks.find((n) => n.id === id)) || { title: '?' }).title;
+
+  function paintKanbanRoutes() {
+    const routes = L.kanbanRouting(kv.notebooks, kv.views);
+    document.querySelectorAll('#kvlist .kvrow').forEach((row) => {
+      const r = routes[row.dataset.id];
+      const el = row.querySelector('small');
+      el.textContent = L.kanbanRouteText(r, kvTitle);
+      el.classList.toggle('on', !!(r && r.home));
+    });
+    const gone = L.kanbanRemovals(kv.saved, kv.views);
+    $('kvwarn').textContent = gone.length
+      ? 'Saving deletes these 00 notes on the next pass: ' + gone.map((g) => `${kvTitle(g.id)} (${g.views.join(', ')})`).join('; ') + '.'
+      : '';
+  }
+
+  function kvStatusText(d) {
+    const st = d.status || {};
+    const when = st.available ? `Task Sync last ran ${fmtClock(st.finished_at)}${st.ok ? '' : ' (failed: ' + (st.error || 'see its log') + ')'}.` : 'Task Sync has not reported a run yet.';
+    return `Applies on the next Task Sync pass (up to 15 min). ${when}`;
+  }
+
+  async function openKanban() {
+    $('set').style.display = 'none';
+    $('gear').setAttribute('aria-expanded', 'false');
+    let d;
+    try {
+      const r = await fetch('/api/task-sync/views', { cache: 'no-store' });
+      d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    } catch (e) { return note('Could not load the Kanban configuration: ' + e.message, true); }
+    kv = { notebooks: d.notebooks || [], saved: d.views || {}, views: JSON.parse(JSON.stringify(d.views || {})) };
+    $('kvstatus').textContent = kvStatusText(d);
+    const blocked = !d.shared ? 'The shared folder is not set up on this server, so nothing can be saved.'
+      : !d.exists ? 'Task Sync has not written its configuration yet. It does on its first pass; saving is off until then.'
+        : d.error ? `The saved configuration cannot be read (${d.error}). Task Sync is paused until it is fixed; saving here replaces it.`
+          : !canWrite() ? 'Read-only: changes will not save.' : '';
+    $('kvmsg').textContent = blocked;
+    $('kvsave').disabled = !d.shared || !d.exists || !canWrite();
+    const box = (id, k, label) => `<label><input type="checkbox" data-k="${k}"${(kv.views[id] || {})[k] === true ? ' checked' : ''} aria-label="${esc(label)}"></label>`;
+    $('kvlist').innerHTML = kv.notebooks.map((n) => `
+      <div class="kvrow" data-id="${esc(n.id)}" style="--d:${Number(n.depth) || 0}">
+        <span class="nm"><b>${esc(n.title)}</b><small></small></span>
+        ${box(n.id, 'task_list', `Task List in ${n.path}`)}${box(n.id, 'kanban', `Kanban in ${n.path}`)}${box(n.id, 'weekly', `Weekly in ${n.path}`)}${box(n.id, 'include_subnotebooks', `Include sub-notebooks of ${n.path}`)}
+      </div>`).join('') || '<p class="sample">No notebooks.</p>';
+    paintKanbanRoutes();
+    $('kvsheet').hidden = false;
+    $('kvcancel').focus();
+  }
+
+  $('kvlist').addEventListener('change', (e) => {
+    const cb = e.target.closest('input[type=checkbox]');
+    const row = e.target.closest('.kvrow');
+    if (!cb || !row || !kv) return;
+    const id = row.dataset.id;
+    const c = kv.views[id] || (kv.views[id] = { task_list: false, kanban: false, weekly: false, include_subnotebooks: false });
+    c[cb.dataset.k] = cb.checked;
+    paintKanbanRoutes();
+  });
+  const closeKanban = () => { $('kvsheet').hidden = true; kv = null; };
+  $('kvEdit').onclick = openKanban;
+  $('kvcancel').onclick = closeKanban;
+  $('kvsheet').addEventListener('click', (e) => { if (e.target === $('kvsheet')) closeKanban(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('kvsheet').hidden) closeKanban(); });
+  $('kvsave').onclick = async () => {
+    if (!kv) return;
+    $('kvsave').disabled = true;
+    try {
+      await postJson('/api/task-sync/views', { views: kv.views });
+    } catch (e) {
+      $('kvmsg').textContent = 'Could not save. ' + e.message;
+      $('kvsave').disabled = false;
+      return;
+    }
+    closeKanban();
+    note('Saved. Applies on the next Task Sync pass (up to 15 min).');
+  };
+
   // ── Settings > People: Merge tab, Hide tab, merge dialog, results ──────────
   let pplTicked = [], pplTab = 'merge';
   const postJson = (url, body) => apiJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

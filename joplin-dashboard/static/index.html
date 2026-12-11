@@ -98,6 +98,7 @@
   <div class="row"><span>Calendar feed<small id="sCal"></small></span><span class="sample" id="sCalV"></span></div>
   <div class="row"><span>People<small>Merge names, hide people from the chips</small></span><button class="chip" id="pplEdit">Edit</button></div>
   <div class="row"><span>Notebook colors<small>Which notebooks show, and their colors</small></span><button class="chip" id="nbedit">Edit</button></div>
+  <div class="row"><span>Kanban configuration<small>Which notebooks get Task Sync's 00 notes</small></span><button class="chip" id="kvEdit">Edit</button></div>
   <p class="verfoot" id="verfoot"></p>
 </section>
 
@@ -110,6 +111,21 @@
     <p class="sample">A task shows only when its notebook and every notebook above it are on.</p>
     <p class="sample" id="nbmsg"></p>
     <div id="nblist"></div>
+  </section>
+</div>
+
+<div class="sheetwrap" id="kvsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="kvh">
+    <header>
+      <h2 id="kvh">Kanban configuration</h2>
+      <span class="sheetbtns"><button class="chip" id="kvcancel">Cancel</button><button class="chip primary" id="kvsave">Save</button></span>
+    </header>
+    <p class="sample">Task Sync builds 00 - Task List, 00 - Kanban Board and 00 - Weekly Board in the notebooks ticked here. A task's home is the nearest ticked notebook at or above it; it also shows in ticked notebooks above with Include sub-notebooks on. Edit text, owner and due in the home notes. Separate from Notebook colors.</p>
+    <p class="sample" id="kvstatus"></p>
+    <p class="sample kvwarn" id="kvmsg" role="status"></p>
+    <div class="kvhead" aria-hidden="true"><span>Notebook</span><span>Task List</span><span>Kanban</span><span>Weekly</span><span>Include sub-notebooks</span></div>
+    <div id="kvlist"></div>
+    <p class="sample kvwarn" id="kvwarn"></p>
   </section>
 </div>
 
