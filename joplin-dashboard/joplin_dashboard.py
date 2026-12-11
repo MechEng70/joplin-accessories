@@ -412,6 +412,7 @@ def extract_tasks(notes, folders):
             "note_title": note.get("title", ""),
             "root_id":    chain[0]["id"] if chain else "",
             "path_ids":   [f["id"] for f in chain],
+            "path_titles": [f["title"] for f in chain],
             "path":       " / ".join(f["title"] for f in chain),
         }
         if note.get("is_todo"):
@@ -671,6 +672,9 @@ def build_tasks(tasks, notebooks, enabled_ids, today, snapshot_checked, aliases=
             "notebook_id":    task["root_id"],
             "notebook_name":  nb.get("name", "Other"),
             "notebook_path":  task["path"] or nb.get("name", "Other"),
+            # Root first, down to the notebook the task sits in (Tasks > Notebook subgroups, sub-notebook chips).
+            "notebook_path_ids":    list(task.get("path_ids") or ([task["root_id"]] if task.get("root_id") else [])),
+            "notebook_path_titles": list(task.get("path_titles") or [nb.get("name", "Other")]),
             "notebook_color": nb.get("color", "#888780"),
             "owners":         te.apply_aliases(te.normalize_owners(tp.extract_owners(task["text"])), aliases),
         })

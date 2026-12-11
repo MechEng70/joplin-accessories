@@ -32,7 +32,7 @@
   const S = {
     data: null, tasks: [], error: null, loading: false, lastLoad: 0,
     today: parse(iso(new Date())), tz: undefined,
-    owner: ME, nb: null,
+    owner: ME, nb: null, sub: null,   // sub: a sub-notebook below nb (second chip row), its whole subtree
     view: 'today', mbucket: null, wk: null,
     dragging: false, dirty: false,
     selecting: false, sel: new Set(), q: '',
@@ -68,7 +68,7 @@
 
   // The one filter behind every view and every chip count (see Logic.filterTasks).
   function filtered(ignoreOwner) {
-    return L.filterTasks(S.tasks, { owner: ignoreOwner ? null : S.owner, nb: S.nb, hideDone: P.hide });
+    return L.filterTasks(S.tasks, { owner: ignoreOwner ? null : S.owner, nb: S.nb, sub: S.sub, hideDone: P.hide });
   }
   // What the current view lists: the filters, plus the search box on Tasks. Select mode and Assign all use it.
   const visible = () => (S.view === 'tasks' ? L.searchTasks(filtered(), S.q) : filtered());
@@ -701,19 +701,32 @@
   // ── Tasks ──────────────────────────────────────────────────────────────────
   // Every open task for the current filters, in sections. Group by and which sections are folded are kept per device.
   const tkGroup = () => L.taskGroup(P);
-  const tkClosed = (id) => (P.tkClosed || []).includes(id);
+  const tkClosed = (id) => L.closedList(P.tkClosed).includes(id);
+  const tkCards = (tasks) => `<div class="list tkl">${tasks.map((t) => cardHTML(t, false, true, false, true)).join('')}</div>`;
+  const tkOverdue = (n) => (n ? ` <span class="od">(${n} overdue)</span>` : '');
+  // Tasks > Notebook: subgroups inside a root section; a root with one subgroup lists its cards directly.
+  function tkSubs(sec) {
+    if (!sec.subs || sec.subs.length < 2) return tkCards(sec.tasks);
+    return sec.subs.map((g) => {
+      const id = L.subSectionId(sec.key, g.key), shut = tkClosed(id);
+      return `<div class="tksub${shut ? '' : ' open'}">
+        <h3 class="tkh"><button class="tkt tkst" data-tk="${esc(id)}" aria-expanded="${!shut}"><span class="tkn1">${esc(g.name)}</span><span class="tkc num">${g.count}${tkOverdue(g.overdue)}</span></button></h3>
+        ${shut ? '' : tkCards(g.tasks)}
+      </div>`;
+    }).join('');
+  }
   function renderTasks() {
     const group = tkGroup();
     document.querySelectorAll('#tkGroup button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tkg === group));
-    const m = L.tasksModel(S.tasks, S.today, { group, owner: S.owner, nb: S.nb, q: S.q, me: ME, hideDone: P.hide });
+    const m = L.tasksModel(S.tasks, S.today, { group, owner: S.owner, nb: S.nb, sub: S.sub, q: S.q, me: ME, hideDone: P.hide });
     $('tkCount').textContent = plural(m.total, 'open task');
     $('tkList').innerHTML = m.sections.map((sec) => {
       const id = L.sectionId(group, sec.key), shut = tkClosed(id);
       const dot = group === 'notebook' ? `<span class="dot" style="background:${esc(sec.color || NB_DEFAULT_COLOR)}"></span>` : group === 'person' ? avatar(sec.name) : '';
-      const od = sec.overdue && !(group === 'due' && sec.key === 'overdue') ? ` <span class="od">(${sec.overdue} overdue)</span>` : '';
+      const od = !(group === 'due' && sec.key === 'overdue') ? tkOverdue(sec.overdue) : '';
       return `<section class="tk${shut ? '' : ' open'}${sec.key === 'overdue' && group === 'due' ? ' over' : ''}">
         <h2 class="tkh"><button class="tkt" data-tk="${esc(id)}" aria-expanded="${!shut}">${dot}<span class="tkn1">${esc(sec.name)}</span><span class="tkc num">${sec.count}${od}</span></button></h2>
-        ${shut ? '' : `<div class="list tkl">${sec.tasks.map((t) => cardHTML(t, false, true, false, true)).join('')}</div>`}
+        ${shut ? '' : group === 'notebook' ? tkSubs(sec) : tkCards(sec.tasks)}
       </section>`;
     }).join('') || `<div class="empty">${S.q.trim() ? 'No task matches that search.' : 'No open tasks for these filters.'}</div>`;
   }
@@ -1103,6 +1116,12 @@
       nbs.map(([id, n]) => `<option value="${esc(id)}" ${S.nb === id ? 'selected' : ''}>${esc(n.name)}</option>`).join('');
     const cur = S.nb && S.data.notebooks[S.nb];
     $('mNb').style.boxShadow = cur ? `inset 4px 0 0 ${cur.color}` : '';
+    // Second row: the picked root's sub-notebooks with open tasks for the person filter.
+    const subs = L.subChips(S.tasks, S.nb, S.owner, S.sub);
+    $('subnbs').hidden = !subs.length;
+    $('subnbs').setAttribute('aria-label', cur ? `Sub-notebooks of ${cur.name}` : 'Sub-notebooks');
+    $('subnbs').innerHTML = subs.length ? `<button class="chip" data-sub="" aria-pressed="${!S.sub}">All of ${esc(cur ? cur.name : 'this notebook')}</button>` +
+      subs.map((c) => `<button class="chip" data-sub="${esc(c.id)}" aria-pressed="${S.sub === c.id}">${esc(c.label)}${cnt(c.count)}</button>`).join('') : '';
   }
 
   // "Katie Pitz · 8 open, 2 overdue" above Today and Board when a person is selected.
@@ -1129,6 +1148,7 @@
   function render() {
     if (S.dragging) { S.dirty = true; return; }
     S.dirty = false;
+    if (S.sub && !(S.nb && S.tasks.some((t) => t.notebook_id === S.nb && (t.notebook_path_ids || []).includes(S.sub)))) S.sub = null;
     const y = window.scrollY;
     renderHeader();
     renderFilters();
@@ -1480,7 +1500,9 @@
     const ow = e.target.closest('[data-owner]');
     if (ow) { S.owner = ow.dataset.owner === '*' ? null : ow.dataset.owner; return render(); }
     const nb = e.target.closest('[data-nb]');
-    if (nb) { S.nb = nb.dataset.nb || null; return render(); }
+    if (nb) { const v = nb.dataset.nb || null; if (v !== S.nb) S.sub = null; S.nb = v; return render(); }
+    const sb = e.target.closest('[data-sub]');
+    if (sb) { S.sub = sb.dataset.sub || null; return render(); }
     if (e.target.closest('[data-bulk]')) {
       const list = open(filtered().filter((t) => bucketOf(t) === 'overdue'));
       return change(list.map((task) => ({ task, op: 'due', due: iso(add(S.today, 1)) })), 'Overdue moved to tomorrow');
@@ -1505,7 +1527,7 @@
 
   $('owners').addEventListener('change', (e) => { if (e.target.id === 'moreOwner' && e.target.value) { S.owner = e.target.value; render(); } });
   $('mOwner').onchange = (e) => { S.owner = e.target.value === '*' ? null : e.target.value; render(); };
-  $('mNb').onchange = (e) => { S.nb = e.target.value || null; render(); };
+  $('mNb').onchange = (e) => { const v = e.target.value || null; if (v !== S.nb) S.sub = null; S.nb = v; render(); };
 
   // Board: jump to a date's week (never before the current week)
   $('btool').addEventListener('change', (e) => {

@@ -8,6 +8,7 @@
 //   - Settings and every sheet scroll inside themselves at 360x780 with overflowing content, page behind locked
 //   - phone header: title not cut, sync status on one line, at 360px
 //   - notebook sheet: a demoted root shows only as a sub-notebook; roots collapse, and stay open across a reload
+//   - Tasks > Notebook: sub-notebook subgroups that fold and stay folded; sub-notebook chips drill down, no overflow
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
@@ -29,7 +30,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
 
-function stubJoplin(port, folders = [{ id: 'f1', title: 'Alpha', parent_id: '' }]) {
+function stubJoplin(port, folders = [{ id: 'f1', title: 'Alpha', parent_id: '' }], extraNotes = []) {
   const lines = [
     `- [ ] overdue one (Owner: Jason, due: ${day(-2)}) <!-- tid:a00001 -->`,
     `- [ ] due today (Owner: Jason, due: ${day(0)}) <!-- tid:a00002 -->`,
@@ -48,7 +49,7 @@ function stubJoplin(port, folders = [{ id: 'f1', title: 'Alpha', parent_id: '' }
       return;
     }
     if (u === '/folders') return res.end(JSON.stringify({ items: folders, has_more: false }));
-    if (u === '/notes') return res.end(JSON.stringify({ items: [note()], has_more: false }));
+    if (u === '/notes') return res.end(JSON.stringify({ items: [note(), ...extraNotes.map((n) => ({ is_todo: 0, ...n }))], has_more: false }));
     if (u === '/notes/n1') return res.end(JSON.stringify(note()));
     res.end('{}');
   });
@@ -116,13 +117,13 @@ async function cdpPage(cport) {
   return page;
 }
 
-async function withApp(fn, { key = KEY, title = 'fractional MedTech', folders, notebooks = {} } = {}) {
+async function withApp(fn, { key = KEY, title = 'fractional MedTech', folders, notebooks = {}, notes = [] } = {}) {
   const [jport, dport, cport] = [await freePort(), await freePort(), await freePort()];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dash-touch-'));
   fs.writeFileSync(path.join(tmp, 'settings.json'), JSON.stringify({ notebooks, branding: { title, subtitle: '' } }));
   fs.mkdirSync(path.join(tmp, 'shared'));
   fs.writeFileSync(path.join(tmp, 'shared', 'last-sync.json'), JSON.stringify({ started_at: new Date(Date.now() - 4000).toISOString(), finished_at: new Date().toISOString(), reason: 'timer', ok: true, fetched: 0, updated: 0 }));
-  const stub = await stubJoplin(jport, folders);
+  const stub = await stubJoplin(jport, folders, notes);
   const app = spawn(PY, ['joplin_dashboard.py'], {
     cwd: ROOT, stdio: 'ignore',
     env: { ...process.env, JOPLIN_TOKEN: 'x', JOPLIN_URL: `http://127.0.0.1:${jport}`, PORT: String(dport), BIND_HOST: '127.0.0.1', DASHBOARD_KEY: key,
@@ -482,4 +483,83 @@ test('notebook sheet at 360x780: PapEasy only under 99 Past Engagements, collaps
     await openSheet();
     assert.strictEqual(await page.ev(`document.querySelector('${disc}').getAttribute('aria-expanded')`), 'false', 'closed after reload');
   }, { folders, notebooks });
+});
+
+test('Tasks > Notebook at 360x780: Teaching shows MSM and UGA subgroups, folds survive a reload, chips drill down', OPTS, async () => {
+  const folders = [
+    { id: 'f1', title: 'Alpha', parent_id: '' },
+    { id: 'teach', title: 'Teaching', parent_id: '' },
+    { id: 'msm', title: 'MSM - MSBT', parent_id: 'teach' },
+    { id: 'msbt', title: 'MSBT', parent_id: 'msm' },
+    { id: 'uga', title: 'UGA', parent_id: 'teach' },
+  ];
+  const notes = [
+    { id: 'tn0', title: 'Teaching root', parent_id: 'teach', body: '- [ ] teach root task (Owner: Jason) <!-- tid:t00001 -->\n' },
+    { id: 'tn1', title: 'MSBT', parent_id: 'msbt', body: '- [ ] msbt one (Owner: Jason) <!-- tid:t00002 -->\n- [ ] msbt two (Owner: Jason) <!-- tid:t00003 -->\n' },
+    { id: 'tn2', title: 'UGA', parent_id: 'uga', body: '- [ ] uga one (Owner: Jason) <!-- tid:t00004 -->\n' },
+  ];
+  await withApp(async ({ page, base }) => {
+    const subHeads = 'JSON.stringify([...document.querySelectorAll("#tkList .tksub .tkst")].map((b) => [b.dataset.tk, b.querySelector(".tkn1").textContent, b.querySelector(".tkc").textContent.trim(), b.getAttribute("aria-expanded")]))';
+    const noSideways = '(() => document.documentElement.scrollWidth <= innerWidth)()';
+    const showTasks = async () => {
+      await page.go(`${base}/#tasks`);
+      await page.until('!!document.querySelector("#tkList .card[data-id=t00002]") || !!document.querySelector("#tkList [data-tk^=notebook]")');
+    };
+    await page.size(360, 780);
+    await page.go(`${base}/login?key=${KEY}`);
+    await showTasks();
+    await page.tap('#tkGroup [data-tkg=notebook]');
+    await page.until('!!document.querySelector("#tkList .tksub")');
+    assert.deepStrictEqual(JSON.parse(await page.ev(subHeads)), [
+      ['notebook:teach/teach', 'Teaching', '1', 'true'],
+      ['notebook:teach/msbt', 'MSM - MSBT / MSBT', '2', 'true'],
+      ['notebook:teach/uga', 'UGA', '1', 'true'],
+    ]);
+    assert.strictEqual(await page.ev('document.querySelector("#tkList [data-tk=\'notebook:teach\'] .tkc").textContent.trim()'), '4', 'root total');
+    assert.strictEqual(await page.ev('!!document.querySelector("#tkList [data-tk=\'notebook:f1\']").closest("section").querySelector(".tksub")'), false, 'one subgroup: no subgroup header');
+    const h = await page.ev('document.querySelector("#tkList .tkst").getBoundingClientRect().height');
+    assert.ok(h >= 44, `subgroup header height ${h}`);
+    assert.strictEqual(await page.ev(noSideways), true, 'no sideways scroll with subgroups');
+    // Fold UGA, then reload: still folded, the others open.
+    await page.tap('#tkList [data-tk="notebook:teach/uga"]');
+    await page.until('document.querySelector("#tkList [data-tk=\'notebook:teach/uga\']").getAttribute("aria-expanded") === "false"');
+    assert.strictEqual(await page.ev('!!document.querySelector("#tkList .card[data-id=t00004]")'), false, 'folded subgroup hides its cards');
+    await showTasks();
+    await page.until('!!document.querySelector("#tkList .tksub")');
+    assert.deepStrictEqual(JSON.parse(await page.ev(subHeads)).map((r) => r[3]), ['true', 'true', 'false'], 'fold kept after reload');
+    // Chip drill-down: pick Teaching in the phone notebook menu, then a sub-notebook chip.
+    await page.ev('(() => { const s = document.getElementById("mNb"); s.value = "teach"; s.dispatchEvent(new Event("change")); })()');
+    await page.until('!document.getElementById("subnbs").hidden');
+    const chips = 'JSON.stringify([...document.querySelectorAll("#subnbs .chip")].map((c) => [c.dataset.sub, c.textContent.replace(/\\s+/g, " ").trim(), c.getAttribute("aria-pressed")]))';
+    assert.deepStrictEqual(JSON.parse(await page.ev(chips)), [
+      ['', 'All of Teaching', 'true'],
+      ['msm', 'MSM - MSBT 2', 'false'],
+      ['msbt', 'MSM - MSBT / MSBT 2', 'false'],
+      ['uga', 'UGA 1', 'false'],
+    ]);
+    const tall = await page.ev('Math.min(...[...document.querySelectorAll("#subnbs .chip")].map((c) => c.getBoundingClientRect().height))');
+    assert.ok(tall >= 44, `chip height ${tall}`);
+    assert.strictEqual(await page.ev(noSideways), true, 'no sideways scroll with the chip row');
+    await page.tap('#subnbs [data-sub=msm]');
+    await page.until('document.getElementById("tkCount").textContent === "2 open tasks"');
+    assert.strictEqual(await page.ev('document.querySelector("#subnbs [data-sub=msm]").getAttribute("aria-pressed")'), 'true');
+    await page.tap('#subnbs [data-sub=""]');
+    await page.until('document.getElementById("tkCount").textContent === "4 open tasks"');
+    // All notebooks clears both rows.
+    await page.ev('(() => { const s = document.getElementById("mNb"); s.value = ""; s.dispatchEvent(new Event("change")); })()');
+    await page.until('document.getElementById("subnbs").hidden');
+    // Desktop: root chip, then a sub-notebook chip; All clears both rows.
+    await page.size(1200, 900);
+    await sleep(300);
+    await page.tap('#clients [data-nb=teach]');
+    await page.until('!document.getElementById("subnbs").hidden');
+    await page.tap('#subnbs [data-sub=uga]');
+    await page.until('document.getElementById("tkCount").textContent === "1 open task"');
+    await page.tap('#clients [data-nb=""]');
+    await page.until('document.getElementById("subnbs").hidden');
+    assert.strictEqual(await page.ev('document.querySelector("#clients [data-nb=\'\']").getAttribute("aria-pressed")'), 'true');
+    await page.tap('#clients [data-nb=teach]');
+    await page.until('!document.getElementById("subnbs").hidden');
+    assert.strictEqual(await page.ev('document.querySelector("#subnbs [data-sub=\'\']").getAttribute("aria-pressed")'), 'true', 'sub choice cleared by All');
+  }, { folders, notes });
 });

@@ -2028,3 +2028,88 @@ test('mergeCalendarLists: shown rows set or clear their entry, hidden notebooks 
   assert.deepEqual(saved, { a: ['old'], pap: ['papeasy'], gone: ['x'] }); // not mutated
   assert.deepEqual(L.mergeCalendarLists(undefined, [], {}), {});
 });
+
+// ── v2.3.8: Tasks > Notebook subgroups and sub-notebook chips ────────────────
+const TEACH = (id, title, path, extra) => ({
+  id, title, done: false, due: null, owners: ['Jason'], notebook_id: 'teach', notebook_name: 'Teaching', notebook_color: '#111111',
+  notebook_path_ids: path.map((p) => p[0]), notebook_path_titles: path.map((p) => p[1]), ...extra,
+});
+const T_ROOT = ['teach', 'Teaching'], T_MSM = ['msm', 'MSM - MSBT'], T_MSBT = ['msbt', 'MSBT'], T_UGA = ['uga', 'UGA'];
+const teachTasks = () => [
+  TEACH('r1', 'root one', [T_ROOT]),
+  TEACH('m1', 'msm one', [T_ROOT, T_MSM], { owners: ['Katie'] }),
+  TEACH('b1', 'msbt one', [T_ROOT, T_MSM, T_MSBT], { due: '2026-12-01' }),
+  TEACH('b2', 'msbt two', [T_ROOT, T_MSM, T_MSBT]),
+  TEACH('u1', 'uga one', [T_ROOT, T_UGA]),
+  TEACH('u2', 'uga done', [T_ROOT, T_UGA], { done: true }),
+  { id: 'w1', title: 'work one', done: false, due: null, owners: ['Jason'], notebook_id: 'work', notebook_name: 'Work', notebook_path_ids: ['work'], notebook_path_titles: ['Work'] },
+];
+const TDAY = new Date(2026, 11, 10);
+
+test('tasksModel notebook: root section with total, then subgroups: root first, then paths below the root', () => {
+  const m = L.tasksModel(teachTasks(), TDAY, { group: 'notebook' });
+  assert.deepEqual(m.sections.map((s) => [s.key, s.name, s.count]), [['teach', 'Teaching', 5], ['work', 'Work', 1]]);
+  const teach = m.sections[0];
+  assert.deepEqual(teach.subs.map((g) => [g.key, g.name, g.count]), [
+    ['teach', 'Teaching', 1],
+    ['msm', 'MSM - MSBT', 1],
+    ['msbt', 'MSM - MSBT / MSBT', 2],
+    ['uga', 'UGA', 1],
+  ]);
+  assert.equal(teach.subs[2].overdue, 1);
+  assert.deepEqual(teach.subs[2].tasks.map((t) => t.id), ['b1', 'b2']); // oldest due first
+  assert.equal(teach.subs.reduce((a, g) => a + g.count, 0), teach.count);
+});
+
+test('tasksModel notebook: a root with one subgroup, and old tasks without path fields', () => {
+  const m = L.tasksModel(teachTasks(), TDAY, { group: 'notebook' });
+  assert.deepEqual(m.sections[1].subs.map((g) => [g.key, g.name, g.direct]), [['work', 'Work', true]]);
+  const old = [{ id: 'x', title: 'x', done: false, owners: [], notebook_id: 'r', notebook_name: 'R' }];
+  assert.deepEqual(L.tasksModel(old, TDAY, { group: 'notebook' }).sections[0].subs.map((g) => [g.key, g.name]), [['r', 'R']]);
+  // Due and Person groupings get no subs.
+  assert.equal(L.tasksModel(teachTasks(), TDAY, { group: 'due' }).sections[0].subs, undefined);
+});
+
+test('tasksModel notebook: subgroups follow the owner, search and sub-notebook filters', () => {
+  const katie = L.tasksModel(teachTasks(), TDAY, { group: 'notebook', owner: 'Katie' });
+  assert.deepEqual(katie.sections.map((s) => [s.key, s.count, s.subs.length]), [['teach', 1, 1]]);
+  const sub = L.tasksModel(teachTasks(), TDAY, { group: 'notebook', nb: 'teach', sub: 'msm' });
+  assert.equal(sub.total, 3);
+  assert.deepEqual(sub.sections[0].subs.map((g) => g.key), ['msm', 'msbt']);
+});
+
+test('filterTasks: sub matches the whole subtree, together with root and owner', () => {
+  const ids = (f) => L.filterTasks(teachTasks(), f).map((t) => t.id).sort();
+  assert.deepEqual(ids({ nb: 'teach', sub: 'msm' }), ['b1', 'b2', 'm1']);
+  assert.deepEqual(ids({ nb: 'teach', sub: 'msbt' }), ['b1', 'b2']);
+  assert.deepEqual(ids({ nb: 'teach', sub: 'msm', owner: 'Katie' }), ['m1']);
+  assert.deepEqual(ids({ nb: 'teach', sub: 'uga', hideDone: true }), ['u1']);
+  assert.deepEqual(ids({ nb: 'teach' }).length, 6);
+});
+
+test('subChips: every level below the root with open tasks for the owner, in path order, with counts', () => {
+  assert.deepEqual(L.subChips(teachTasks(), 'teach', null, null), [
+    { id: 'msm', label: 'MSM - MSBT', count: 3 },
+    { id: 'msbt', label: 'MSM - MSBT / MSBT', count: 2 },
+    { id: 'uga', label: 'UGA', count: 1 }, // the done UGA task is not counted
+  ]);
+  assert.deepEqual(L.subChips(teachTasks(), 'teach', 'Katie', null), [{ id: 'msm', label: 'MSM - MSBT', count: 1 }]);
+  // The selected chip stays, at 0, when the owner filter empties it; unknown selections do not appear.
+  assert.deepEqual(L.subChips(teachTasks(), 'teach', 'Katie', 'uga').map((c) => [c.id, c.count]), [['msm', 1], ['uga', 0]]);
+  assert.deepEqual(L.subChips(teachTasks(), 'teach', 'Katie', 'nope').map((c) => c.id), ['msm']);
+  assert.deepEqual(L.subChips(teachTasks(), 'work', null, null), []);
+  assert.deepEqual(L.subChips(teachTasks(), null, null, null), []);
+});
+
+test('closedList / toggleClosed / subSectionId: saved fold state survives bad storage', () => {
+  assert.deepEqual(L.closedList(undefined), []);
+  assert.deepEqual(L.closedList('notebook:teach'), []); // a string must not match by substring
+  assert.deepEqual(L.closedList({ a: 1 }), []);
+  assert.deepEqual(L.closedList(['due:today', 7, null, 'notebook:teach']), ['due:today', 'notebook:teach']);
+  assert.equal(L.subSectionId('teach', 'msbt'), 'notebook:teach/msbt');
+  let c = L.toggleClosed('junk', L.subSectionId('teach', 'msbt'));
+  assert.deepEqual(c, ['notebook:teach/msbt']);
+  c = L.toggleClosed(c, 'notebook:teach');
+  c = L.toggleClosed(c, 'notebook:teach/msbt');
+  assert.deepEqual(c, ['notebook:teach']);
+});

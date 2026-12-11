@@ -140,14 +140,63 @@
 
   const byDue = (a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.title.localeCompare(b.title);
 
-  // The one filter every view and every chip count uses. f: {owner, nb, hideDone}.
-  // owner null or '' means Everyone. A task with several owners matches each of them.
+  // The one filter every view and every chip count uses. f: {owner, nb, sub, hideDone}.
+  // owner null or '' means Everyone. A task with several owners matches each of them. nb is a root notebook;
+  // sub is a sub-notebook below it and matches its whole subtree (the ID is anywhere on the task's path).
   function filterTasks(tasks, f) {
     f = f || {};
     return tasks.filter((t) =>
       (!f.owner || (t.owners || ['Unassigned']).includes(f.owner)) &&
       (!f.nb || t.notebook_id === f.nb) &&
+      (!f.sub || (t.notebook_path_ids || []).includes(f.sub)) &&
       !(f.hideDone && t.done)).sort(byDue);
+  }
+
+  // Notebook paths below the root, compared segment by segment (so "A / B" sorts right after "A").
+  function pathCmp(a, b) {
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      const c = a[i].localeCompare(b[i], undefined, { sensitivity: 'base' });
+      if (c) return c;
+    }
+    return a.length - b.length;
+  }
+  const pathIds = (t) => (t.notebook_path_ids && t.notebook_path_ids.length ? t.notebook_path_ids : [t.notebook_id || '']);
+  const pathTitles = (t) => (t.notebook_path_titles && t.notebook_path_titles.length ? t.notebook_path_titles : [t.notebook_name || 'No notebook']);
+
+  // Second chip row once a root chip is picked: every sub-notebook below the root (any depth) with open tasks in
+  // its subtree for the owner filter, labelled with the path below the root, in path order. The selected one
+  // stays with a count of 0 when the owner filter empties it. Only notebooks seen on tasks appear, and hidden
+  // notebooks never send tasks, so they never get a chip. [{id, label, count}]
+  function subChips(tasks, rootId, owner, selected) {
+    if (!rootId) return [];
+    const under = (tasks || []).filter((t) => t.notebook_id === rootId);
+    const info = new Map();
+    for (const t of under) {
+      const ids = pathIds(t), titles = pathTitles(t);
+      ids.forEach((id, i) => { if (i > 0 && !info.has(id)) info.set(id, { id, titles: titles.slice(1, i + 1), count: 0 }); });
+    }
+    for (const t of filterTasks(under, { owner })) {
+      if (t.done) continue;
+      pathIds(t).forEach((id, i) => { if (i > 0) info.get(id).count++; });
+    }
+    return [...info.values()].filter((c) => c.count > 0 || c.id === selected)
+      .sort((a, b) => pathCmp(a.titles, b.titles))
+      .map((c) => ({ id: c.id, label: c.titles.join(' / '), count: c.count }));
+  }
+
+  // Tasks > Notebook subgroups for one root section: tasks directly in the root first (labelled with the root),
+  // then one per notebook a task sits in, labelled with its path below the root, in path order.
+  function nbSubgroups(tasks, rootName, todayIso) {
+    const subs = new Map();
+    for (const t of tasks) {
+      const ids = pathIds(t), titles = pathTitles(t), direct = ids.length < 2;
+      const key = direct ? ids[0] : ids[ids.length - 1];
+      if (!subs.has(key)) subs.set(key, { key, name: direct ? rootName : titles.slice(1).join(' / '), titles: direct ? [] : titles.slice(1), direct, tasks: [] });
+      subs.get(key).tasks.push(t);
+    }
+    return [...subs.values()]
+      .sort((a, b) => (b.direct - a.direct) || pathCmp(a.titles, b.titles))
+      .map((g) => ({ key: g.key, name: g.name, direct: g.direct, tasks: g.tasks.slice().sort(byDue), count: g.tasks.length, overdue: g.tasks.filter((t) => t.due && t.due < todayIso).length }));
   }
 
   // Open tasks by Board column key. Every open task is in exactly one.
@@ -733,14 +782,14 @@
   // {total, sections: [{key, name, color, count, overdue, tasks}]}. total counts each task once. Sections
   // with no tasks are left out. Every list is oldest due first, no date last, then by title.
   //   due:      Overdue, Today, This week, Later, No date.
-  //   notebook: one per notebook, A to Z.
+  //   notebook: one per root notebook, A to Z, each with subs (see nbSubgroups).
   //   person:   one per owner, `me` first then A to Z. A shared task is under each named owner. With an
   //             owner chip picked, only that person's section.
-  // o: {group, owner, nb, q, me, hideDone}.
+  // o: {group, owner, nb, sub, q, me, hideDone}.
   function tasksModel(tasks, today, o) {
     o = o || {};
     const todayIso = iso(today);
-    const list = searchTasks(filterTasks(tasks, { owner: o.owner, nb: o.nb, hideDone: o.hideDone }).filter((t) => !t.done), o.q);
+    const list = searchTasks(filterTasks(tasks, { owner: o.owner, nb: o.nb, sub: o.sub, hideDone: o.hideDone }).filter((t) => !t.done), o.q);
     const secs = new Map();
     const put = (key, name, color, t) => {
       if (!secs.has(key)) secs.set(key, { key, name, color, tasks: [] });
@@ -758,12 +807,17 @@
     else if (group === 'notebook') out.sort(az);
     else out.sort((a, b) => ((b.key === o.me) - (a.key === o.me)) || az(a, b));
     out = out.map((s) => ({ ...s, tasks: s.tasks.slice().sort(byDue), count: s.tasks.length, overdue: s.tasks.filter((t) => t.due && t.due < todayIso).length }));
+    if (group === 'notebook') out = out.map((s) => ({ ...s, subs: nbSubgroups(s.tasks, s.name, todayIso) }));
     return { total: list.length, sections: out };
   }
 
   // Collapsed sections, kept per device as ids "group:key". Returns the new list.
   const sectionId = (group, key) => group + ':' + key;
-  const toggleClosed = (closed, id) => { const l = Array.isArray(closed) ? closed : []; return l.includes(id) ? l.filter((x) => x !== id) : [...l, id]; };
+  // Saved list as read from storage: anything but a list of strings reads as nothing folded.
+  const closedList = (raw) => (Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : []);
+  const toggleClosed = (closed, id) => { const l = closedList(closed); return l.includes(id) ? l.filter((x) => x !== id) : [...l, id]; };
+  // Tasks > Notebook subgroup fold id, under its root's section id.
+  const subSectionId = (rootKey, subKey) => sectionId('notebook', rootKey) + '/' + subKey;
 
   // "Assign all shown to…" in the Unassigned view: live when something can be assigned, else disabled.
   function bulkButton(tasks) {
@@ -1177,7 +1231,7 @@
     return { prefs, changed };
   }
 
-  const api = { notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
