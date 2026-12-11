@@ -182,6 +182,16 @@ first.
   `/shared/task-sync-status.json`. No new env variables; `/shared` is the mount the dashboard already has.
 - Extra smoke check after the deploy: Settings > Kanban configuration opens and lists the notebook tree. Before Task
   Sync runs on the server it says it has not written its configuration yet.
+## v2.4.1 notes: phone swipe survives a reload mid-gesture (not deployed; tagged v2.4.1-pre for review)
+
+- Bug (all versions with card swipes, exposed 2026-12-11 by frequent server syncs): a reload that re-rendered the list
+  while a finger was on a card replaced the card under the finger. Touch events stay on the removed node, so the swipe
+  handlers never saw the rest of the gesture: no Done edge, no Done, no Undo, no error.
+- Fix (`static/app.js`): while a finger is on a card, `render()` waits (like during a drag) and draws on release;
+  `touchcancel` now resets the card; a 10 s cap means a lost touchend can never block drawing for good. No server change.
+- Extra smoke check (phone): with Sync now pressed (or right after a Task Sync pass), swipe a ZZ card right: Done edge,
+  Undo, Undo restores, a second swipe works.
+
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 
 Built 2026-12-09, waits for Jason's OK. Two containers change: `joplin` (headless Joplin) gets the new sync loop and a

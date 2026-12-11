@@ -34,13 +34,15 @@
     today: parse(iso(new Date())), tz: undefined,
     owner: ME, nb: null, sub: null,   // sub: a sub-notebook below nb (second chip row), its whole subtree
     view: 'today', mbucket: null, wk: null,
-    dragging: false, dirty: false,
+    dragging: false, dirty: false, touching: false, touchAt: 0,
     selecting: false, sel: new Set(), q: '',
     access: null,    // write access as the server last stated it (null: not known yet); see Logic.accessFrom
     session: null,   // /api/status: access, Joplin host, calendar source; answers in milliseconds
   };
   S.wk = monday(S.today);
   const canWrite = () => S.access === true;
+  const GESTURE_CAP_MS = 10000;
+  const cardGesture = () => !!S.touching && Date.now() - S.touchAt < GESTURE_CAP_MS;
   const readOnly = () => S.access === false;
 
   // Per-device choices. Notebook settings and colors stay on the server (settings.json).
@@ -1146,7 +1148,8 @@
 
   // Never scrolls the page: the scroll position is put back after every redraw.
   function render() {
-    if (S.dragging) { S.dirty = true; return; }
+    // Never redraw under a finger: a card swipe (S.touching) or a drag waits, and draws on release.
+    if (S.dragging || cardGesture()) { S.dirty = true; return; }
     S.dirty = false;
     if (S.sub && !(S.nb && S.tasks.some((t) => t.notebook_id === S.nb && (t.notebook_path_ids || []).includes(S.sub)))) S.sub = null;
     const y = window.scrollY;
@@ -2127,31 +2130,39 @@
 
   // ── Card swipe (phone): right = Done, left = Defer sheet. Done has the amber undo; Defer opens the date menu. ──
   // Swipes that start on a card belong to the card; columns change with the pills, the tabs or a swipe elsewhere.
+  // While a finger is on a card, render() waits (see cardGesture): a redraw would replace the card under the finger,
+  // and touch events stay on the removed node, so the swipe would never finish. A reload that lands mid-swipe (the
+  // server synced) draws when the finger lifts. The cap keeps a lost touchend from ever blocking drawing for good.
   let cs = null;
+  function endGesture() {
+    if (cs) { cs.card.style.transform = ''; delete cs.card.dataset.sw; }
+    cs = null;
+    S.touching = false;
+  }
   document.addEventListener('touchstart', (e) => {
     const card = e.target.closest('.card');
-    cs = null;
+    endGesture();
     if (!card || card.classList.contains('done') || S.selecting || !isPhone() || e.touches.length !== 1 || e.target.closest('button,a,input')) return;
     cs = { card, x: e.touches[0].clientX, y: e.touches[0].clientY, on: false };
+    S.touching = true; S.touchAt = Date.now();
   }, { passive: true });
   document.addEventListener('touchmove', (e) => {
     if (!cs) return;
     const dx = e.touches[0].clientX - cs.x, dy = e.touches[0].clientY - cs.y;
-    if (!cs.on && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { cs = null; return; }   // a scroll, not a swipe
+    if (!cs.on && Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { endGesture(); if (S.dirty) render(); return; }   // a scroll, not a swipe
     if (Math.abs(dx) > 14) { cs.on = true; cs.card.style.transform = `translateX(${Math.max(-90, Math.min(90, dx * 0.6))}px)`; cs.card.dataset.sw = dx > 0 ? 'done' : 'defer'; }
   }, { passive: true });
   document.addEventListener('touchend', (e) => {
     if (!cs) return;
     const { card } = cs, dx = e.changedTouches[0].clientX - cs.x, was = cs.on;
-    cs = null;
-    card.style.transform = ''; delete card.dataset.sw;
-    if (!was || Math.abs(dx) < 90) return;
-    const t = S.tasks.find((x) => x.id === card.dataset.id);
-    if (!t) return;
-    if (!canWrite()) return note('Read-only: log in to edit', true);
-    if (dx > 0) change([{ task: t, op: 'done' }], 'Marked done');
-    else openMenu([t], card);
+    endGesture();
+    const t = was && Math.abs(dx) >= 90 ? S.tasks.find((x) => x.id === card.dataset.id) : null;
+    if (!t) { if (S.dirty) render(); return; }
+    if (!canWrite()) { if (S.dirty) render(); return note('Read-only: log in to edit', true); }
+    if (dx > 0) change([{ task: t, op: 'done' }], 'Marked done');   // change() draws, the deferred reload included
+    else { if (S.dirty) render(); openMenu([t], document.querySelector(`.card[data-id="${CSS.escape(t.id)}"]`) || card); }
   }, { passive: true });
+  document.addEventListener('touchcancel', () => { if (!cs) return; endGesture(); if (S.dirty) render(); }, { passive: true });
 
   // ── Swipe (phone) ──────────────────────────────────────────────────────────
   function swipe(dir) { // dir > 0: finger moved left, go forward

@@ -621,3 +621,132 @@ test('360x780: sheet header buttons never overlap or clip (Notebook configuratio
     }
   }, { folders });
 });
+
+// v2.4.1 regression: on the phone a swipe right on a card showed no Done edge, and after one swipe + Undo every
+// later swipe did nothing until a reload. Swipe right must show the Done edge while the finger moves, queue Done with
+// the amber Undo, Undo must put the card back, and a second swipe must still work: on Today, Board and Tasks, with no
+// notebook picked, a root picked and a sub-notebook chip picked.
+test('phone swipe right: Done edge, Undo restores, a second swipe still works (every tab, every chip)', OPTS, async () => {
+  const folders = [
+    { id: 'f1', title: 'Alpha', parent_id: '' },
+    { id: 'zz', title: 'ZZ Test', parent_id: '' },
+    { id: 'zzsub', title: 'ZZ Sub', parent_id: 'zz' },
+  ];
+  const notes = [
+    { id: 'zn1', title: 'ZZ write test', parent_id: 'zz', body: `- [ ] ZZ write test (Owner: Jason, due: ${day(0)}) <!-- tid:z00001 -->\n- [ ] ZZ write test two (Owner: Jason, due: ${day(0)}) <!-- tid:z00002 -->\n` },
+    { id: 'zn2', title: 'ZZ Sub roll-up test', parent_id: 'zzsub', body: `- [ ] ZZ roll-up test (Owner: Jason, due: ${day(0)}) <!-- tid:z00003 -->\n` },
+  ];
+  await withApp(async ({ page, base, stub }) => {
+    // The first card for `id` that is on screen in the open tab, scrolled to the middle; null if none.
+    const spot = (id) => page.ev(`(() => {
+      const c = [...document.querySelectorAll('.card[data-id=${id}]')].find((e) => e.getBoundingClientRect().height > 0 && e.offsetParent);
+      if (!c) return null;
+      c.scrollIntoView({ block: 'center' });
+      const r = c.querySelector('.meta').getBoundingClientRect();
+      return { x: Math.round(Math.min(r.left + 40, innerWidth / 2 - 90)), y: Math.round(r.top + r.height / 2) };
+    })()`);
+    const cardState = (id) => page.ev(`(() => {
+      const c = [...document.querySelectorAll('.card[data-id=${id}]')].find((e) => e.getBoundingClientRect().height > 0 && e.offsetParent);
+      return c ? { done: c.classList.contains('done'), sw: c.dataset.sw || '', tf: c.style.transform } : null;
+    })()`);
+    const pickNb = async (root, sub) => {
+      await page.ev(`(() => { const s = document.getElementById('mNb'); s.value = ${JSON.stringify(root)}; s.dispatchEvent(new Event('change')); })()`);
+      await sleep(250);
+      if (sub) { await page.tap(`#subnbs [data-sub=${sub}]`); await sleep(250); }
+    };
+    const swipeRight = async (id, where) => {
+      const at = await spot(id);
+      assert.ok(at, `${where}: card ${id} not on screen`);
+      await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y }] });
+      let mid = null;
+      for (let i = 1; i <= 6; i++) {
+        await page.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + i * 30, y: at.y }] });
+        await sleep(16);
+        if (i === 5) mid = await cardState(id);
+      }
+      await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      return mid;
+    };
+    await page.size(412, 839);
+    await page.go(`${base}/login?key=${KEY}`);
+    const tabs = [['today', '#today', 'z00001'], ['board', '#board', 'z00002'], ['tasks', '#tasks', 'z00003']];
+    const chips = [['none', '', ''], ['root', 'zz', ''], ['sub', 'zz', 'zzsub']];
+    for (const [tab, hash, id0] of tabs) {
+      for (const [chipName, root, sub] of chips) {
+        // The sub-notebook chip only holds the roll-up task.
+        const id = sub ? 'z00003' : id0;
+        const where = `${tab}/${chipName}`;
+        await page.go(`${base}/${hash}`);
+        await page.until('!!document.querySelector(".card[data-id=z00001]") || !!document.querySelector(".card[data-id=z00003]")');
+        await pickNb(root, sub);
+        for (const round of [1, 2]) {
+          const mid = await swipeRight(id, `${where} swipe ${round}`);
+          assert.ok(mid && mid.sw === 'done' && /translateX\(\d/.test(mid.tf), `${where} swipe ${round}: no Done edge while moving: ${JSON.stringify(mid)}`);
+          await page.until(toast, 3000).catch(() => assert.fail(`${where} swipe ${round}: no Undo after the swipe`));
+          assert.match(await page.ev('document.getElementById("toast").textContent'), /Marked done/, `${where} swipe ${round}: label`);
+          await page.tap('#undo');
+          await page.until(`!(${toast})`, 3000).catch(() => assert.fail(`${where} swipe ${round}: Undo stayed up`));
+          const back = await cardState(id);
+          assert.ok(back && !back.done && !back.sw && !back.tf, `${where} swipe ${round}: card not restored: ${JSON.stringify(back)}`);
+        }
+        await pickNb('', '');
+      }
+    }
+    await sleep(UNDO_WAIT_MS);
+    assert.strictEqual(stub.puts, 0, 'every Done was undone inside the window: nothing written');
+  }, { folders, notes });
+});
+const UNDO_WAIT_MS = 4500;
+
+// v2.4.1 root cause: a reload (the server synced, so the page re-reads Joplin) that re-renders the list while a finger
+// is on a card replaced the card under the finger. Touch events stay on the removed node and never reach the swipe
+// handlers: no Done edge, no Done, no Undo. Seen every few swipes on the phone once syncs got frequent. A reload during
+// a card gesture must wait for the finger to lift; a cancelled gesture (system back gesture, an alert) leaves nothing.
+test('phone swipe right survives a reload mid-gesture; touchcancel leaves nothing behind', OPTS, async () => {
+  await withApp(async ({ page, base, stub }) => {
+    const live = (id) => page.ev(`(() => { const c = document.querySelector('#tkList .card[data-id=${id}]'); return c ? { sw: c.dataset.sw || '', tf: c.style.transform, done: c.classList.contains('done') } : null; })()`);
+    const reloadDone = '!document.getElementById("refresh").classList.contains("spin")';
+    const origBody = stub.body;
+    await page.size(412, 839);
+    await page.go(`${base}/login?key=${KEY}`);
+    await page.go(`${base}/#tasks`);
+    await page.until('!!document.querySelector("#tkList .card[data-id=c00001]")');
+    let added = 0;
+    for (const round of [1, 2]) {
+      const at = await page.ev(`(() => { const c = document.querySelector('#tkList .card[data-id=c00001]'); c.scrollIntoView({ block: 'center' }); const r = c.querySelector('.meta').getBoundingClientRect(); return { x: Math.round(r.left + 20), y: Math.round(r.top + r.height / 2) }; })()`);
+      await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y }] });
+      for (let i = 1; i <= 3; i++) { await page.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + i * 10, y: at.y }] }); await sleep(16); }
+      // The server synced: a new task arrived, and the page re-reads while the finger is still down.
+      added++;
+      stub.body = origBody + `- [ ] added mid swipe ${round} (Owner: Jason, due: ${day(1)}) <!-- tid:m0000${round} -->\n`;
+      await page.ev('document.getElementById("refresh").click()');
+      await page.until(reloadDone, 5000);
+      await sleep(100);
+      for (let i = 4; i <= 14; i++) { await page.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + i * 10, y: at.y }] }); await sleep(16); }
+      const mid = await live('c00001');
+      assert.ok(mid && mid.sw === 'done' && /translateX\(\d/.test(mid.tf), `round ${round}: no Done edge after a reload mid-swipe: ${JSON.stringify(mid)}`);
+      await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.until(toast, 3000).catch(() => assert.fail(`round ${round}: the swipe was lost (no Undo) after a reload mid-swipe`));
+      // The reload that waited for the finger is on screen now.
+      await page.until(`!!document.querySelector("#tkList .card[data-id=m0000${round}]")`, 3000).catch(() => assert.fail(`round ${round}: the deferred reload never drew`));
+      await page.tap('#undo');
+      await page.until(`!(${toast})`, 3000);
+      const back = await live('c00001');
+      assert.ok(back && !back.done && !back.sw && !back.tf, `round ${round}: not restored: ${JSON.stringify(back)}`);
+    }
+    // touchcancel mid-swipe (Android's back gesture, a dialog): the card goes back and nothing stays blocked.
+    const at = await page.ev(`(() => { const c = document.querySelector('#tkList .card[data-id=c00001]'); const r = c.querySelector('.meta').getBoundingClientRect(); return { x: Math.round(r.left + 20), y: Math.round(r.top + r.height / 2) }; })()`);
+    await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y }] });
+    for (let i = 1; i <= 8; i++) { await page.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + i * 15, y: at.y }] }); await sleep(16); }
+    await page.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+    await sleep(150);
+    assert.deepStrictEqual(await live('c00001'), { sw: '', tf: '', done: false }, 'card back after touchcancel');
+    assert.strictEqual(await page.ev(toast), false, 'a cancelled swipe queues nothing');
+    stub.body = origBody + `- [ ] after cancel (Owner: Jason, due: ${day(1)}) <!-- tid:k00001 -->\n`;
+    await page.ev('document.getElementById("refresh").click()');
+    await page.until('!!document.querySelector("#tkList .card[data-id=k00001]")', 5000).catch(() => assert.fail('a reload after touchcancel never drew: rendering stuck'));
+    assert.strictEqual(added, 2);
+    await sleep(UNDO_WAIT_MS);
+    assert.strictEqual(stub.puts, 0, 'nothing written');
+  });
+});
