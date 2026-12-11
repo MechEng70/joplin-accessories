@@ -1956,7 +1956,7 @@ test('queue: a revert waits for the write still in flight', async () => {
   assert.deepEqual(order, ['send a', 'sent', 'revert a', 'reverted true']);
 });
 
-test('notebookRows: roots A-Z, each followed by its sub-notebooks in path order, indented by depth', () => {
+test('notebookRows: live roots A-Z, each followed by its live sub-notebooks in path order, indented by depth', () => {
   const nbs = { w: { label: 'Work', color: '#111111', enabled: true }, p: { label: 'Personal', enabled: false } };
   const subs = {
     h: { root: 'p', label: 'Health', path: 'Personal / Health', enabled: false },
@@ -1966,7 +1966,8 @@ test('notebookRows: roots A-Z, each followed by its sub-notebooks in path order,
     x: { root: 'gone', label: 'Orphan', path: 'Gone / Orphan', enabled: true },
     j: 'junk',
   };
-  const rows = L.notebookRows(nbs, subs);
+  const live = { roots: ['w', 'p'], subs: ['h', 'd', 'a', 'hb', 'x', 'j'] };
+  const rows = L.notebookRows(nbs, subs, live);
   assert.deepEqual(rows.map((r) => [r.id, r.kind, r.depth, r.enabled]), [
     ['p', 'root', 0, false],
     ['a', 'sub', 1, true],
@@ -1977,9 +1978,53 @@ test('notebookRows: roots A-Z, each followed by its sub-notebooks in path order,
   ]);
   assert.equal(rows[5].color, '#111111');
   assert.equal(rows[3].path, 'Personal / Health / Dentist');
+  assert.equal(rows[3].root, 'p');
+  assert.deepEqual([rows[0].subCount, rows[0].subOff], [4, 2]);
+  assert.deepEqual([rows[5].subCount, rows[5].subOff], [0, 0]);
 });
 
-test('notebookRows: old settings without subnotebooks give roots only', () => {
-  assert.deepEqual(L.notebookRows({ r: { label: 'R' } }, undefined).map((r) => r.id), ['r']);
-  assert.deepEqual(L.notebookRows(undefined, undefined), []);
+test('notebookRows: PapEasy, demoted under 99 Past Engagements, shows only there, even with a stale root entry', () => {
+  const nbs = {
+    past: { label: '99 Past Engagements', color: '#222222' },
+    pap: { label: 'PapEasy', color: '#333333', enabled: false }, // stale root entry, not a live root
+  };
+  const subs = { pap: { root: 'past', label: 'PapEasy', path: '99 Past Engagements / PapEasy', enabled: true } };
+  const rows = L.notebookRows(nbs, subs, { roots: ['past'], subs: ['pap'] });
+  assert.deepEqual(rows.map((r) => [r.id, r.kind]), [['past', 'root'], ['pap', 'sub']]);
+});
+
+test('notebookRows: deleted notebooks stay hidden, no live list means no rows', () => {
+  const nbs = { r: { label: 'R' }, gone: { label: 'Gone' } };
+  const subs = { s: { root: 'r', path: 'R / S' }, old: { root: 'r', path: 'R / Old' } };
+  assert.deepEqual(L.notebookRows(nbs, subs, { roots: ['r'], subs: ['s'] }).map((r) => r.id), ['r', 's']);
+  assert.deepEqual(L.notebookRows(nbs, undefined, { roots: ['r'], subs: [] }).map((r) => r.id), ['r']);
+  assert.deepEqual(L.notebookRows(nbs, subs, null), []);
+  assert.deepEqual(L.notebookRows(nbs, subs, undefined), []);
+  assert.deepEqual(L.notebookRows(undefined, undefined, { roots: ['r'] }), []); // live root with no entry yet
+});
+
+test('subSummary: count and how many are off', () => {
+  assert.equal(L.subSummary(12, 7), '12 sub-notebooks, 7 off');
+  assert.equal(L.subSummary(1, 0), '1 sub-notebook, 0 off');
+  assert.equal(L.subSummary(2, 2), '2 sub-notebooks, 2 off');
+});
+
+test('nbOpenState / setNbOpen: closed by default, junk reads as closed', () => {
+  assert.deepEqual(L.nbOpenState(undefined), {});
+  assert.deepEqual(L.nbOpenState('x'), {});
+  assert.deepEqual(L.nbOpenState(['a']), {});
+  assert.deepEqual(L.nbOpenState({ a: true, b: false, c: 'yes' }), { a: true });
+  let st = L.setNbOpen(undefined, 'a', true);
+  assert.deepEqual(st, { a: true });
+  st = L.setNbOpen(st, 'b', true);
+  st = L.setNbOpen(st, 'a', false);
+  assert.deepEqual(st, { b: true });
+});
+
+test('mergeCalendarLists: shown rows set or clear their entry, hidden notebooks keep theirs', () => {
+  const saved = { a: ['old'], pap: ['papeasy'], gone: ['x'] };
+  const out = L.mergeCalendarLists(saved, ['a', 'b', 'c'], { a: [], b: ['new'] });
+  assert.deepEqual(out, { pap: ['papeasy'], gone: ['x'], b: ['new'] });
+  assert.deepEqual(saved, { a: ['old'], pap: ['papeasy'], gone: ['x'] }); // not mutated
+  assert.deepEqual(L.mergeCalendarLists(undefined, [], {}), {});
 });

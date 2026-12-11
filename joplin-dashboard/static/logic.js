@@ -1092,14 +1092,21 @@
   // Per-device prefs saved by earlier builds. Orbit (removed) becomes Frost; old Plan keys map to their
   // Board equivalents (an existing Board value wins) or are dropped. Returns { prefs, changed }.
   const PLAN_KEYS = { planWeekend: 'weekend', planLater: 'bdLater', planOverdue: 'bdOverdue' };
-  // Settings > Notebook colors rows: each root (A-Z) followed by its sub-notebooks in path order, indented by depth.
-  // Sub-notebooks whose root is not in the list (deleted root) are left out.
-  function notebookRows(notebooks, subnotebooks) {
-    const roots = Object.entries(notebooks || {}).sort((a, b) => (a[1].label || a[0]).localeCompare(b[1].label || b[0]));
-    const subs = Object.entries(subnotebooks || {}).filter(([, c]) => c && typeof c === 'object');
+  // Settings > Notebook configuration and colors rows: each live root (A-Z) followed by its live sub-notebooks in
+  // path order, indented by depth. live is GET /api/settings "_live" ({roots, subs}: the IDs Joplin has now); rows
+  // come from it, never from settings keys alone, so entries kept for deleted or moved notebooks never show. No live
+  // list (Joplin down) means no rows. Root rows carry subCount and subOff.
+  function notebookRows(notebooks, subnotebooks, live) {
+    if (!live || !Array.isArray(live.roots)) return [];
+    const nbs = notebooks || {}, liveSubs = new Set(Array.isArray(live.subs) ? live.subs : []);
+    const roots = live.roots.filter((id) => nbs[id] && typeof nbs[id] === 'object')
+      .map((id) => [id, nbs[id]])
+      .sort((a, b) => (a[1].label || a[0]).localeCompare(b[1].label || b[0]));
+    const subs = Object.entries(subnotebooks || {}).filter(([id, c]) => c && typeof c === 'object' && liveSubs.has(id));
     const rows = [];
     for (const [id, c] of roots) {
-      rows.push({ id, kind: 'root', label: c.label || id, enabled: c.enabled !== false, color: c.color || '', depth: 0 });
+      const root = { id, kind: 'root', label: c.label || id, enabled: c.enabled !== false, color: c.color || '', depth: 0, subCount: 0, subOff: 0 };
+      rows.push(root);
       subs.filter(([, s]) => s.root === id)
         .sort((a, b) => {
           const pa = (a[1].path || '').split(' / '), pb = (b[1].path || '').split(' / ');
@@ -1111,10 +1118,45 @@
         })
         .forEach(([sid, s]) => {
           const parts = (s.path || s.label || sid).split(' / ');
-          rows.push({ id: sid, kind: 'sub', label: s.label || parts[parts.length - 1], path: s.path || '', enabled: s.enabled !== false, depth: Math.max(1, parts.length - 1) });
+          const enabled = s.enabled !== false;
+          rows.push({ id: sid, kind: 'sub', root: id, label: s.label || parts[parts.length - 1], path: s.path || '', enabled, depth: Math.max(1, parts.length - 1) });
+          root.subCount++;
+          if (!enabled) root.subOff++;
         });
     }
     return rows;
+  }
+
+  // Collapsed root row text: "12 sub-notebooks, 7 off".
+  function subSummary(count, off) {
+    return `${count} sub-notebook${count === 1 ? '' : 's'}, ${off} off`;
+  }
+
+  // Per-device open roots in the notebook sheet (dashPrefs.nbOpen): { rootId: true }. Anything else reads as closed.
+  function nbOpenState(raw) {
+    const out = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw)) if (v === true) out[k] = true;
+    }
+    return out;
+  }
+  function setNbOpen(state, id, open) {
+    const out = nbOpenState(state);
+    if (open) out[id] = true;
+    else delete out[id];
+    return out;
+  }
+
+  // Calendar keyword/domain lists after the sheet is saved: shown rows set or clear their own entry; entries for
+  // notebooks the sheet does not show (deleted, or moved under another notebook) are kept as they were.
+  function mergeCalendarLists(saved, shownIds, edits) {
+    const out = {};
+    for (const [k, v] of Object.entries(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {})) out[k] = v;
+    for (const id of shownIds) {
+      if (edits[id] && edits[id].length) out[id] = edits[id];
+      else delete out[id];
+    }
+    return out;
   }
 
   function migratePrefs(raw) {
@@ -1135,7 +1177,7 @@
     return { prefs, changed };
   }
 
-  const api = { notebookRows, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
+  const api = { notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

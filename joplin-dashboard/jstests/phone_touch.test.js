@@ -7,6 +7,7 @@
 //   - read-only shows the actions disabled with "Log in to edit"
 //   - Settings and every sheet scroll inside themselves at 360x780 with overflowing content, page behind locked
 //   - phone header: title not cut, sync status on one line, at 360px
+//   - notebook sheet: a demoted root shows only as a sub-notebook; roots collapse, and stay open across a reload
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
@@ -28,14 +29,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
 
-function stubJoplin(port) {
+function stubJoplin(port, folders = [{ id: 'f1', title: 'Alpha', parent_id: '' }]) {
   const lines = [
     `- [ ] overdue one (Owner: Jason, due: ${day(-2)}) <!-- tid:a00001 -->`,
     `- [ ] due today (Owner: Jason, due: ${day(0)}) <!-- tid:a00002 -->`,
   ];
   for (let i = 0; i < 12; i++) lines.push(`- [ ] coming ${i} (Owner: Jason, due: ${day(2 + (i % 4))}) <!-- tid:c${String(i).padStart(5, '0')} -->`);
   const st = { body: lines.join('\n') + '\n', puts: 0, fail: false };
-  const folders = [{ id: 'f1', title: 'Alpha', parent_id: '' }];
   const note = () => ({ id: 'n1', title: 'Note', parent_id: 'f1', is_todo: 0, body: st.body });
   const srv = http.createServer((req, res) => {
     const u = req.url.split('?')[0];
@@ -116,13 +116,13 @@ async function cdpPage(cport) {
   return page;
 }
 
-async function withApp(fn, { key = KEY, title = 'fractional MedTech' } = {}) {
+async function withApp(fn, { key = KEY, title = 'fractional MedTech', folders, notebooks = {} } = {}) {
   const [jport, dport, cport] = [await freePort(), await freePort(), await freePort()];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dash-touch-'));
-  fs.writeFileSync(path.join(tmp, 'settings.json'), JSON.stringify({ notebooks: {}, branding: { title, subtitle: '' } }));
+  fs.writeFileSync(path.join(tmp, 'settings.json'), JSON.stringify({ notebooks, branding: { title, subtitle: '' } }));
   fs.mkdirSync(path.join(tmp, 'shared'));
   fs.writeFileSync(path.join(tmp, 'shared', 'last-sync.json'), JSON.stringify({ started_at: new Date(Date.now() - 4000).toISOString(), finished_at: new Date().toISOString(), reason: 'timer', ok: true, fetched: 0, updated: 0 }));
-  const stub = await stubJoplin(jport);
+  const stub = await stubJoplin(jport, folders);
   const app = spawn(PY, ['joplin_dashboard.py'], {
     cwd: ROOT, stdio: 'ignore',
     env: { ...process.env, JOPLIN_TOKEN: 'x', JOPLIN_URL: `http://127.0.0.1:${jport}`, PORT: String(dport), BIND_HOST: '127.0.0.1', DASHBOARD_KEY: key,
@@ -134,7 +134,7 @@ async function withApp(fn, { key = KEY, title = 'fractional MedTech' } = {}) {
     for (let i = 0; i < 40; i++) { try { await fetch(`http://127.0.0.1:${dport}/api/status`); break; } catch (_) { await sleep(250); } }
     page = await cdpPage(cport);
     const base = `http://127.0.0.1:${dport}`;
-    await fn({ page, base, stub: stub.st });
+    await fn({ page, base, stub: stub.st, settingsFile: path.join(tmp, 'settings.json') });
     assert.deepStrictEqual(page.errors, [], 'page errors');
   } finally {
     if (page) page.ws.close();
@@ -358,7 +358,7 @@ test('360x780: Settings and every sheet scroll inside themselves, page behind lo
     await page.ev('document.getElementById("apdone").click()');
     await sleep(300);
     // Every other sheet, opened the way the page opens it where that is one tap, else by unhiding it.
-    const sheets = [['#pplsheet', 'People: Merge and Hide'], ['#mgsheet', 'Merge'], ['#asheet', 'Reassign / Add a person'], ['#fsheet', 'Board filters'], ['#nbsheet', 'Notebook colors'], ['#csheet', 'Confirm'], ['#nsheet', 'Note'], ['#dsheet', 'Set date']];
+    const sheets = [['#pplsheet', 'People: Merge and Hide'], ['#mgsheet', 'Merge'], ['#asheet', 'Reassign / Add a person'], ['#fsheet', 'Board filters'], ['#nbsheet', 'Notebook configuration and colors'], ['#csheet', 'Confirm'], ['#nsheet', 'Note'], ['#dsheet', 'Set date']];
     for (const [id, label] of sheets) {
       await page.ev(`document.querySelector('${id}').hidden = false`);
       await sleep(400);
@@ -408,4 +408,78 @@ test('phone header at 360px: full title, sync status on one short line', OPTS, a
       assert.ok(r.doc <= r.vw, `${w}: page scrolls sideways`);
     }
   });
+});
+
+test('notebook sheet at 360x780: PapEasy only under 99 Past Engagements, collapse survives a reload', OPTS, async () => {
+  const folders = [
+    { id: 'f1', title: 'Alpha', parent_id: '' },
+    { id: 'past', title: '99 Past Engagements', parent_id: '' },
+    { id: 'pap', title: 'PapEasy', parent_id: 'past' },
+    { id: 'papn', title: 'Notes', parent_id: 'pap' },
+  ];
+  // PapEasy was a root when settings.json first saw it.
+  const notebooks = { pap: { enabled: false, color: '#7F77DD', label: 'PapEasy' } };
+  await withApp(async ({ page, base, settingsFile }) => {
+    const openSheet = async () => {
+      await page.tap('#gear');
+      await sleep(300);
+      await page.tap('#nbedit');
+      await page.until('!!document.querySelector("#nblist .nbrow[data-id=past]")');
+      await sleep(400); // past the ghost-tap guard (Logic.TAP_GUARD_MS), like a person
+    };
+    const shown = (sel) => `(() => { const e = document.querySelector('${sel}'); return !!e && e.getBoundingClientRect().height > 0; })()`;
+    await page.size(360, 780);
+    await page.go(`${base}/login?key=${KEY}`);
+    await page.go(`${base}/#today`);
+    await page.until(loaded);
+    await openSheet();
+    assert.strictEqual(await page.ev('document.getElementById("nbh").textContent'), 'Notebook configuration and colors');
+    assert.strictEqual(await page.ev('!!document.querySelector("#nblist .nbrow[data-id=pap]")'), false, 'no root row for PapEasy');
+    assert.strictEqual(await page.ev('!!document.querySelector("#nbsubs-past .nbsub[data-id=pap]")'), true, 'PapEasy under 99 Past Engagements');
+    assert.strictEqual(await page.ev('document.querySelectorAll("#nblist [data-id=pap]").length'), 1, 'PapEasy listed once');
+    // Collapsed by default, with the count; the disclosure is a real button with a thumb-sized target.
+    const disc = '#nblist .nbrow[data-id=past] button.disc';
+    assert.strictEqual(await page.ev(`document.querySelector('${disc}').getAttribute('aria-expanded')`), 'false');
+    assert.strictEqual(await page.ev(shown('#nbsubs-past')), false, 'collapsed by default');
+    assert.strictEqual(await page.ev('document.querySelector(".nbrow[data-id=past] .nbcount").textContent'), '2 sub-notebooks, 1 off');
+    const box = await page.ev(`(() => { const r = document.querySelector('${disc}').getBoundingClientRect(); return [r.width, r.height]; })()`);
+    assert.ok(box[0] >= 44 && box[1] >= 44, `disclosure target ${box}`);
+    assert.strictEqual(await page.ev('!!document.querySelector(".nbrow[data-id=f1] button.disc")'), false, 'no arrow without sub-notebooks');
+    const sheet = await page.ev('(() => { const s = document.querySelector("#nbsheet .sheet"); return [s.scrollWidth, s.clientWidth]; })()');
+    assert.ok(sheet[0] <= sheet[1], `sheet fits 360px: ${sheet}`);
+    // Open, switch PapEasy on, save.
+    await page.tap(disc);
+    await sleep(200);
+    assert.strictEqual(await page.ev(`document.querySelector('${disc}').getAttribute('aria-expanded')`), 'true');
+    assert.strictEqual(await page.ev(shown('#nbsubs-past .nbsub[data-id=pap]')), true, 'open shows the sub-notebooks');
+    await page.tap('#nbsubs-past .nbsub[data-id=pap] .tg');
+    await sleep(200);
+    await page.tap('#nbdone');
+    await page.until('document.getElementById("nbsheet").hidden');
+    // Reload: still open on this device.
+    await page.go(`${base}/#today`);
+    await page.until(loaded);
+    await openSheet();
+    assert.strictEqual(await page.ev(`document.querySelector('${disc}').getAttribute('aria-expanded')`), 'true', 'open after reload');
+    assert.strictEqual(await page.ev(shown('#nbsubs-past .nbsub[data-id=pap]')), true);
+    // Collapse, then the root switch still works and the hidden sub-notebook switches still save.
+    await page.tap(disc);
+    await sleep(200);
+    assert.strictEqual(await page.ev('document.querySelector(".nbrow[data-id=past] .nbcount").textContent'), '2 sub-notebooks, 0 off');
+    await page.tap('#nblist .nbrow[data-id=past] .tg');
+    await sleep(200);
+    await page.tap('#nbdone');
+    await page.until('document.getElementById("nbsheet").hidden');
+    await sleep(300);
+    const saved = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    assert.strictEqual(saved.notebooks.past.enabled, false, 'root switch saved while collapsed');
+    assert.strictEqual(saved.subnotebooks.pap.enabled, true, 'sub-notebook switch kept');
+    assert.strictEqual(saved.subnotebooks.pap.former_color, '#7F77DD');
+    assert.ok(!('pap' in saved.notebooks), 'no root entry for PapEasy');
+    assert.ok(!('_live' in saved), 'live list not saved');
+    await page.go(`${base}/#today`);
+    await page.until(loaded);
+    await openSheet();
+    assert.strictEqual(await page.ev(`document.querySelector('${disc}').getAttribute('aria-expanded')`), 'false', 'closed after reload');
+  }, { folders, notebooks });
 });

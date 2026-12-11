@@ -26,7 +26,7 @@ hidden in code or in the env file alone. The template is `.env.example`.
 | `TZ` | `America/New_York` | Time zone for due dates and the calendar. |
 | `BIND_HOST`, `PORT` | `127.0.0.1`, `5050` | Where the server listens. |
 | `DASHBOARD_KEY` | empty | Key for `/login?key=`; without it every write is open. Secret. |
-| `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebook titles, comma-separated, whose notes are never read. **Leave it unset.** Which notebooks and sub-notebooks show is set in Settings > Notebook colors. Set but empty hides nothing, not even Trash. Does not affect Task Sync, which has its own list. |
+| `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebook titles, comma-separated, whose notes are never read. **Leave it unset.** Which notebooks and sub-notebooks show is set in Settings > Notebook configuration and colors. Set but empty hides nothing, not even Trash. Does not affect Task Sync, which has its own list. |
 | `SETTINGS_FILE`, `OWNER_LOG`, `TASK_LOG`, `BRANDING_DIR`, `THEMES_DIR`, `SHARED_DIR`, `VERSION_FILE` | see `joplin_dashboard.py` | File locations. The image sets `SETTINGS_FILE=/data/settings.json`; the logs, branding and themes default to the same folder, `SHARED_DIR` to `/shared`. |
 
 ## What changed since the running version
@@ -88,6 +88,50 @@ Extra smoke checks (after section 4):
 - [ ] Turn one ZZ Test sub-notebook off (create one under ZZ Test if there is none): its tasks leave Today, Board and
       Tasks after Done; turn it back on and they return.
 - [ ] No task from Personal / Health or Personal / Finance on any tab, and none of their owners in Settings > People.
+
+## v2.3.7 notes: Settings notebook sheet (built 2026-12-10, not deployed)
+
+Built on branch `v2.3.7` from `9417b1e` in its own worktree, `~/Documents/git/joplin-accessories-v2.3.7`, because
+the main checkout holds uncommitted Phase 1 work. **Run steps 0 and 1 from
+`~/Documents/git/joplin-accessories-v2.3.7/joplin-dashboard`**, not the main checkout (its working tree is not v2.3.7).
+`main` does not have v2.3.7 until Jason merges it after Phase 1.
+
+- Bug fixed: a root that was later moved under another notebook (PapEasy, `dc84066f7d0843298044e3b9727a7c10`, now
+  under 99 Past Engagements) showed twice in the sheet, once as a root with its own color and once as a sub-notebook.
+- `settings.json` changes on the first page load or sheet open after the deploy, for notebooks that changed level only:
+  - Demoted root: its entry leaves `notebooks`. Its sub-notebook entry keeps its own `enabled` (that switch already
+    decided visibility in v2.3.6, so nothing on screen changes) and gains `former_color` (unused).
+    `calendar_keywords` and `calendar_domains` for it stay in the file, unused.
+  - Promoted sub-notebook: gets a root entry with its `enabled` and its `former_color` if it has one, else the next
+    color. Its sub entry is removed.
+  - Notebooks deleted from Joplin: kept in the file, hidden from the sheet (a resync can still reclaim them).
+- `GET /api/settings` now reads the notebook list from Joplin (the same cached read as `/api/data`) and adds a
+  read-only `_live` list; `POST` drops it. If Joplin can't be read the sheet says so and lists nothing.
+- Settings: "Notebook colors" is now "Notebook configuration and colors". Each root with sub-notebooks has an arrow that
+  shows or hides them, collapsed by default, with "N sub-notebooks, M off" on the collapsed row. Open roots are
+  remembered per device (`localStorage` `dashPrefs.nbOpen`).
+- No new env, no Dockerfile change, no new module. Rollback (section 5) needs no settings change: v2.3.6 makes root
+  entries only for live roots and ignores `former_color`.
+
+Extra smoke checks (after section 4):
+
+- [ ] Settings > Notebook configuration and colors: the row and the sheet heading use the new name.
+- [ ] PapEasy appears only under 99 Past Engagements (open its arrow): no PapEasy root row, no second color picker for it.
+- [ ] Server file check (replace `<stamp>` with step 0's backup). Expect `False True True`: PapEasy is not a root
+      entry, it has a sub entry, and the calendar keywords are unchanged:
+
+      ```bash
+      ssh plex@172.16.5.250 "python3 -c \"import json; d='/home/plex/media/configs/joplin-dashboard'; n=json.load(open(d+'/settings.json')); o=json.load(open(d+'.bak-<stamp>/settings.json')); p='dc84066f7d0843298044e3b9727a7c10'; print(p in n['notebooks'], p in n.get('subnotebooks', {}), n.get('calendar_keywords')==o.get('calendar_keywords'))\""
+      ```
+- [ ] Every root with sub-notebooks starts collapsed with an arrow and a line like "12 sub-notebooks, 7 off" that
+      matches the switches when opened. Roots with none have no arrow.
+- [ ] Open two roots, Done, hard refresh, reopen the sheet: the same two are open. Close one, reload: it stays closed.
+- [ ] While collapsed, the root switch and color picker still work: change a ZZ Test color, Done, it shows on the cards;
+      change it back.
+- [ ] Keyboard (laptop): Tab reaches each arrow, Enter and Space open and close it; a screen reader announces it as a
+      button, collapsed or expanded.
+- [ ] Phone: the sheet is full screen with no sideways scroll; the arrows are easy to hit; the count line wraps under the
+      name cleanly; opening a long root scrolls inside the sheet.
 
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 
@@ -314,7 +358,7 @@ Laptop browser, hard refresh (Ctrl+Shift+R) first:
 - [ ] Assign all shown on Unassigned: the preview lists Speaker 1/2, Not identified, (no owner) as groups with ticks; unticking a line leaves it as it was (use the ZZ test note).
 - [ ] Typing Siva when Shiva exists (or Katy when Katie exists) shows the "looks like" warning.
 - [ ] Settings > Appearance: Frost is selected (or your saved theme), glass levels change the look, Aurora and Brand Dark switch cleanly, no "Skipped" warning.
-- [ ] Settings > Notebook colors still shows your saved colors and visibility; Branding shows your title.
+- [ ] Settings > Notebook configuration and colors still shows your saved colors and visibility; Branding shows your title.
 - [ ] A browser that had Orbit saved comes up in Frost, not blank or unstyled.
 - [ ] Old `#plan` bookmark opens the Board.
 - [ ] Auto-refresh: change a task in Joplin, leave the page open for the interval (300 s by default); it appears without a reload and the scroll, tab and filters stay. With a sheet or Select mode open nothing moves until it is closed. The `fetched` time in the header advances.

@@ -43,7 +43,7 @@
   const canWrite = () => S.access === true;
   const readOnly = () => S.access === false;
 
-  // Per-device choices. Notebook colors stay on the server (settings.json).
+  // Per-device choices. Notebook settings and colors stay on the server (settings.json).
   const P = (() => {
     try {
       const m = L.migratePrefs(JSON.parse(localStorage.getItem('dashPrefs')));
@@ -1537,9 +1537,40 @@
   };
   $('refresh').onclick = () => load(true);
 
-  // ── Notebook colors (settings.json) ────────────────────────────────────────
+  // ── Notebook configuration and colors (settings.json) ──────────────────────
   let draft = null;
   const splitList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
+  const nbOpen = () => L.nbOpenState(P.nbOpen);
+
+  function nbSubRow(r) {
+    return `
+      <div class="nbsub" data-id="${esc(r.id)}" style="--d:${r.depth}">
+        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.path || r.label)}"></button>
+        <span class="nm">${esc(r.label)}</span>
+      </div>`;
+  }
+
+  function nbRootRow(r, subs, kw, dom, open) {
+    const gid = `nbsubs-${r.id}`;
+    const disc = r.subCount
+      ? `<button class="disc" type="button" aria-expanded="${open}" aria-controls="${esc(gid)}" aria-label="Sub-notebooks of ${esc(r.label)}"></button>`
+      : '<span class="disc" aria-hidden="true"></span>';
+    const count = r.subCount ? `<small class="nbcount"${open ? ' hidden' : ''}>${esc(L.subSummary(r.subCount, r.subOff))}</small>` : '';
+    const group = r.subCount
+      ? `<div class="nbsubs" id="${esc(gid)}" role="group" aria-label="Sub-notebooks of ${esc(r.label)}"${open ? '' : ' hidden'}>${subs.map(nbSubRow).join('')}</div>`
+      : '';
+    return `
+      <div class="nbrow" data-id="${esc(r.id)}">
+        ${disc}
+        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.label)}"></button>
+        <span class="nm">${esc(r.label)}${count}</span>
+        <input type="color" data-f="color" value="${esc(r.color || NB_DEFAULT_COLOR)}" aria-label="Color for ${esc(r.label)}">
+        <div class="match">
+          <input type="text" data-f="kw" placeholder="Calendar title keywords" value="${esc((kw[r.id] || []).join(', '))}">
+          <input type="text" data-f="dom" placeholder="Calendar email domains" value="${esc((dom[r.id] || []).join(', '))}">
+        </div>
+      </div>${group}`;
+  }
 
   async function openNotebooks() {
     $('set').style.display = 'none';
@@ -1550,28 +1581,44 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       draft = await r.json();
     } catch (e) { return note('Could not load settings: ' + e.message); }
-    const nbs = draft.notebooks || {}, kw = draft.calendar_keywords || {}, dom = draft.calendar_domains || {};
-    $('nblist').innerHTML = L.notebookRows(nbs, draft.subnotebooks).map((r) => r.kind === 'sub' ? `
-      <div class="nbsub" data-id="${esc(r.id)}" style="--d:${r.depth}">
-        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.path || r.label)}"></button>
-        <span class="nm">${esc(r.label)}</span>
-      </div>` : `
-      <div class="nbrow" data-id="${esc(r.id)}">
-        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.label)}"></button>
-        <span class="nm">${esc(r.label)}</span>
-        <input type="color" data-f="color" value="${esc(r.color || NB_DEFAULT_COLOR)}" aria-label="Color for ${esc(r.label)}">
-        <div class="match">
-          <input type="text" data-f="kw" placeholder="Calendar title keywords" value="${esc((kw[r.id] || []).join(', '))}">
-          <input type="text" data-f="dom" placeholder="Calendar email domains" value="${esc((dom[r.id] || []).join(', '))}">
-        </div>
-      </div>`).join('') || '<p class="sample">No notebooks yet.</p>';
+    const live = draft._live;
+    delete draft._live;
+    const kw = draft.calendar_keywords || {}, dom = draft.calendar_domains || {}, open = nbOpen();
+    const rows = L.notebookRows(draft.notebooks, draft.subnotebooks, live);
+    const html = rows.filter((r) => r.kind === 'root')
+      .map((r) => nbRootRow(r, rows.filter((x) => x.kind === 'sub' && x.root === r.id), kw, dom, !!open[r.id])).join('');
+    $('nblist').innerHTML = html || (live
+      ? '<p class="sample">No notebooks yet.</p>'
+      : '<p class="sample">Can\'t reach Joplin to list notebooks. Try again in a minute.</p>');
     $('nbsheet').hidden = false;
     $('nbdone').focus();
   }
 
+  // Collapsed row count, kept current as sub-notebook switches change.
+  function nbRecount(group) {
+    const count = group && group.previousElementSibling && group.previousElementSibling.querySelector('.nbcount');
+    if (!count) return;
+    const tgs = group.querySelectorAll('.tg');
+    const off = [...tgs].filter((t) => t.getAttribute('aria-pressed') !== 'true').length;
+    count.textContent = L.subSummary(tgs.length, off);
+  }
+
   $('nblist').addEventListener('click', (e) => {
+    const d = e.target.closest('button.disc');
+    if (d) {
+      const open = d.getAttribute('aria-expanded') !== 'true', row = d.closest('.nbrow');
+      d.setAttribute('aria-expanded', open);
+      $(d.getAttribute('aria-controls')).hidden = !open;
+      const count = row.querySelector('.nbcount');
+      if (count) count.hidden = open;
+      P.nbOpen = L.setNbOpen(P.nbOpen, row.dataset.id, open);
+      saveP();
+      return;
+    }
     const t = e.target.closest('.tg');
-    if (t) t.setAttribute('aria-pressed', t.getAttribute('aria-pressed') !== 'true');
+    if (!t) return;
+    t.setAttribute('aria-pressed', t.getAttribute('aria-pressed') !== 'true');
+    nbRecount(t.closest('.nbsubs'));
   });
   const closeNotebooks = () => { $('nbsheet').hidden = true; draft = null; };
   $('nbedit').onclick = openNotebooks;
@@ -1581,22 +1628,23 @@
 
   $('nbdone').onclick = async () => {
     if (!draft) return;
-    const kw = {}, dom = {};
+    // Every row is read, collapsed or not (collapsed sub-notebooks are hidden, not removed).
+    const kw = {}, dom = {}, shown = [];
     document.querySelectorAll('#nblist .nbrow').forEach((row) => {
       const id = row.dataset.id, c = draft.notebooks[id];
       if (!c) return;
-      c.enabled = row.querySelector('[data-f=enabled]').getAttribute('aria-pressed') === 'true';
+      shown.push(id);
+      c.enabled = row.querySelector('.tg[data-f=enabled]').getAttribute('aria-pressed') === 'true';
       c.color = row.querySelector('[data-f=color]').value;
-      const k = splitList(row.querySelector('[data-f=kw]').value), d = splitList(row.querySelector('[data-f=dom]').value);
-      if (k.length) kw[id] = k;
-      if (d.length) dom[id] = d;
+      kw[id] = splitList(row.querySelector('[data-f=kw]').value);
+      dom[id] = splitList(row.querySelector('[data-f=dom]').value);
     });
     document.querySelectorAll('#nblist .nbsub').forEach((row) => {
       const c = (draft.subnotebooks || {})[row.dataset.id];
       if (c) c.enabled = row.querySelector('[data-f=enabled]').getAttribute('aria-pressed') === 'true';
     });
-    draft.calendar_keywords = kw;
-    draft.calendar_domains = dom;
+    draft.calendar_keywords = L.mergeCalendarLists(draft.calendar_keywords, shown, kw);
+    draft.calendar_domains = L.mergeCalendarLists(draft.calendar_domains, shown, dom);
     try {
       const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) });
       if (!r.ok) throw new Error(r.status === 403 ? 'Read-only: not saved' : 'HTTP ' + r.status);

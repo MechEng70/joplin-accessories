@@ -504,8 +504,11 @@ def get_notebooks(settings, folders_raw):
     for title in dup_titles:
         live_ids_by_title.pop(title, None)
 
-    changed = reconcile_stale_notebooks(settings, live_ids_by_title)
-    changed = nv.sync_subnotebooks(settings, folder_chains(folders_raw)) or changed
+    # Notebooks that moved between root and sub-notebook first, so a demoted root is not taken for a vanished one.
+    chains = folder_chains(folders_raw)
+    changed = nv.reconcile_root_moves(settings, chains)
+    changed = reconcile_stale_notebooks(settings, live_ids_by_title) or changed
+    changed = nv.sync_subnotebooks(settings, chains) or changed
     color_idx = len([v for v in nb_settings.values() if "color" in v])
 
     notebooks = {}
@@ -521,6 +524,10 @@ def get_notebooks(settings, folders_raw):
             changed = True
 
         conf = nb_settings[rid]
+        if "color" not in conf:  # promoted from sub-notebook with no former color
+            conf["color"] = DEFAULT_COLORS[color_idx % len(DEFAULT_COLORS)]
+            color_idx += 1
+            changed = True
         if conf.get("label") != root["title"]:
             conf["label"] = root["title"]
             changed = True
@@ -1023,8 +1030,18 @@ def login():
 
 @app.route("/api/settings", methods=["GET"])
 def get_settings():
+    """settings.json, healed against Joplin's notebooks, plus "_live": the notebook IDs Joplin has now
+    (see nv.live_ids), or None when Joplin can't be read. The Settings sheet lists only live notebooks."""
     settings = load_settings()
-    return jsonify(settings)
+    live = None
+    try:
+        folders = joplin_snapshot()["folders"] or []
+    except Exception as e:  # Joplin down: serve settings as saved, the sheet says it can't list notebooks
+        log.warning("settings: could not read notebooks: %s", safe_err(e))
+    else:
+        get_notebooks(settings, folders)  # saves any healing
+        live = nv.live_ids(folder_chains(folders))
+    return jsonify({**settings, "_live": live})
 
 
 @app.route("/api/settings", methods=["POST"])
@@ -1033,6 +1050,7 @@ def post_settings():
     data = request.get_json(force=True)
     if not isinstance(data, dict):
         return jsonify({"ok": False, "error": "Invalid JSON"}), 400
+    data.pop("_live", None)  # read-only, from GET
     # Branding has its own endpoints; a stale copy of settings must not wipe it.
     keep = load_settings().get("branding")
     if keep is None:
@@ -1725,7 +1743,7 @@ def _scope_notes(snap):
         if chain and chain[0]["title"] in EXCLUDED_NOTEBOOKS:
             continue
         if chain and not nv.is_visible({"path_ids": [f["id"] for f in chain]}, enabled_ids):
-            continue  # switched off in Settings > Notebook colors (notes with no notebook stay in scope, as before)
+            continue  # switched off in Settings > Notebook configuration and colors (notes with no notebook stay in scope, as before)
         out.append((note, chain[0]["id"] if chain else "", chain[0]["title"] if chain else "Other"))
     return out
 
