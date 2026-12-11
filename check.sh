@@ -1,8 +1,26 @@
 #!/usr/bin/env bash
 # Whole-repo quality gate: each tool's own check, then Snyk if installed.
 # Run from anywhere: ./check.sh
+# After a release or a push to main: ./check.sh --monitor (Snyk monitor only, no checks).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
+
+# The two server images' dependency files. Both snyk test and snyk monitor use these, resolved with the
+# dashboard's venv (it has every package both files name). `--all-projects` cannot resolve pip projects
+# without their packages installed, and the laptop-only tools (gmail-joplin-sync, meeting-recorder) have
+# no venv here.
+SNYK_REQS=(joplin-dashboard/requirements.txt joplin-task-sync/requirements-server.txt)
+SNYK_PIP=(--package-manager=pip --command=joplin-dashboard/.venv/bin/python)
+
+if [ "${1:-}" = "--monitor" ]; then
+  command -v snyk >/dev/null || { echo "snyk not installed"; exit 1; }
+  for req in "${SNYK_REQS[@]}"; do
+    echo "=== snyk monitor $req"
+    snyk monitor --file="$req" "${SNYK_PIP[@]}"
+  done
+  echo "=== snyk monitor done"
+  exit 0
+fi
 
 for tool in headless-joplin joplin-dashboard joplin-task-sync; do
   echo "=== $tool"
@@ -13,12 +31,8 @@ if command -v snyk >/dev/null; then
   echo "=== snyk"
   tmp=$(mktemp)
   trap 'rm -f "$tmp"' EXIT
-  # The two server images' dependencies, resolved with the dashboard's venv (it has every package both
-  # files name). `--all-projects` cannot resolve pip projects without their packages installed, and the
-  # laptop-only tools (gmail-joplin-sync, meeting-recorder) have no venv here.
-  for req in joplin-dashboard/requirements.txt joplin-task-sync/requirements-server.txt; do
-    snyk test --file="$req" --package-manager=pip --command=joplin-dashboard/.venv/bin/python \
-      --severity-threshold=high
+  for req in "${SNYK_REQS[@]}"; do
+    snyk test --file="$req" "${SNYK_PIP[@]}" --severity-threshold=high
   done
   # Snyk Code has no local ignore list: findings reviewed in a SECURITY-EXCEPTIONS.md pass, others fail.
   code_rc=0

@@ -205,7 +205,9 @@ docker logs -f joplin-task-sync        # Ctrl+C after "Sync complete." and "Stat
       written, `docker exec joplin-task-sync tail -1 /data/conflicts.log` names the copy and home notebooks, and the
       copy is back to the source text.
 - [ ] `docker ps --filter name=joplin-task-sync` reads healthy after the first pass (the start period is 30 minutes).
-- [ ] No token in the logs: `T=$(sed -n 's/^JOPLIN_TOKEN=//p' /home/plex/media/configs/joplin-task-sync.env); docker logs joplin-task-sync 2>&1 | grep -cF "$T"; unset T` prints 0.
+- [ ] No token in the logs: `docker logs joplin-task-sync 2>&1 | grep -ciE 'token|password|authorization'` and
+      `docker exec joplin-task-sync grep -ciE 'token=|password' /data/sync.log` both print 0. Grep for the key
+      names, never load the token into a shell variable to search for it.
 
 Done when (ROADMAP): the lists update with the laptop asleep, the dashboard and the lists show the same tasks, and a
 week goes by with no new conflict copies.
