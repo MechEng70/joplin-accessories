@@ -1,3 +1,6 @@
+# Build context: the repo root (the image needs joplin_common/ from beside this folder):
+#   docker build -f joplin-dashboard/Dockerfile -t joplin-dashboard:local .
+# The root .dockerignore keeps secrets and local data out of the context.
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -12,11 +15,12 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY requirements.txt .
+COPY joplin-dashboard/requirements.txt .
 RUN pip install -r requirements.txt gunicorn
 
-COPY joplin_dashboard.py task_parser.py task_edit.py done_snapshot.py themes.py branding.py owner_merge.py owner_bulk.py notebook_visibility.py ./
-COPY static ./static
+COPY joplin-dashboard/joplin_dashboard.py joplin-dashboard/done_snapshot.py joplin-dashboard/themes.py joplin-dashboard/branding.py joplin-dashboard/owner_merge.py joplin-dashboard/owner_bulk.py joplin-dashboard/notebook_visibility.py ./
+COPY joplin-dashboard/static ./static
+COPY joplin_common/*.py ./joplin_common/
 
 # Version shown in Settings and on /api/version: pass the git tag and short commit at build
 # (docs/DEPLOY.md step 3). No tag: shows "dev". Build time defaults to now.

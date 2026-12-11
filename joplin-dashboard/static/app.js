@@ -32,7 +32,7 @@
   const S = {
     data: null, tasks: [], error: null, loading: false, lastLoad: 0,
     today: parse(iso(new Date())), tz: undefined,
-    owner: ME, nb: null,
+    owner: ME, nb: null, sub: null,   // sub: a sub-notebook below nb (second chip row), its whole subtree
     view: 'today', mbucket: null, wk: null,
     dragging: false, dirty: false,
     selecting: false, sel: new Set(), q: '',
@@ -43,7 +43,7 @@
   const canWrite = () => S.access === true;
   const readOnly = () => S.access === false;
 
-  // Per-device choices. Notebook colors stay on the server (settings.json).
+  // Per-device choices. Notebook settings and colors stay on the server (settings.json).
   const P = (() => {
     try {
       const m = L.migratePrefs(JSON.parse(localStorage.getItem('dashPrefs')));
@@ -68,7 +68,7 @@
 
   // The one filter behind every view and every chip count (see Logic.filterTasks).
   function filtered(ignoreOwner) {
-    return L.filterTasks(S.tasks, { owner: ignoreOwner ? null : S.owner, nb: S.nb, hideDone: P.hide });
+    return L.filterTasks(S.tasks, { owner: ignoreOwner ? null : S.owner, nb: S.nb, sub: S.sub, hideDone: P.hide });
   }
   // What the current view lists: the filters, plus the search box on Tasks. Select mode and Assign all use it.
   const visible = () => (S.view === 'tasks' ? L.searchTasks(filtered(), S.q) : filtered());
@@ -701,19 +701,32 @@
   // ── Tasks ──────────────────────────────────────────────────────────────────
   // Every open task for the current filters, in sections. Group by and which sections are folded are kept per device.
   const tkGroup = () => L.taskGroup(P);
-  const tkClosed = (id) => (P.tkClosed || []).includes(id);
+  const tkClosed = (id) => L.closedList(P.tkClosed).includes(id);
+  const tkCards = (tasks) => `<div class="list tkl">${tasks.map((t) => cardHTML(t, false, true, false, true)).join('')}</div>`;
+  const tkOverdue = (n) => (n ? ` <span class="od">(${n} overdue)</span>` : '');
+  // Tasks > Notebook: subgroups inside a root section; a root with one subgroup lists its cards directly.
+  function tkSubs(sec) {
+    if (!sec.subs || sec.subs.length < 2) return tkCards(sec.tasks);
+    return sec.subs.map((g) => {
+      const id = L.subSectionId(sec.key, g.key), shut = tkClosed(id);
+      return `<div class="tksub${shut ? '' : ' open'}">
+        <h3 class="tkh"><button class="tkt tkst" data-tk="${esc(id)}" aria-expanded="${!shut}"><span class="tkn1">${esc(g.name)}</span><span class="tkc num">${g.count}${tkOverdue(g.overdue)}</span></button></h3>
+        ${shut ? '' : tkCards(g.tasks)}
+      </div>`;
+    }).join('');
+  }
   function renderTasks() {
     const group = tkGroup();
     document.querySelectorAll('#tkGroup button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tkg === group));
-    const m = L.tasksModel(S.tasks, S.today, { group, owner: S.owner, nb: S.nb, q: S.q, me: ME, hideDone: P.hide });
+    const m = L.tasksModel(S.tasks, S.today, { group, owner: S.owner, nb: S.nb, sub: S.sub, q: S.q, me: ME, hideDone: P.hide });
     $('tkCount').textContent = plural(m.total, 'open task');
     $('tkList').innerHTML = m.sections.map((sec) => {
       const id = L.sectionId(group, sec.key), shut = tkClosed(id);
       const dot = group === 'notebook' ? `<span class="dot" style="background:${esc(sec.color || NB_DEFAULT_COLOR)}"></span>` : group === 'person' ? avatar(sec.name) : '';
-      const od = sec.overdue && !(group === 'due' && sec.key === 'overdue') ? ` <span class="od">(${sec.overdue} overdue)</span>` : '';
+      const od = !(group === 'due' && sec.key === 'overdue') ? tkOverdue(sec.overdue) : '';
       return `<section class="tk${shut ? '' : ' open'}${sec.key === 'overdue' && group === 'due' ? ' over' : ''}">
         <h2 class="tkh"><button class="tkt" data-tk="${esc(id)}" aria-expanded="${!shut}">${dot}<span class="tkn1">${esc(sec.name)}</span><span class="tkc num">${sec.count}${od}</span></button></h2>
-        ${shut ? '' : `<div class="list tkl">${sec.tasks.map((t) => cardHTML(t, false, true, false, true)).join('')}</div>`}
+        ${shut ? '' : group === 'notebook' ? tkSubs(sec) : tkCards(sec.tasks)}
       </section>`;
     }).join('') || `<div class="empty">${S.q.trim() ? 'No task matches that search.' : 'No open tasks for these filters.'}</div>`;
   }
@@ -1103,6 +1116,12 @@
       nbs.map(([id, n]) => `<option value="${esc(id)}" ${S.nb === id ? 'selected' : ''}>${esc(n.name)}</option>`).join('');
     const cur = S.nb && S.data.notebooks[S.nb];
     $('mNb').style.boxShadow = cur ? `inset 4px 0 0 ${cur.color}` : '';
+    // Second row: the picked root's sub-notebooks with open tasks for the person filter.
+    const subs = L.subChips(S.tasks, S.nb, S.owner, S.sub);
+    $('subnbs').hidden = !subs.length;
+    $('subnbs').setAttribute('aria-label', cur ? `Sub-notebooks of ${cur.name}` : 'Sub-notebooks');
+    $('subnbs').innerHTML = subs.length ? `<button class="chip" data-sub="" aria-pressed="${!S.sub}">All of ${esc(cur ? cur.name : 'this notebook')}</button>` +
+      subs.map((c) => `<button class="chip" data-sub="${esc(c.id)}" aria-pressed="${S.sub === c.id}">${esc(c.label)}${cnt(c.count)}</button>`).join('') : '';
   }
 
   // "Katie Pitz · 8 open, 2 overdue" above Today and Board when a person is selected.
@@ -1129,6 +1148,7 @@
   function render() {
     if (S.dragging) { S.dirty = true; return; }
     S.dirty = false;
+    if (S.sub && !(S.nb && S.tasks.some((t) => t.notebook_id === S.nb && (t.notebook_path_ids || []).includes(S.sub)))) S.sub = null;
     const y = window.scrollY;
     renderHeader();
     renderFilters();
@@ -1480,7 +1500,9 @@
     const ow = e.target.closest('[data-owner]');
     if (ow) { S.owner = ow.dataset.owner === '*' ? null : ow.dataset.owner; return render(); }
     const nb = e.target.closest('[data-nb]');
-    if (nb) { S.nb = nb.dataset.nb || null; return render(); }
+    if (nb) { const v = nb.dataset.nb || null; if (v !== S.nb) S.sub = null; S.nb = v; return render(); }
+    const sb = e.target.closest('[data-sub]');
+    if (sb) { S.sub = sb.dataset.sub || null; return render(); }
     if (e.target.closest('[data-bulk]')) {
       const list = open(filtered().filter((t) => bucketOf(t) === 'overdue'));
       return change(list.map((task) => ({ task, op: 'due', due: iso(add(S.today, 1)) })), 'Overdue moved to tomorrow');
@@ -1505,7 +1527,7 @@
 
   $('owners').addEventListener('change', (e) => { if (e.target.id === 'moreOwner' && e.target.value) { S.owner = e.target.value; render(); } });
   $('mOwner').onchange = (e) => { S.owner = e.target.value === '*' ? null : e.target.value; render(); };
-  $('mNb').onchange = (e) => { S.nb = e.target.value || null; render(); };
+  $('mNb').onchange = (e) => { const v = e.target.value || null; if (v !== S.nb) S.sub = null; S.nb = v; render(); };
 
   // Board: jump to a date's week (never before the current week)
   $('btool').addEventListener('change', (e) => {
@@ -1537,9 +1559,40 @@
   };
   $('refresh').onclick = () => load(true);
 
-  // ── Notebook colors (settings.json) ────────────────────────────────────────
+  // ── Notebook configuration and colors (settings.json) ──────────────────────
   let draft = null;
   const splitList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
+  const nbOpen = () => L.nbOpenState(P.nbOpen);
+
+  function nbSubRow(r) {
+    return `
+      <div class="nbsub" data-id="${esc(r.id)}" style="--d:${r.depth}">
+        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.path || r.label)}"></button>
+        <span class="nm">${esc(r.label)}</span>
+      </div>`;
+  }
+
+  function nbRootRow(r, subs, kw, dom, open) {
+    const gid = `nbsubs-${r.id}`;
+    const disc = r.subCount
+      ? `<button class="disc" type="button" aria-expanded="${open}" aria-controls="${esc(gid)}" aria-label="Sub-notebooks of ${esc(r.label)}"></button>`
+      : '<span class="disc" aria-hidden="true"></span>';
+    const count = r.subCount ? `<small class="nbcount"${open ? ' hidden' : ''}>${esc(L.subSummary(r.subCount, r.subOff))}</small>` : '';
+    const group = r.subCount
+      ? `<div class="nbsubs" id="${esc(gid)}" role="group" aria-label="Sub-notebooks of ${esc(r.label)}"${open ? '' : ' hidden'}>${subs.map(nbSubRow).join('')}</div>`
+      : '';
+    return `
+      <div class="nbrow" data-id="${esc(r.id)}">
+        ${disc}
+        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.label)}"></button>
+        <span class="nm">${esc(r.label)}${count}</span>
+        <input type="color" data-f="color" value="${esc(r.color || NB_DEFAULT_COLOR)}" aria-label="Color for ${esc(r.label)}">
+        <div class="match">
+          <input type="text" data-f="kw" placeholder="Calendar title keywords" value="${esc((kw[r.id] || []).join(', '))}">
+          <input type="text" data-f="dom" placeholder="Calendar email domains" value="${esc((dom[r.id] || []).join(', '))}">
+        </div>
+      </div>${group}`;
+  }
 
   async function openNotebooks() {
     $('set').style.display = 'none';
@@ -1550,28 +1603,44 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       draft = await r.json();
     } catch (e) { return note('Could not load settings: ' + e.message); }
-    const nbs = draft.notebooks || {}, kw = draft.calendar_keywords || {}, dom = draft.calendar_domains || {};
-    $('nblist').innerHTML = L.notebookRows(nbs, draft.subnotebooks).map((r) => r.kind === 'sub' ? `
-      <div class="nbsub" data-id="${esc(r.id)}" style="--d:${r.depth}">
-        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.path || r.label)}"></button>
-        <span class="nm">${esc(r.label)}</span>
-      </div>` : `
-      <div class="nbrow" data-id="${esc(r.id)}">
-        <button class="tg" data-f="enabled" aria-pressed="${r.enabled}" aria-label="Show ${esc(r.label)}"></button>
-        <span class="nm">${esc(r.label)}</span>
-        <input type="color" data-f="color" value="${esc(r.color || NB_DEFAULT_COLOR)}" aria-label="Color for ${esc(r.label)}">
-        <div class="match">
-          <input type="text" data-f="kw" placeholder="Calendar title keywords" value="${esc((kw[r.id] || []).join(', '))}">
-          <input type="text" data-f="dom" placeholder="Calendar email domains" value="${esc((dom[r.id] || []).join(', '))}">
-        </div>
-      </div>`).join('') || '<p class="sample">No notebooks yet.</p>';
+    const live = draft._live;
+    delete draft._live;
+    const kw = draft.calendar_keywords || {}, dom = draft.calendar_domains || {}, open = nbOpen();
+    const rows = L.notebookRows(draft.notebooks, draft.subnotebooks, live);
+    const html = rows.filter((r) => r.kind === 'root')
+      .map((r) => nbRootRow(r, rows.filter((x) => x.kind === 'sub' && x.root === r.id), kw, dom, !!open[r.id])).join('');
+    $('nblist').innerHTML = html || (live
+      ? '<p class="sample">No notebooks yet.</p>'
+      : '<p class="sample">Can\'t reach Joplin to list notebooks. Try again in a minute.</p>');
     $('nbsheet').hidden = false;
     $('nbdone').focus();
   }
 
+  // Collapsed row count, kept current as sub-notebook switches change.
+  function nbRecount(group) {
+    const count = group && group.previousElementSibling && group.previousElementSibling.querySelector('.nbcount');
+    if (!count) return;
+    const tgs = group.querySelectorAll('.tg');
+    const off = [...tgs].filter((t) => t.getAttribute('aria-pressed') !== 'true').length;
+    count.textContent = L.subSummary(tgs.length, off);
+  }
+
   $('nblist').addEventListener('click', (e) => {
+    const d = e.target.closest('button.disc');
+    if (d) {
+      const open = d.getAttribute('aria-expanded') !== 'true', row = d.closest('.nbrow');
+      d.setAttribute('aria-expanded', open);
+      $(d.getAttribute('aria-controls')).hidden = !open;
+      const count = row.querySelector('.nbcount');
+      if (count) count.hidden = open;
+      P.nbOpen = L.setNbOpen(P.nbOpen, row.dataset.id, open);
+      saveP();
+      return;
+    }
     const t = e.target.closest('.tg');
-    if (t) t.setAttribute('aria-pressed', t.getAttribute('aria-pressed') !== 'true');
+    if (!t) return;
+    t.setAttribute('aria-pressed', t.getAttribute('aria-pressed') !== 'true');
+    nbRecount(t.closest('.nbsubs'));
   });
   const closeNotebooks = () => { $('nbsheet').hidden = true; draft = null; };
   $('nbedit').onclick = openNotebooks;
@@ -1581,22 +1650,23 @@
 
   $('nbdone').onclick = async () => {
     if (!draft) return;
-    const kw = {}, dom = {};
+    // Every row is read, collapsed or not (collapsed sub-notebooks are hidden, not removed).
+    const kw = {}, dom = {}, shown = [];
     document.querySelectorAll('#nblist .nbrow').forEach((row) => {
       const id = row.dataset.id, c = draft.notebooks[id];
       if (!c) return;
-      c.enabled = row.querySelector('[data-f=enabled]').getAttribute('aria-pressed') === 'true';
+      shown.push(id);
+      c.enabled = row.querySelector('.tg[data-f=enabled]').getAttribute('aria-pressed') === 'true';
       c.color = row.querySelector('[data-f=color]').value;
-      const k = splitList(row.querySelector('[data-f=kw]').value), d = splitList(row.querySelector('[data-f=dom]').value);
-      if (k.length) kw[id] = k;
-      if (d.length) dom[id] = d;
+      kw[id] = splitList(row.querySelector('[data-f=kw]').value);
+      dom[id] = splitList(row.querySelector('[data-f=dom]').value);
     });
     document.querySelectorAll('#nblist .nbsub').forEach((row) => {
       const c = (draft.subnotebooks || {})[row.dataset.id];
       if (c) c.enabled = row.querySelector('[data-f=enabled]').getAttribute('aria-pressed') === 'true';
     });
-    draft.calendar_keywords = kw;
-    draft.calendar_domains = dom;
+    draft.calendar_keywords = L.mergeCalendarLists(draft.calendar_keywords, shown, kw);
+    draft.calendar_domains = L.mergeCalendarLists(draft.calendar_domains, shown, dom);
     try {
       const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) });
       if (!r.ok) throw new Error(r.status === 403 ? 'Read-only: not saved' : 'HTTP ' + r.status);
@@ -1604,6 +1674,86 @@
     closeNotebooks();
     flushPending();
     load();
+  };
+
+  // ── Settings > Kanban configuration (Task Sync's views config in /shared) ──
+  let kv = null;   // {notebooks, saved: views as loaded, views: views being edited}
+  const kvTitle = (id) => ((kv && kv.notebooks.find((n) => n.id === id)) || { title: '?' }).title;
+
+  function paintKanbanRoutes() {
+    const routes = L.kanbanRouting(kv.notebooks, kv.views);
+    document.querySelectorAll('#kvlist .kvrow').forEach((row) => {
+      const r = routes[row.dataset.id];
+      const el = row.querySelector('small');
+      el.textContent = L.kanbanRouteText(r, kvTitle);
+      el.classList.toggle('on', !!(r && r.home));
+    });
+    const gone = L.kanbanRemovals(kv.saved, kv.views);
+    $('kvwarn').textContent = gone.length
+      ? 'Saving deletes these 00 notes on the next pass: ' + gone.map((g) => `${kvTitle(g.id)} (${g.views.join(', ')})`).join('; ') + '.'
+      : '';
+  }
+
+  function kvStatusText(d) {
+    const st = d.status || {};
+    const when = st.available ? `Task Sync last ran ${fmtClock(st.finished_at)}${st.ok ? '' : ' (failed: ' + (st.error || 'see its log') + ')'}.` : 'Task Sync has not reported a run yet.';
+    return `Applies on the next Task Sync pass (up to 15 min). ${when}`;
+  }
+
+  async function openKanban() {
+    $('set').style.display = 'none';
+    $('gear').setAttribute('aria-expanded', 'false');
+    let d;
+    try {
+      const r = await fetch('/api/task-sync/views', { cache: 'no-store' });
+      d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    } catch (e) { return note('Could not load the Kanban configuration: ' + e.message, true); }
+    kv = { notebooks: d.notebooks || [], saved: d.views || {}, views: JSON.parse(JSON.stringify(d.views || {})) };
+    $('kvstatus').textContent = kvStatusText(d);
+    const blocked = !d.shared ? 'The shared folder is not set up on this server, so nothing can be saved.'
+      : !d.exists ? 'Task Sync has not written its configuration yet. It does on its first pass; saving is off until then.'
+        : d.error ? `The saved configuration cannot be read (${d.error}). Task Sync is paused until it is fixed; saving here replaces it.`
+          : !canWrite() ? 'Read-only: changes will not save.' : '';
+    $('kvmsg').textContent = blocked;
+    $('kvsave').disabled = !d.shared || !d.exists || !canWrite();
+    const box = (id, k, label) => `<label><input type="checkbox" data-k="${k}"${(kv.views[id] || {})[k] === true ? ' checked' : ''} aria-label="${esc(label)}"></label>`;
+    $('kvlist').innerHTML = kv.notebooks.map((n) => `
+      <div class="kvrow" data-id="${esc(n.id)}" style="--d:${Number(n.depth) || 0}">
+        <span class="nm"><b>${esc(n.title)}</b><small></small></span>
+        ${box(n.id, 'task_list', `Task List in ${n.path}`)}${box(n.id, 'kanban', `Kanban in ${n.path}`)}${box(n.id, 'weekly', `Weekly in ${n.path}`)}${box(n.id, 'include_subnotebooks', `Include sub-notebooks of ${n.path}`)}
+      </div>`).join('') || '<p class="sample">No notebooks.</p>';
+    paintKanbanRoutes();
+    $('kvsheet').hidden = false;
+    $('kvcancel').focus();
+  }
+
+  $('kvlist').addEventListener('change', (e) => {
+    const cb = e.target.closest('input[type=checkbox]');
+    const row = e.target.closest('.kvrow');
+    if (!cb || !row || !kv) return;
+    const id = row.dataset.id;
+    const c = kv.views[id] || (kv.views[id] = { task_list: false, kanban: false, weekly: false, include_subnotebooks: false });
+    c[cb.dataset.k] = cb.checked;
+    paintKanbanRoutes();
+  });
+  const closeKanban = () => { $('kvsheet').hidden = true; kv = null; };
+  $('kvEdit').onclick = openKanban;
+  $('kvcancel').onclick = closeKanban;
+  $('kvsheet').addEventListener('click', (e) => { if (e.target === $('kvsheet')) closeKanban(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('kvsheet').hidden) closeKanban(); });
+  $('kvsave').onclick = async () => {
+    if (!kv) return;
+    $('kvsave').disabled = true;
+    try {
+      await postJson('/api/task-sync/views', { views: kv.views });
+    } catch (e) {
+      $('kvmsg').textContent = 'Could not save. ' + e.message;
+      $('kvsave').disabled = false;
+      return;
+    }
+    closeKanban();
+    note('Saved. Applies on the next Task Sync pass (up to 15 min).');
   };
 
   // ── Settings > People: Merge tab, Hide tab, merge dialog, results ──────────

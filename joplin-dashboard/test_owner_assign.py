@@ -370,7 +370,7 @@ class PlaceholderGroupTests(unittest.TestCase):
 
 class OwnerTextTests(unittest.TestCase):
     def test_raw_owner_text_or_none(self):
-        import task_edit as te
+        from joplin_common import task_edit as te
         self.assertEqual(te.owner_text("- [ ] x (Owner: Speaker 1/2 \u2014 not individually assigned, Due: y) <!-- tid:abc123 -->"),
                          "Speaker 1/2 \u2014 not individually assigned")
         self.assertEqual(te.owner_text("- [ ] x (Owner: Katie) <!-- tid:abc123 -->"), "Katie")

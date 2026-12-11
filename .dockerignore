@@ -1,0 +1,34 @@
+# Build context for both images is the repo root:
+#   docker build -f joplin-dashboard/Dockerfile .
+#   docker build -f joplin-task-sync/Dockerfile .
+# Only joplin-dashboard/, joplin-task-sync/ and joplin_common/ are needed. Everything
+# else is left out, and secrets and local data never enter the context.
+*
+!joplin-dashboard/
+!joplin-task-sync/
+!joplin_common/
+
+# Secrets and local state, wherever they sit
+**/.env
+**/.env.*
+**/*.env
+**/settings.json
+**/settings.json.bak*
+**/*.jsonl
+**/done_snapshot.json
+**/state.json
+**/config.json
+**/*.log
+**/task-sync-test-log-*.txt
+**/memory/
+**/docs/
+**/jstests/
+**/scratchpad/
+**/.git
+**/__pycache__/
+**/*.pyc
+**/.venv/
+**/venv/
+**/.pytest_cache/
+**/test_*.py
+**/fixtures/

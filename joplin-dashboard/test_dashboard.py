@@ -1,6 +1,5 @@
 """Tests for the Joplin dashboard. Run: python3 -m unittest -v"""
 
-import importlib.util
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -14,7 +13,7 @@ import tempfile as _tempfile
 # Never write the task log next to the real settings.json during tests.
 jd.TASK_LOG = Path(_tempfile.mkdtemp(prefix="dash-test-")) / "task_changes.jsonl"
 jd.log.setLevel("WARNING")  # quiet the per-write INFO lines
-import task_parser as tp
+from joplin_common import task_parser as tp
 
 
 def fake_response(status, text="", json_data=None):
@@ -466,32 +465,13 @@ class SummaryShapeTests(unittest.TestCase):
                                     "first_meeting", "summary", "calendar_error"})
 
 
-MEETINGGUI_SYNC =Path.home() / "Applications/MeetingGui/joplin_task_sync.py"
+class SharedParserTests(unittest.TestCase):
+    """The parser is one shared module now (joplin_common), imported by Task Sync too.
+    Replaces the old parity test against the laptop copy of joplin_task_sync.py."""
 
-
-@unittest.skipUnless(MEETINGGUI_SYNC.exists(), "joplin_task_sync.py not present (e.g. in Docker)")
-class ParserParityTests(unittest.TestCase):
-    """task_parser.py is a verbatim extract; fail loudly if the original drifts."""
-
-    def test_matches_original(self):
-        spec = importlib.util.spec_from_file_location("joplin_task_sync", MEETINGGUI_SYNC)
-        orig = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(orig)
-        for name in ("TASK_RE", "OWNER_EXPLICIT_RE", "OWNER_BOLD_RE", "OWNER_PLAIN_RE", "DUE_RE"):
-            self.assertEqual(getattr(tp, name).pattern, getattr(orig, name).pattern, name)
-        for name in ("_UNASSIGNED_OWNERS", "EXCLUDED_NOTE_TITLES", "TASK_LIST_TITLE",
-                     "KANBAN_TITLE", "WEEKLY_BOARD_TITLE"):
-            self.assertEqual(getattr(tp, name), getattr(orig, name), name)
-        samples = ["- [ ] Send it (Owner: Jason / Vipul, Due: 5/3/2026) <!-- tid:abc123 -->",
-                   "  - [x] **Neal:** confirm title (due: May 3, 2026)",
-                   "- [ ] Speaker 2 drafts (Owner: Speaker 2 drafts, Due: Not specified)"]
-        for line in samples:
-            self.assertEqual(tp.parse_tasks(line), orig.parse_tasks(line))
-            text = tp.parse_tasks(line)[0]["text"]
-            self.assertEqual(tp.extract_owners(text), orig.extract_owners(text))
-            self.assertEqual(tp.extract_due(text), orig.extract_due(text))
-            self.assertEqual(tp._normalize_date(tp.extract_due(text)),
-                             orig._normalize_date(orig.extract_due(text)))
+    def test_dashboard_uses_the_shared_modules(self):
+        self.assertEqual(tp.__name__, "joplin_common.task_parser")
+        self.assertEqual(jd.te.__name__, "joplin_common.task_edit")
 
 
 class RichTextTaskLineTests(unittest.TestCase):
@@ -993,3 +973,38 @@ class TaskRevertTests(unittest.TestCase):
         self.assertNotEqual(self.joplin.notes["t1"]["todo_due"], 111)
         self.assertEqual(self.post("/api/task/revert", change_id="c-todo-01").status_code, 200)
         self.assertEqual(self.joplin.notes["t1"]["todo_due"], 111)
+
+
+class LocalTodayBucketTests(unittest.TestCase):
+    """Moved from test_task_edit.py when task_edit went to joplin_common: it needs the dashboard."""
+    NY = ZoneInfo("America/New_York")
+
+    def test_new_york_midnight_decides_today(self):
+        from joplin_common import task_edit as te
+        # 23:30 on Dec 6 in New York is already Dec 7 in UTC: still Dec 6 here.
+        late = datetime(2026, 12, 6, 23, 30, tzinfo=self.NY)
+        self.assertEqual(jd.local_today(late), date(2026, 12, 6))
+        # 00:10 on Dec 7 in New York is still Dec 7 05:10 UTC.
+        early = datetime(2026, 12, 7, 0, 10, tzinfo=self.NY)
+        self.assertEqual(jd.local_today(early), date(2026, 12, 7))
+        self.assertEqual(te.bucket_for(date(2026, 12, 6), jd.local_today(early)), "overdue")
+        self.assertEqual(te.bucket_for(date(2026, 12, 7), jd.local_today(late)), "tomorrow")
+
+
+class SharedFixtureTests(unittest.TestCase):
+    """joplin_common/fixtures/task_lines.json through the dashboard's read path.
+    Task Sync's tests read the same file through its own path."""
+
+    def test_extract_tasks_reads_the_fixture(self):
+        import json
+        cases = json.loads((Path(__file__).parent / "joplin_common" / "fixtures" / "task_lines.json")
+                           .read_text())["lines"]
+        notes = [{"id": "n1", "title": "Fixture", "parent_id": "f1",
+                  "body": "\n".join(c["line"] for c in cases) + "\n"}]
+        tasks = jd.extract_tasks(notes, [{"id": "f1", "title": "Work", "parent_id": ""}])
+        self.assertEqual(len(tasks), len(cases))
+        for t, c in zip(tasks, cases):
+            with self.subTest(line=c["line"]):
+                self.assertEqual((t["text"], t["checked"]), (c["text"], c["checked"]))
+                self.assertEqual(t["due"].isoformat() if t["due"] else None, c["due_iso"])
+                self.assertEqual(tp.extract_owners(t["text"]), c["owners"])

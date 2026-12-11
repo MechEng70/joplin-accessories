@@ -26,9 +26,10 @@ import notebook_visibility as nv
 import owner_bulk
 import owner_merge
 import branding
-import task_edit as te
+from joplin_common import task_edit as te
 import themes
-import task_parser as tp
+from joplin_common import task_parser as tp
+from joplin_common import views as tsv
 
 try:
     import icalendar
@@ -412,6 +413,7 @@ def extract_tasks(notes, folders):
             "note_title": note.get("title", ""),
             "root_id":    chain[0]["id"] if chain else "",
             "path_ids":   [f["id"] for f in chain],
+            "path_titles": [f["title"] for f in chain],
             "path":       " / ".join(f["title"] for f in chain),
         }
         if note.get("is_todo"):
@@ -504,8 +506,11 @@ def get_notebooks(settings, folders_raw):
     for title in dup_titles:
         live_ids_by_title.pop(title, None)
 
-    changed = reconcile_stale_notebooks(settings, live_ids_by_title)
-    changed = nv.sync_subnotebooks(settings, folder_chains(folders_raw)) or changed
+    # Notebooks that moved between root and sub-notebook first, so a demoted root is not taken for a vanished one.
+    chains = folder_chains(folders_raw)
+    changed = nv.reconcile_root_moves(settings, chains)
+    changed = reconcile_stale_notebooks(settings, live_ids_by_title) or changed
+    changed = nv.sync_subnotebooks(settings, chains) or changed
     color_idx = len([v for v in nb_settings.values() if "color" in v])
 
     notebooks = {}
@@ -521,6 +526,10 @@ def get_notebooks(settings, folders_raw):
             changed = True
 
         conf = nb_settings[rid]
+        if "color" not in conf:  # promoted from sub-notebook with no former color
+            conf["color"] = DEFAULT_COLORS[color_idx % len(DEFAULT_COLORS)]
+            color_idx += 1
+            changed = True
         if conf.get("label") != root["title"]:
             conf["label"] = root["title"]
             changed = True
@@ -664,6 +673,9 @@ def build_tasks(tasks, notebooks, enabled_ids, today, snapshot_checked, aliases=
             "notebook_id":    task["root_id"],
             "notebook_name":  nb.get("name", "Other"),
             "notebook_path":  task["path"] or nb.get("name", "Other"),
+            # Root first, down to the notebook the task sits in (Tasks > Notebook subgroups, sub-notebook chips).
+            "notebook_path_ids":    list(task.get("path_ids") or ([task["root_id"]] if task.get("root_id") else [])),
+            "notebook_path_titles": list(task.get("path_titles") or [nb.get("name", "Other")]),
             "notebook_color": nb.get("color", "#888780"),
             "owners":         te.apply_aliases(te.normalize_owners(tp.extract_owners(task["text"])), aliases),
         })
@@ -1023,8 +1035,18 @@ def login():
 
 @app.route("/api/settings", methods=["GET"])
 def get_settings():
+    """settings.json, healed against Joplin's notebooks, plus "_live": the notebook IDs Joplin has now
+    (see nv.live_ids), or None when Joplin can't be read. The Settings sheet lists only live notebooks."""
     settings = load_settings()
-    return jsonify(settings)
+    live = None
+    try:
+        folders = joplin_snapshot()["folders"] or []
+    except Exception as e:  # Joplin down: serve settings as saved, the sheet says it can't list notebooks
+        log.warning("settings: could not read notebooks: %s", safe_err(e))
+    else:
+        get_notebooks(settings, folders)  # saves any healing
+        live = nv.live_ids(folder_chains(folders))
+    return jsonify({**settings, "_live": live})
 
 
 @app.route("/api/settings", methods=["POST"])
@@ -1033,6 +1055,7 @@ def post_settings():
     data = request.get_json(force=True)
     if not isinstance(data, dict):
         return jsonify({"ok": False, "error": "Invalid JSON"}), 400
+    data.pop("_live", None)  # read-only, from GET
     # Branding has its own endpoints; a stale copy of settings must not wipe it.
     keep = load_settings().get("branding")
     if keep is None:
@@ -1300,6 +1323,125 @@ def api_sync_now():
         log.warning("cannot write the sync-now trigger: %s", e.strerror)
         return jsonify({"ok": False, "error": "Cannot ask the server to sync (shared folder not writable)"}), 503
     return jsonify({"ok": True, "requested_at": requested.isoformat()})
+
+
+# ── Kanban configuration (Task Sync's views config in /shared) ───────────────
+# Task Sync (joplin-task-sync, its own container) reads task-sync-views.json each pass to decide which
+# notebooks get the 00 - Task List / Kanban Board / Weekly Board notes, and writes task-sync-status.json
+# after each pass. Separate from the dashboard's own notebook switches (settings.json).
+TASK_SYNC_VIEWS_NAME = "task-sync-views.json"
+TASK_SYNC_STATUS_NAME = "task-sync-status.json"
+
+
+def read_task_sync_status():
+    """Task Sync's last pass from /shared, cleaned, or {"available": False}."""
+    out = {"available": False}
+    try:
+        path = SHARED_DIR / TASK_SYNC_STATUS_NAME
+        if path.stat().st_size > SYNC_STATUS_MAX_BYTES:
+            return out
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return out
+    if not isinstance(raw, dict):
+        return out
+
+    def when(key):
+        v = raw.get(key)
+        try:
+            return datetime.fromisoformat(v).isoformat() if isinstance(v, str) else None
+        except ValueError:
+            return None
+
+    finished = when("finished_at")
+    if not finished:
+        return out
+    err = raw.get("error")
+    interval = raw.get("interval_seconds")
+    out.update(available=True, finished_at=finished, next_run_at=when("next_run_at"), ok=raw.get("ok") is True,
+               error=err[:300] if isinstance(err, str) and err else None,
+               interval_seconds=interval if isinstance(interval, int) and not isinstance(interval, bool) else None)
+    return out
+
+
+def notebook_tree(folders):
+    """Notebooks in tree order (each root, then its children depth-first, by title), without Trash.
+    Each: id, title, parent_id, depth (0 = root), path ("Root / Child")."""
+    chains = folder_chains(folders)
+    kids = {}
+    for f in folders:
+        kids.setdefault(f.get("parent_id") or "", []).append(f)
+    rows = []
+
+    def walk(parent, depth, seen):
+        for f in sorted(kids.get(parent, []), key=lambda x: (x.get("title") or "").lower()):
+            if f["id"] in seen:
+                continue
+            chain = chains.get(f["id"]) or []
+            if chain and chain[0].get("title") in tsv.TRASH_TITLES:
+                continue
+            rows.append({"id": f["id"], "title": f.get("title", ""), "parent_id": f.get("parent_id") or "",
+                         "depth": depth, "path": " / ".join(c.get("title", "") for c in chain)})
+            walk(f["id"], depth + 1, seen | {f["id"]})
+
+    walk("", 0, frozenset())
+    return rows
+
+
+def _views_path():
+    return SHARED_DIR / TASK_SYNC_VIEWS_NAME
+
+
+@app.route("/api/task-sync/views", methods=["GET"])
+def get_task_sync_views():
+    """The notebook tree, Task Sync's views config and its last pass. Needs the key, like writing."""
+    if DASHBOARD_KEY and not can_write():
+        return jsonify({"ok": False, "error": "Open your key link on this device first"}), 403
+    try:
+        folders = joplin_snapshot()["folders"] or []
+    except Exception as e:
+        return jsonify({"ok": False, "error": joplin_error_message(e)}), 502
+    error = None
+    try:
+        conf = tsv.load_views(_views_path())
+        exists = conf is not None
+    except tsv.ViewsConfigError as e:
+        conf, exists, error = None, True, str(e)
+    return _no_cache(jsonify({
+        "ok": True, "notebooks": notebook_tree(folders), "views": conf or {}, "exists": exists, "error": error,
+        "shared": SHARED_DIR.is_dir(), "status": read_task_sync_status()}))
+
+
+@app.route("/api/task-sync/views", methods=["POST"])
+@require_write_auth
+def post_task_sync_views():
+    """Replace Task Sync's views config (atomic: temp file, then rename). Only live notebook ids are kept.
+    Refused until Task Sync has written the file once (its first pass builds it from the old exclusion
+    list); saving before that would replace that migration with whatever the page showed."""
+    if not SHARED_DIR.is_dir():
+        return jsonify({"ok": False, "error": "The shared folder is not set up on this server"}), 503
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("views"), dict):
+        return jsonify({"ok": False, "error": "Invalid JSON"}), 400
+    try:
+        clean = tsv.normalize_views(data["views"])
+    except tsv.ViewsConfigError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    path = _views_path()
+    if not path.exists():
+        return jsonify({"ok": False, "error": "Task Sync has not run yet. Try again after its first pass."}), 409
+    try:
+        live = {f["id"] for f in joplin_snapshot()["folders"] or []}
+    except Exception as e:
+        return jsonify({"ok": False, "error": joplin_error_message(e)}), 502
+    clean = {k: v for k, v in clean.items() if k in live}
+    try:
+        tsv.save_views(path, clean)
+    except OSError as e:
+        log.warning("cannot write the task sync views config: %s", e.strerror)
+        return jsonify({"ok": False, "error": "Cannot save (shared folder not writable)"}), 503
+    log.info("task sync views saved: %d notebook(s) selected", len(clean))
+    return jsonify({"ok": True, "views": clean})
 
 
 def _plural(n, word):
@@ -1725,7 +1867,7 @@ def _scope_notes(snap):
         if chain and chain[0]["title"] in EXCLUDED_NOTEBOOKS:
             continue
         if chain and not nv.is_visible({"path_ids": [f["id"] for f in chain]}, enabled_ids):
-            continue  # switched off in Settings > Notebook colors (notes with no notebook stay in scope, as before)
+            continue  # switched off in Settings > Notebook configuration and colors (notes with no notebook stay in scope, as before)
         out.append((note, chain[0]["id"] if chain else "", chain[0]["title"] if chain else "Other"))
     return out
 

@@ -3,7 +3,7 @@
 import unittest
 
 import owner_merge as om
-import task_edit as te
+from joplin_common import task_edit as te
 
 
 class MergeLineTests(unittest.TestCase):
