@@ -307,7 +307,10 @@ html.locked,html.locked body{overflow:hidden;overscroll-behavior:none}
 .sheet{background:var(--card);color:var(--ink);border-radius:var(--radius-panel);width:min(720px,100%);max-height:calc(100vh - 32px);overflow:auto;padding:16px 18px 20px;box-shadow:var(--shadow-panel),var(--glow)}
 .sheet>header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
 .sheet h2{font-size:20px}
-.sheetbtns{display:flex;gap:8px}
+/* Long titles wrap beside the buttons; the buttons never shrink (360px phones). */
+.sheet>header h2{flex:1 1 auto;min-width:0;overflow-wrap:break-word}
+.sheetbtns{display:flex;gap:8px;flex-shrink:0}
+.sheetbtns button{flex-shrink:0;white-space:nowrap}
 .nbrow{display:grid;grid-template-columns:auto auto 1fr auto;gap:8px 12px;align-items:center;padding:10px 0;border-top:var(--border-w) solid var(--rule)}
 .nbrow .nm{font-weight:600;overflow-wrap:anywhere}
 .nbrow .match{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:8px}

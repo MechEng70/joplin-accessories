@@ -9,6 +9,7 @@
 //   - phone header: title not cut, sync status on one line, at 360px
 //   - notebook sheet: a demoted root shows only as a sub-notebook; roots collapse, and stay open across a reload
 //   - Tasks > Notebook: sub-notebook subgroups that fold and stay folded; sub-notebook chips drill down, no overflow
+//   - sheet headers at 360px: buttons never shrink, overlap or clip; long titles wrap beside them
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
@@ -562,4 +563,61 @@ test('Tasks > Notebook at 360x780: Teaching shows MSM and UGA subgroups, folds s
     await page.until('!document.getElementById("subnbs").hidden');
     assert.strictEqual(await page.ev('document.querySelector("#subnbs [data-sub=\'\']").getAttribute("aria-pressed")'), 'true', 'sub choice cleared by All');
   }, { folders, notes });
+});
+
+// Sheet header at 360px: the buttons keep their size and sit side by side; a long title wraps beside them.
+const HEADER_CHECK = (sel) => `(() => {
+  const sheet = document.querySelector(${JSON.stringify(sel + ' .sheet')});
+  const head = sheet.querySelector(':scope > header');
+  const s = sheet.getBoundingClientRect(), h2 = head.querySelector('h2').getBoundingClientRect();
+  const btns = [...head.querySelectorAll('.sheetbtns button')].filter((b) => b.getBoundingClientRect().width);
+  const bad = [];
+  btns.forEach((b, i) => {
+    const r = b.getBoundingClientRect(), name = b.textContent.trim();
+    if (b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1) bad.push('clipped: ' + name);
+    if (r.left < s.left - 0.5 || r.right > s.right + 0.5 || r.right > innerWidth + 0.5) bad.push('outside the sheet: ' + name);
+    if (r.left < h2.right - 0.5 && r.top < h2.bottom && r.bottom > h2.top) bad.push('over the title: ' + name);
+    const next = btns[i + 1];
+    if (next) {
+      const n = next.getBoundingClientRect();
+      if (r.right > n.left + 0.5 && r.top < n.bottom && r.bottom > n.top) bad.push('overlaps: ' + name + ' / ' + next.textContent.trim());
+    }
+  });
+  return { bad, buttons: btns.length, titleLines: Math.round(h2.height / parseFloat(getComputedStyle(head.querySelector('h2')).lineHeight || 24)) };
+})()`;
+
+test('360x780: sheet header buttons never overlap or clip (Notebook configuration and colors, Kanban configuration)', OPTS, async () => {
+  const folders = [
+    { id: 'f1', title: 'Alpha', parent_id: '' },
+    { id: 'f2', title: 'Beta', parent_id: 'f1' },
+  ];
+  await withApp(async ({ page, base }) => {
+    await page.size(360, 780);
+    await page.go(`${base}/login?key=${KEY}`);
+    await page.go(`${base}/#today`);
+    await page.until(loaded);
+    for (const [btn, sheet, ready, close, label] of [
+      ['#nbedit', '#nbsheet', '!!document.querySelector("#nblist .nbrow")', '#nbcancel', 'Notebook configuration and colors'],
+      ['#kvEdit', '#kvsheet', '!!document.querySelector("#kvlist .kvrow")', '#kvcancel', 'Kanban configuration']]) {
+      await page.tap('#gear');
+      await sleep(300);
+      await page.tap(btn);
+      await page.until(ready);
+      await sleep(400);
+      const m = await page.ev(HEADER_CHECK(sheet));
+      assert.strictEqual(m.buttons, 2, `${label}: two header buttons`);
+      assert.deepStrictEqual(m.bad, [], `${label}: ${m.bad.join('; ')}`);
+      await page.tap(close);
+      await page.until(`document.querySelector('${sheet}').hidden`);
+      await sleep(300);
+    }
+    // The same rule holds for every other sheet header (opened by unhiding).
+    for (const id of ['#pplsheet', '#mgsheet', '#asheet', '#fsheet', '#csheet', '#nsheet', '#dsheet', '#apsheet']) {
+      await page.ev(`document.querySelector('${id}').hidden = false`);
+      await sleep(200);
+      const m = await page.ev(HEADER_CHECK(id));
+      assert.deepStrictEqual(m.bad, [], `${id}: ${m.bad.join('; ')}`);
+      await page.ev(`document.querySelector('${id}').hidden = true`);
+    }
+  }, { folders });
 });

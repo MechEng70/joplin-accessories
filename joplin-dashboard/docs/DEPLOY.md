@@ -89,39 +89,6 @@ Extra smoke checks (after section 4):
       Tasks after Done; turn it back on and they return.
 - [ ] No task from Personal / Health or Personal / Finance on any tab, and none of their owners in Settings > People.
 
-## v2.3.8 notes: sub-notebooks in Tasks > Notebook and the notebook chips (deployed 2026-12-10)
-
-On the same `v2.3.7` branch, one commit after v2.3.7, from the same worktree
-(`~/Documents/git/joplin-accessories-v2.3.7/joplin-dashboard`). Deploying v2.3.8 also deploys v2.3.7, so do the
-v2.3.7 smoke checks below as well. `TAG` / `COMMIT` in step 0 must print `v2.3.8` and the v2.3.8 commit.
-
-- Tasks > Notebook: each root shows its total, then a subgroup per notebook its tasks sit in, labelled with the path
-  below the root (`MSM - MSBT / MSBT`), each with its own count. Tasks directly in the root come first, under the root's
-  name. A root with one subgroup shows no subgroup header. Both levels fold; folds are kept per device in the existing
-  `dashPrefs.tkClosed` list (subgroups as `notebook:<root>/<notebook>`). Everything starts open.
-- Notebook chips: picking a root (chip on desktop, the notebook menu on the phone) shows a second row with its
-  sub-notebooks at every level that have open tasks for the person filter, with counts. A sub-notebook chip filters
-  every view (tiles, Today, Board, Tasks) to that notebook and everything below it. "All" or another root clears it.
-  Like the root chip, the choice is not kept across a reload. Merge names still scopes by root.
-- Hidden sub-notebooks (Settings switches) never send tasks, so they never appear as groups or chips.
-- `/api/data` tasks gain `notebook_path_ids` and `notebook_path_titles`. `/api/summary` is unchanged. No settings
-  change, no new env, no Dockerfile change. Rollback (section 5) is safe: v2.3.7 ignores the new fields, and the new fold ids
-  in `dashPrefs` do nothing there.
-
-Extra smoke checks (after section 4):
-
-- [ ] Tasks > Group by Notebook: Teaching shows its total, then subgroups for the MSM - MSBT paths and UGA, each with its
-      own count, and the counts add up to Teaching's total. Tasks directly in Teaching, if any, come first under "Teaching".
-- [ ] A root with tasks in one notebook only (no sub-notebooks used) shows its cards with no subgroup header.
-- [ ] Fold one subgroup and one root, hard refresh: both stay folded, the rest open. Unfold them again.
-- [ ] Chip drill-down (laptop): click Teaching; a second row shows "All of Teaching" and its sub-notebooks with counts.
-      Click UGA: the tiles, Today, Board and Tasks show only UGA tasks. Click All: both rows reset and every task is back.
-- [ ] Pick a person chip with no UGA tasks while UGA is picked: the UGA chip stays (count 0) and can be cleared.
-- [ ] Switch a ZZ Test sub-notebook off in Settings: it disappears from Tasks subgroups and the second chip row; switch
-      it back on.
-- [ ] Phone: pick Teaching in the notebook menu; the second row wraps under the menus with big enough chips, scrolls
-      inside itself if long, and nothing scrolls sideways. Subgroup headers in Tasks are easy to tap.
-
 ## v2.3.7 notes: Settings notebook sheet (deployed 2026-12-10 with v2.3.8)
 
 Built on branch `v2.3.7` from `9417b1e` in its own worktree, `~/Documents/git/joplin-accessories-v2.3.7`, because
@@ -166,6 +133,39 @@ Extra smoke checks (after section 4):
 - [ ] Phone: the sheet is full screen with no sideways scroll; the arrows are easy to hit; the count line wraps under the
       name cleanly; opening a long root scrolls inside the sheet.
 
+
+## v2.3.8 notes: sub-notebooks in Tasks > Notebook and the notebook chips (deployed 2026-12-10)
+
+On the same `v2.3.7` branch, one commit after v2.3.7, from the same worktree
+(`~/Documents/git/joplin-accessories-v2.3.7/joplin-dashboard`). Deploying v2.3.8 also deploys v2.3.7, so do the
+v2.3.7 smoke checks below as well. `TAG` / `COMMIT` in step 0 must print `v2.3.8` and the v2.3.8 commit.
+
+- Tasks > Notebook: each root shows its total, then a subgroup per notebook its tasks sit in, labelled with the path
+  below the root (`MSM - MSBT / MSBT`), each with its own count. Tasks directly in the root come first, under the root's
+  name. A root with one subgroup shows no subgroup header. Both levels fold; folds are kept per device in the existing
+  `dashPrefs.tkClosed` list (subgroups as `notebook:<root>/<notebook>`). Everything starts open.
+- Notebook chips: picking a root (chip on desktop, the notebook menu on the phone) shows a second row with its
+  sub-notebooks at every level that have open tasks for the person filter, with counts. A sub-notebook chip filters
+  every view (tiles, Today, Board, Tasks) to that notebook and everything below it. "All" or another root clears it.
+  Like the root chip, the choice is not kept across a reload. Merge names still scopes by root.
+- Hidden sub-notebooks (Settings switches) never send tasks, so they never appear as groups or chips.
+- `/api/data` tasks gain `notebook_path_ids` and `notebook_path_titles`. `/api/summary` is unchanged. No settings
+  change, no new env, no Dockerfile change. Rollback (section 5) is safe: v2.3.7 ignores the new fields, and the new fold ids
+  in `dashPrefs` do nothing there.
+
+Extra smoke checks (after section 4):
+
+- [ ] Tasks > Group by Notebook: Teaching shows its total, then subgroups for the MSM - MSBT paths and UGA, each with its
+      own count, and the counts add up to Teaching's total. Tasks directly in Teaching, if any, come first under "Teaching".
+- [ ] A root with tasks in one notebook only (no sub-notebooks used) shows its cards with no subgroup header.
+- [ ] Fold one subgroup and one root, hard refresh: both stay folded, the rest open. Unfold them again.
+- [ ] Chip drill-down (laptop): click Teaching; a second row shows "All of Teaching" and its sub-notebooks with counts.
+      Click UGA: the tiles, Today, Board and Tasks show only UGA tasks. Click All: both rows reset and every task is back.
+- [ ] Pick a person chip with no UGA tasks while UGA is picked: the UGA chip stays (count 0) and can be cleared.
+- [ ] Switch a ZZ Test sub-notebook off in Settings: it disappears from Tasks subgroups and the second chip row; switch
+      it back on.
+- [ ] Phone: pick Teaching in the notebook menu; the second row wraps under the menus with big enough chips, scrolls
+      inside itself if long, and nothing scrolls sideways. Subgroup headers in Tasks are easy to tap.
 
 ## v2.4.0 notes: shared parser, new build context, Kanban configuration (not deployed)
 
