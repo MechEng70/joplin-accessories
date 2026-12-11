@@ -167,7 +167,7 @@ Extra smoke checks (after section 4):
 - [ ] Phone: pick Teaching in the notebook menu; the second row wraps under the menus with big enough chips, scrolls
       inside itself if long, and nothing scrolls sideways. Subgroup headers in Tasks are easy to tap.
 
-## v2.4.0 notes: shared parser, new build context, Kanban configuration (not deployed)
+## v2.4.0 notes: shared parser, new build context, Kanban configuration (deployed 2026-12-11)
 
 Part of Phase 1 (Task Sync on the server): deploy together with `docs/TASK-SYNC-DEPLOY.md` (repo root docs), dashboard
 first.
@@ -182,7 +182,7 @@ first.
   `/shared/task-sync-status.json`. No new env variables; `/shared` is the mount the dashboard already has.
 - Extra smoke check after the deploy: Settings > Kanban configuration opens and lists the notebook tree. Before Task
   Sync runs on the server it says it has not written its configuration yet.
-## v2.4.1 notes: phone swipe survives a reload mid-gesture (not deployed; tagged v2.4.1-pre for review)
+## v2.4.1 notes: phone swipe survives a reload mid-gesture (deployed 2026-12-11)
 
 - Bug (all versions with card swipes, exposed 2026-12-11 by frequent server syncs): a reload that re-rendered the list
   while a finger was on a card replaced the card under the finger. Touch events stay on the removed node, so the swipe

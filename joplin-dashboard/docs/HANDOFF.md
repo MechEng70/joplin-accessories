@@ -62,6 +62,95 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.4.0 + Task Sync on the server, then v2.4.1, 2026-12-11)
+
+Phase 1 cutover, run with Jason watching; he ran every sudo step. `phase1-task-sync` merged into `main` (`--no-ff`,
+`9e1ebb8`), tag `v2.4.0` on the merge; `v2.4.1` (`3c1211b`) is the phone swipe fix below. Both tags annotated and
+pushed with `main`. `./check.sh` (root) green before the merge, on the v2.4.1 tree and on `c815798` (370 dashboard +
+211 Task Sync + 17 headless Python, 217 node incl. the Chrome phone tests, Semgrep, Snyk 0 open high). The server mirror
+`/home/plex/apps/joplin-accessories/` was created this morning (first rsync); its `static/app.js` has the sha256 of
+tag v2.4.1. At the v2.4.1 build `HEAD` was one commit past the tag (`check.sh --monitor` and a docs line); no file in
+the image differed.
+
+- **Dashboard v2.4.0:** built with `APP_VERSION=v2.4.0 APP_COMMIT=9e1ebb8`, import and `version.json` checked,
+  swapped 07:42, healthy in about a minute. Footer read v2.4.0 on Jason's phone.
+- **Task Sync** (`docs/TASK-SYNC-DEPLOY.md` steps 1 to 8):
+  - Headless DB backup `/home/plex/media/configs/joplin-headless/data.bak-20261211-074429` (132M, `joplin` stopped
+    for the copy).
+  - Laptop timer disabled 07:45 (`systemctl --user disable --now joplin-task-sync.timer`; desktop Joplin was closed,
+    so the 07:34 pass had only logged "Cannot reach Joplin"; last good laptop pass 2026-12-10 22:00).
+  - `/data` (`/home/plex/media/configs/joplin-task-sync/`, 10001, 700) holds the laptop's `state.json` (base_version
+    1, 4543 tasks), `config.json` and `conflicts.log`. `config.json` has `"excluded_notebooks": []`: Jason chose to
+    keep it, so Personal is in the views and has 00 notes; he sets views in the Kanban configuration panel from now on.
+  - Env file `/home/plex/media/configs/joplin-task-sync.env` (600, token line copied from the dashboard's, never
+    printed).
+  - Image `joplin-task-sync:local` = `971e0b50fce2`. Dry run (`~/task-sync-dryrun-20261211-0750.txt` on the server):
+    19 writes, 3 deletes, 0 conflicts. Source writes were tid markers only (2 notes). The 3 deletes were PapEasy's
+    empty 00 notes (PapEasy is a sub-notebook since v2.3.7's move, its old root-level boards empty since Dec 9);
+    Jason approved, they went to the Joplin trash.
+  - Container `joplin-task-sync` started 07:52 (`--restart unless-stopped --stop-timeout 120`). Pass 1: full sweep,
+    565 notes, 19 written, 3 deleted, views config written (9 roots). Pass 2 08:07: 20 notes, 4 writes (a new task in
+    the `Joplin` note picked up with the laptop out of the loop). Healthy by 08:07. Every pass `"ok": true`.
+  - Leak check by key name: `token|password|authorization` in `docker logs` and `/data/sync.log`: 0. (The guide's
+    old check loaded the token into a shell variable; replaced.)
+- **ZZ tests:** Task List ticked on a new ZZ Test / ZZ Sub through `POST /api/task-sync/views` (from inside the
+  dashboard container with its own key). 08:22 pass created ZZ Sub's `00 - Task List`; the ZZ Test root list showed
+  the task with `_(from [ZZ Sub](…))_`. An edit to that roll-up copy: 08:37 pass logged `edit in a roll-up copy: not
+  applied` in `conflicts.log` (tid `a1cj8n`, copy ZZ Test), rebuilt the copy, source untouched. Cleanup 09:45: ZZ Sub unticked through the panel API (views back to the 9
+  roots), both test notes to the Joplin trash; the 09:52 pass deleted ZZ Sub's `00 - Task List` to the trash but
+  left the three tasks on the ZZ Test 00 notes (the trash bug below). After the fix, the 10:16 pass hid them (ZZ Test
+  list: "No active tasks"); the empty ZZ Sub notebook was deleted 10:18. ZZ Test is back to `ZZ Dashboard` and its
+  00 notes.
+- **Phone swipe race (found on v2.4.0, fixed in v2.4.1):** on Jason's phone a swipe right on a ZZ card showed no Done
+  edge, and after a swipe + Undo further swipes did nothing until a reload. No write reached the server (lines
+  checked, queue is page memory only). Cause: a reload (the page re-reads after every server sync) re-rendered the
+  list while a finger was on a card; touch events stay on the removed node, so the swipe never finished. Not a
+  regression: a sync-race probe failed 3-4 swipes in 40 on every tag from v2.3.6 to v2.4.0, always with a redraw
+  mid-gesture; frequent syncs after the cutover exposed it. Fix: `render()` waits while a card gesture is under way
+  and draws on release, `touchcancel` resets the card, 10 s cap. Tests: swipe right on every tab and chip with Undo
+  and a second swipe; reload mid-swipe; touchcancel. Probe after the fix: 0 in 60. **The lasting freeze was not
+  reproduced** (after a lost swipe the next one always worked in headless Chrome). If it ever recurs: phone on USB,
+  `chrome://inspect` on the laptop, read its console and state live.
+- **Task Sync trash bug (found during the ZZ cleanup, fixed `c815798`):** Joplin's notes listing leaves trashed
+  notes out, so the sweep never re-read a trashed (or deleted) source note: its tasks stayed active and on the 00
+  notes for good, while the dashboard (same listing) dropped them, so the two disagreed. A tick on such a stale copy
+  even wrote `[x]` into the trashed note. Present since the laptop version; at fix time the only ghosts were the 3 ZZ
+  tasks (state vs live note ids). Fix: each pass lists the live note ids (`fields=id`, every page); tasks whose source
+  note is not live get `source_gone` (not `completed`) and leave the 00 notes; a restored note clears it and is
+  re-read the same pass, same tids. Guards: detection runs only on a complete listing (a failed page skips it and
+  warns); a pass that would hide tasks from more than 5 notes or more than 10% of active tasks hides nothing and puts
+  `warning` in the status file (new keys `gone_hidden`, `warning`); a trashed 00 note counts as gone and is rebuilt
+  fresh, trashed search hits are ignored; the dry run lists "Tasks to hide". 10 new tests (`test_gone_notes.py`),
+  Task Sync suite 211. Server dry run (`~/task-sync-dryrun-20261211-1012.txt`): only the 3 ZZ tasks, 3 ZZ Test boards,
+  0 source writes, 0 deletes. Loop restarted 10:16 on the new image; first pass the same, `"ok": true`.
+- **Dashboard v2.4.1:** rsync sent only `static/app.js`; built `APP_VERSION=v2.4.1 APP_COMMIT=3c1211b`, import,
+  `version.json` and the fix in the image checked; swapped 09:41, healthy in about a minute. Smoke: `/api/version`
+  `v2.4.1 · 3c1211b · built 2026-12-11 09:39`, `/api/data` 0.49 s, writes and `/api/task-sync/views` 403 without the
+  key, no traceback or key line. Jason's phone retest passed: several swipes right (Done) and left (Defer) in a row on
+  all three ZZ cards, no missed gesture, no freeze.
+- **Images (server):** dashboard `:local` = `063254743e1b` (v2.4.1), `:prev` = `777e18f693d0` (v2.4.0). Lost their
+  tag, no longer rollback targets: `bb91a2ad7d9c` (v2.3.6), `9f53d3be5bbd` (v2.3.8). Task Sync `:local` =
+  `2886ed3bf3de` (`c815798`, running), `:prev` = `971e0b50fce2` (v2.4.0, the first deploy).
+- **Snyk:** `snyk monitor --all-projects` fails here (the laptop-only pip projects have no venv). `./check.sh
+  --monitor` now monitors the two server images' requirement files, the same list `snyk test` uses; run after this
+  push, both snapshots uploaded.
+- **Backups and cleanup on or after 2026-12-25 (server):** `joplin-headless/data.bak-20261211-074429`;
+  `joplin-dashboard.bak-20261211` and `joplin-dashboard.bak-20261211-0937`; `~/task-sync-dryrun-20261211-0750.txt`;
+  the old `/home/plex/apps/JoplinDashboard`. Laptop: the timer and service unit files (timer already disabled).
+  `~/task-sync-dryrun-20261211-1012.txt`. `docker rmi joplin-dashboard:prev` and `joplin-task-sync:prev` after a few
+  days on the new images.
+- **Still to do:** Jason: Settings > Kanban configuration shows 9 roots ticked and "Task Sync last ran"; desktop Joplin
+  after it syncs: a 00 - Task List matches the dashboard, boards open in YesYouKan, PapEasy's 00 notes in the trash.
+  ROADMAP "done when": a week with no new conflict copies and the lists updating with the laptop asleep.
+- **Log noise, not a bug:** every pass logs the same 7 `Re-matched` lines (`Meeting Notes - 2026-12-09 14:14`,
+  `Tasks`): tid markers recovered in memory only, written with the next real change to those notes (laptop log has
+  690 such lines since Dec 10).
+- Rollback: dashboard `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev` (v2.4.0). Task Sync, to the first
+  deploy's code: `docker stop joplin-task-sync && docker rm joplin-task-sync`, then the step 7 `docker run` with
+  `joplin-task-sync:prev` (the old code ignores `source_gone`: hidden tasks would show again). Back to the laptop:
+  `docs/TASK-SYNC-DEPLOY.md` section 9 (put this commit's code on the laptop first, bring the server's state and
+  views back, re-enable the timer).
+
 ## Deploy record (v2.3.8, includes v2.3.7, 2026-12-10)
 
 Live at `https://dash.glithero.icu`. Dashboard only. Deployed from branch `v2.3.7` (worktree

@@ -1,7 +1,8 @@
 # Deploy Task Sync to the media server
 
-Phase 1 of `docs/ROADMAP.md`. **Nothing here has been run yet.** Jason runs each step after review; Claude Code may run
-them with Jason watching and stops before section 7 (starting the loop). Design: `docs/design/TASK-SYNC-SERVER.md`.
+Phase 1 of `docs/ROADMAP.md`. **Deployed 2026-12-11** (record: `joplin-dashboard/docs/HANDOFF.md`, "Deploy record
+(v2.4.0 + Task Sync on the server, then v2.4.1)"). Jason runs each step after review; Claude Code may run them with
+Jason watching and stops before section 7 (starting the loop). Design: `docs/design/TASK-SYNC-SERVER.md`.
 
 Task Sync moves from the laptop (systemd user timer, desktop Joplin) to a container next to headless Joplin, so the
 dashboard and Task Sync write through one Joplin database and cannot make conflict copies of each other. The dashboard

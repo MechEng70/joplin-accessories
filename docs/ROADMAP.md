@@ -31,7 +31,11 @@ Working rules that carry over from the redesign:
 parser is shared (`joplin_common/`, comma due-date bug fixed); tracking covers every notebook except Trash and the 00
 notes follow a views config (`/shared/task-sync-views.json`, any depth, roll-up into ancestors); the dashboard has a
 Kanban configuration panel to edit it; Task Sync has a Docker image with a 15-minute loop and a status file. Deploy
-steps and rollback: `docs/TASK-SYNC-DEPLOY.md`. The laptop timer still runs until the cutover.
+steps and rollback: `docs/TASK-SYNC-DEPLOY.md`.
+
+**Status 2026-12-11.** Deployed: Task Sync runs in the `joplin-task-sync` container on the server (15-minute loop),
+the laptop timer is disabled, dashboard v2.4.1 is live. Record: `joplin-dashboard/docs/HANDOFF.md`. Done when a week
+goes by with no new conflict copies and the lists update with the laptop asleep (check on or after 2026-12-18).
 
 **Why.** Conflict copies happen when the same note changes in two Joplin clients before they sync. Today the laptop's Task Sync writes through desktop Joplin while the dashboard writes through headless Joplin. Running both against the same headless Joplin makes them one client with one database, so they can't conflict with each other. Task Sync also keeps running when the laptop is asleep.
 
