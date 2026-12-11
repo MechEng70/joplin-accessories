@@ -9,6 +9,7 @@ class FakeJoplin:
         self.notes: dict[str, dict] = {}
         self.writes: list[tuple[str, str]] = []   # (note_id, body) for every update_note
         self.fail_writes: set[str] = set()        # note ids whose update_note raises
+        self.fail_listing = False                 # get_live_note_ids raises (a page failed)
         self._next = 0
 
     # -- test helpers -------------------------------------------------------
@@ -48,6 +49,17 @@ class FakeJoplin:
     def written_ids(self) -> set[str]:
         return {nid for nid, _ in self.writes}
 
+    def trash(self, nid: str) -> None:
+        """Joplin's trash: the note stays readable by id with deleted_time set, and drops out of
+        the notes listing. updated_time is left alone (a restore must not need a sweep)."""
+        self.notes[nid]["deleted_time"] = self._now()
+
+    def restore(self, nid: str) -> None:
+        self.notes[nid]["deleted_time"] = 0
+
+    def _live(self) -> list[dict]:
+        return [n for n in self.notes.values() if not n.get("deleted_time")]
+
     @staticmethod
     def _now() -> int:
         return int(time.time() * 1000)
@@ -59,7 +71,12 @@ class FakeJoplin:
     def get_note(self, nid: str) -> dict:
         if nid not in self.notes:
             raise KeyError(nid)
-        return dict(self.notes[nid])
+        return {"deleted_time": 0, **self.notes[nid]}
+
+    def get_live_note_ids(self) -> set[str]:
+        if self.fail_listing:
+            raise ConnectionError("notes listing failed on page 2")
+        return {n["id"] for n in self._live()}
 
     def update_note(self, nid: str, body: str) -> None:
         if nid in self.fail_writes:
@@ -76,13 +93,14 @@ class FakeJoplin:
         return [dict(nb) for nb in self.notebooks.values()]
 
     def get_all_notes(self, since_ms=None) -> list[dict]:
-        notes = sorted(self.notes.values(), key=lambda n: n["updated_time"], reverse=True)
+        notes = sorted(self._live(), key=lambda n: n["updated_time"], reverse=True)
         if since_ms is not None:
             notes = [n for n in notes if n["updated_time"] > since_ms]
         return [dict(n) for n in notes]
 
     def search_notes_by_title(self, title: str) -> list[dict]:
-        return [dict(n) for n in self.notes.values() if n["title"] == title]
+        # Includes trashed notes, with deleted_time: callers must filter.
+        return [{"deleted_time": 0, **n} for n in self.notes.values() if n["title"] == title]
 
     def delete_note(self, nid: str) -> None:
         self.notes.pop(nid, None)

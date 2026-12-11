@@ -164,6 +164,12 @@ RETRY_DELAYS = (0.5, 1, 2)
 # it (excluded_notebooks used to limit the sweep) gets one full sweep.
 SWEEP_SCOPE = 2
 
+# Source notes in Joplin's trash (or deleted) hide their tasks from the 00 notes. Safety cap: a pass
+# that would hide tasks from more notes than this, or more than this share of the active tasks, hides
+# nothing and puts a warning in the status file (a bad listing must never empty the lists).
+GONE_MAX_NOTES = 5
+GONE_MAX_SHARE = 0.10
+
 # Old default of config.json's excluded_notebooks. Since the views config it only seeds
 # the first views config (see load_views_config); tracking skips Trash alone.
 EXCLUDED_ROOT_NOTEBOOKS = {"Personal", "Trash"}
@@ -398,7 +404,7 @@ class JoplinClient:
 
     def get_note(self, nid: str) -> dict:
         r = self._call("GET", f"notes/{nid}",
-                       params=self._p({"fields": "id,title,body,parent_id,updated_time"}))
+                       params=self._p({"fields": "id,title,body,parent_id,updated_time,deleted_time"}))
         r.raise_for_status()
         return r.json()
 
@@ -422,6 +428,19 @@ class JoplinClient:
                 break
             page += 1
         return results
+
+    def get_live_note_ids(self) -> set:
+        """Every note id outside the trash (Joplin's listing leaves trashed notes out), all
+        pages. Raises if any page fails: a partial set must never count as the truth."""
+        ids, page = set(), 1
+        while True:
+            r = self._call("GET", "notes", params=self._p({"page": page, "limit": 100, "fields": "id"}))
+            r.raise_for_status()
+            data = r.json()
+            ids |= {n["id"] for n in data.get("items", [])}
+            if not data.get("has_more"):
+                return ids
+            page += 1
 
     def get_all_notes(self, since_ms: Optional[int] = None) -> list[dict]:
         results, page = [], 1
@@ -451,7 +470,7 @@ class JoplinClient:
     def search_notes_by_title(self, title: str) -> list[dict]:
         r = self._call("GET", "search",
                        params=self._p({"query": f'title:"{title}"',
-                                            "fields": "id,title,parent_id,body"}))
+                                            "fields": "id,title,parent_id,body,deleted_time"}))
         r.raise_for_status()
         return r.json().get("items", [])
 
@@ -756,12 +775,13 @@ def get_or_create_view_note(client: JoplinClient, kind: str, nb_id: str, nb_name
     cached = notes.get(nb_id)
     if cached:
         try:
-            client.get_note(cached)
-            return cached
+            if not client.get_note(cached).get("deleted_time"):
+                return cached
+            log.info(f"'{title}' for '{nb_name}' is in the trash: building a new one.")
         except Exception:
             log.warning(f"Cached '{title}' {cached} for '{nb_name}' gone. Searching...")
     for c in client.search_notes_by_title(title):
-        if c.get("parent_id") == nb_id and c.get("title") == title:
+        if c.get("parent_id") == nb_id and c.get("title") == title and not c.get("deleted_time"):
             notes[nb_id] = c["id"]
             log.info(f"Found existing '{title}' in '{nb_name}'.")
             return c["id"]
@@ -1391,7 +1411,8 @@ def backup_state_files(keep: int = BACKUP_KEEP) -> Optional[Path]:
 
 
 def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
-                managed: set, conflicts: list[dict], deletes: Optional[list[dict]] = None) -> str:
+                managed: set, conflicts: list[dict], deletes: Optional[list[dict]] = None,
+                gone: Optional[list[dict]] = None, warning: Optional[str] = None) -> str:
     """Human-readable list of the writes a run would make."""
     out = ["", "=== DRY RUN: planned writes (nothing was written) ==="]
     sources   = [n for n in planned if n not in managed]
@@ -1428,7 +1449,13 @@ def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
             out.append(f"      copy in '{c['copy_notebook']}', home '{c.get('home_notebook') or '-'}'")
         out.append(f"      source (kept): {c['source_text']}")
         out.append(f"      {c['list_origin'] or 'lists'} (dropped): {c['list_text']}")
-    if not planned and not conflicts and not deletes:
+    gone = gone or []
+    out.append(f"Tasks to hide (source note in the trash or deleted): {len(gone)}")
+    for g in gone:
+        out.append(f"  [{g['tid']}] '{g['note_title']}' ({g['note_id'][:8]}): {g['text'][:90]}")
+    if warning:
+        out.append(f"WARNING: {warning}")
+    if not planned and not conflicts and not deletes and not gone:
         out.append("Nothing to write.")
     return "\n".join(out)
 
@@ -1630,6 +1657,42 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     # Phase 1: Sweep updated source notes in every notebook except Trash:
     # inject tids, register new tasks.
     # -----------------------------------------------------------------------
+    # -----------------------------------------------------------------------
+    # Phase 0: which notes are live. Joplin's listing leaves trashed notes out, so a
+    # trashed source note is never swept again: its tasks are hidden after Phase 1
+    # (flag source_gone, not completed) and come back, same tids, if it is restored.
+    # Only a complete listing counts; a targeted run skips this.
+    # -----------------------------------------------------------------------
+    gone_list: list[dict] = []
+    warning:   Optional[str] = None
+    live:      Optional[set] = None
+    returned:  list[str] = []
+    if not target_note_id:
+        try:
+            live = set(client.get_live_note_ids())
+        except Exception as e:
+            warning = (f"Note listing incomplete ({redact(str(e))[:120]}): trash detection "
+                       f"skipped this pass.")
+            log.warning(warning)
+    if live is not None:
+        for _, map_key, view_title in VIEW_KINDS:
+            view_map = state.get(map_key, {})
+            for vnb, vnid in list(view_map.items()):
+                if vnid not in live:
+                    log.info(f"'{view_title}' in '{nb_name(vnb)}' is in the trash or deleted: "
+                             f"building a new one.")
+                    del view_map[vnb]
+        back: dict[str, list] = {}
+        for tid, rec in state["tasks"].items():
+            if rec.get("source_gone") and rec.get("source_note_id") in live:
+                back.setdefault(rec["source_note_id"], []).append(rec)
+        for nid, recs in back.items():
+            for rec in recs:
+                rec.pop("source_gone", None)
+            log.info(f"Source note '{recs[0].get('source_note_title', nid)}' is back from the "
+                     f"trash: {len(recs)} task(s) shown again.")
+            returned.append(nid)
+
     if target_note_id:
         raw_notes = [client.get_note(target_note_id)]
         log.info(f"Targeted sync for note {target_note_id}.")
@@ -1640,6 +1703,13 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         if full_sweep:
             log.info("Full sweep: tracking now covers every notebook except Trash.")
         raw_notes = client.get_all_notes(since_ms=since_ms)
+        swept = {n["id"] for n in raw_notes}
+        for nid in returned:          # a restore need not change updated_time
+            if nid not in swept:
+                try:
+                    raw_notes.append(client.get_note(nid))
+                except Exception as e:
+                    log.warning(f"Could not read restored note {nid}: {e}")
         log.info(f"Sweep: {len(raw_notes)} notes to process.")
 
     for note in raw_notes:
@@ -1704,6 +1774,33 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                     log.info(f"  Task [{tid}] removed from source note. Marking completed.")
                     rec["completed"] = True
 
+    # Hide the tasks of source notes that are no longer live, within the safety cap.
+    if live is not None:
+        cand = {tid: rec for tid, rec in state["tasks"].items()
+                if not rec.get("completed") and not rec.get("source_gone")
+                and rec.get("source_note_id") not in live}
+        if cand:
+            active = sum(1 for r in state["tasks"].values()
+                         if not r.get("completed") and not r.get("source_gone"))
+            gone_notes = {r["source_note_id"] for r in cand.values()}
+            if len(gone_notes) > GONE_MAX_NOTES or len(cand) > GONE_MAX_SHARE * active:
+                warning = (f"Not hiding {len(cand)} of {active} active tasks from {len(gone_notes)} "
+                           f"source notes in the trash or deleted: over the safety cap "
+                           f"({GONE_MAX_NOTES} notes, {GONE_MAX_SHARE:.0%} of active tasks). "
+                           f"Nothing hidden this pass; check Joplin.")
+                log.warning(warning)
+            else:
+                for tid, rec in sorted(cand.items()):
+                    rec["source_gone"] = True
+                    gone_list.append({"tid": tid, "note_id": rec["source_note_id"],
+                                      "note_title": rec.get("source_note_title", ""),
+                                      "text": rec.get("text", "")})
+                for nid in sorted(gone_notes):
+                    n = sum(1 for g in gone_list if g["note_id"] == nid)
+                    title = next(g["note_title"] for g in gone_list if g["note_id"] == nid)
+                    log.info(f"Source note '{title}' is in the trash or deleted: {n} task(s) "
+                             f"hidden from the 00 notes.")
+
     # -----------------------------------------------------------------------
     # Phase 2: Read every generated note, per notebook. Checks and Done columns
     # complete the task (any copy). Text, owner and due as each copy shows them
@@ -1753,7 +1850,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
         for t in tl_tasks:
             tid = t["tid"]
-            if tid not in state["tasks"]:
+            if tid not in state["tasks"] or state["tasks"][tid].get("source_gone"):
                 continue
             if t["checked"]:
                 if not state["tasks"][tid].get("completed"):
@@ -1777,7 +1874,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 if not tid or tid not in state["tasks"]:
                     continue
                 rec = state["tasks"][tid]
-                if rec.get("completed"):
+                if rec.get("completed") or rec.get("source_gone"):
                     continue
                 ref = ref_text(tid) or rec["text"]
 
@@ -1811,7 +1908,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 if not tid or tid not in state["tasks"]:
                     continue
                 rec = state["tasks"][tid]
-                if rec.get("completed"):
+                if rec.get("completed") or rec.get("source_gone"):
                     continue
                 ref = ref_text(tid) or rec["text"]
 
@@ -1836,7 +1933,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     # -----------------------------------------------------------------------
     rollup_rejected = 0
     for tid, rec in state["tasks"].items():
-        if rec.get("completed"):
+        if rec.get("completed") or rec.get("source_gone"):
             continue
         src_nid = rec["source_note_id"]
         try:
@@ -1905,7 +2002,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     # Backfill source_notebook_id for any tasks registered before this field
     # existed. A metadata fetch per affected task.
     for tid, rec in state["tasks"].items():
-        if rec.get("completed"):
+        if rec.get("completed") or rec.get("source_gone"):
             continue
         if not rec.get("source_notebook_id"):
             try:
@@ -1920,7 +2017,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     groups:  dict[str, dict] = {}     # notebook -> source note -> group
     pending: dict[str, dict] = {}     # tid -> routing and board positions, committed with the base
     for tid, rec in state["tasks"].items():
-        if rec.get("completed"):
+        if rec.get("completed") or rec.get("source_gone"):
             continue
         nb_id   = rec.get("source_notebook_id", "")
         home, shown = routing(nb_id)
@@ -2000,7 +2097,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             if nb in nb_map:
                 try:
                     extra = [c["id"] for c in client.search_notes_by_title(title)
-                             if c.get("parent_id") == nb and c.get("title") == title and c["id"] != nid]
+                             if c.get("parent_id") == nb and c.get("title") == title and c["id"] != nid
+                             and not c.get("deleted_time")]
                 except Exception:
                     extra = []
                 for x in extra:
@@ -2025,14 +2123,17 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         "rollup_rejected": rollup_rejected,
         "migration":       migrating,
         "views_migrated":  views_migrated,
+        "gone":            gone_list,
+        "warning":         warning,
         "plan":            "",
     }
 
     if dry_run:
         summary["plan"] = format_plan(planned, baseline, body_cache, titles, managed,
-                                      conflicts, deletes)
+                                      conflicts, deletes, gone_list, warning)
         log.info(f"DRY RUN: {len(planned)} note(s) would be written, {len(deletes)} "
-                 f"deleted, {len(conflicts)} conflict(s) would be logged.")
+                 f"deleted, {len(conflicts)} conflict(s) would be logged, "
+                 f"{len(gone_list)} task(s) hidden.")
         return summary
 
     if planned:
@@ -2131,6 +2232,8 @@ def status_from(summary: Optional[dict], started: datetime, ok: bool, error: Opt
         "conflicts":       len(s.get("conflicts", [])),
         "rollup_rejected": s.get("rollup_rejected", 0),
         "views_deleted":   len(s.get("deleted", [])),
+        "gone_hidden":     len(s.get("gone", [])),
+        "warning":         s.get("warning"),
         "interval_seconds": interval,
         "next_run_at":     ((started + timedelta(seconds=interval)).isoformat(timespec="seconds")
                             if interval else None),
