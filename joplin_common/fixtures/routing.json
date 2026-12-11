@@ -1,0 +1,56 @@
+{
+  "_about": "Views routing both sides must agree on: joplin_common/views.py (test_views.py) and the dashboard panel's Logic.kanbanRouting (jstests/logic.test.js). expect: notebook id -> {home: id or null, also: roll-up notebook ids, nearest first}.",
+  "notebooks": [
+    {"id": "fm", "title": "fractional MedTech", "parent_id": ""},
+    {"id": "ae", "title": "Active Engagements", "parent_id": "fm"},
+    {"id": "md", "title": "medara", "parent_id": "ae"},
+    {"id": "ar", "title": "Archive", "parent_id": "ae"},
+    {"id": "op", "title": "OrthoPreserve", "parent_id": ""},
+    {"id": "ds", "title": "Design", "parent_id": "op"},
+    {"id": "pe", "title": "Personal", "parent_id": ""},
+    {"id": "tr", "title": "Trash", "parent_id": ""},
+    {"id": "tx", "title": "Old", "parent_id": "tr"}
+  ],
+  "cases": [
+    {"name": "three levels, middle one keeps its own",
+     "views": {
+       "fm": {"task_list": true, "kanban": true, "weekly": true, "include_subnotebooks": true},
+       "ae": {"task_list": true, "kanban": true, "weekly": false, "include_subnotebooks": false},
+       "md": {"task_list": true, "kanban": false, "weekly": false, "include_subnotebooks": true},
+       "op": {"task_list": true, "kanban": true, "weekly": true, "include_subnotebooks": true},
+       "tr": {"task_list": true, "kanban": false, "weekly": false, "include_subnotebooks": true}
+     },
+     "expect": {
+       "fm": {"home": "fm", "also": []},
+       "ae": {"home": "ae", "also": ["fm"]},
+       "md": {"home": "md", "also": ["fm"]},
+       "ar": {"home": "ae", "also": ["fm"]},
+       "op": {"home": "op", "also": []},
+       "ds": {"home": "op", "also": []},
+       "pe": {"home": null, "also": []},
+       "tr": {"home": null, "also": []},
+       "tx": {"home": null, "also": []}
+     }},
+    {"name": "every level rolls up",
+     "views": {
+       "fm": {"task_list": true, "kanban": false, "weekly": false, "include_subnotebooks": true},
+       "ae": {"task_list": false, "kanban": true, "weekly": false, "include_subnotebooks": true},
+       "md": {"task_list": true, "kanban": true, "weekly": true, "include_subnotebooks": false}
+     },
+     "expect": {
+       "md": {"home": "md", "also": ["ae", "fm"]},
+       "ar": {"home": "ae", "also": ["fm"]},
+       "op": {"home": null, "also": []},
+       "ds": {"home": null, "also": []}
+     }},
+    {"name": "a notebook with every view off is not selected",
+     "views": {
+       "fm": {"task_list": true, "kanban": true, "weekly": true, "include_subnotebooks": false},
+       "md": {"task_list": false, "kanban": false, "weekly": false, "include_subnotebooks": true}
+     },
+     "expect": {
+       "md": {"home": "fm", "also": []},
+       "fm": {"home": "fm", "also": []}
+     }}
+  ]
+}

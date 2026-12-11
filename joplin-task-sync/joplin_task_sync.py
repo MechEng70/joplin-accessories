@@ -10,20 +10,36 @@ Design philosophy:
   sync. This eliminates all issues caused by Joplin's editors stripping
   HTML comments (<!-- tid:xxx -->) when a checkbox is toggled.
 
+Tracking vs views:
+  Tracking (sweep, tids, task records, merge) covers every notebook except a
+  root titled Trash. The 00 notes are views, built only for notebooks selected
+  in the views config (joplin_common/views.py; server: /shared/task-sync-views.json,
+  set in the dashboard's Kanban configuration panel), at any depth, each view
+  switchable per notebook. A task's home is the nearest selected notebook at or
+  above its note; it also shows, with a "(from <home>)" link, in every selected
+  ancestor above that with include_subnotebooks on. No selected ancestor: no
+  00 notes (the dashboard still shows it). No views file: one is built from
+  config.json's excluded_notebooks (every other root, all views), which
+  reproduces the old per-root notes.
+
 Workflow:
-  1. Sweep recently-updated source notes. Inject stable task IDs into any
-     task line that lacks one. Register new tasks in state.
-  2. Read the task lists, kanban boards and weekly boards. Checks and Done
-     columns complete the task in its source note. Text, owner and due
-     edits are collected per tid as the generated notes' version.
+  1. Sweep recently-updated source notes (every note once after an upgrade).
+     Inject stable task IDs into any task line that lacks one. Register new
+     tasks in state.
+  2. Read every task list, kanban board and weekly board. Checks and Done
+     columns complete the task in its source note, from any copy. Text, owner
+     and due edits are collected per notebook copy.
   3. Three-way merge per tid against rec["base"], the line as of the last
-     successful run (see merge_line):
+     successful run (see merge_line), with the home copies as the list side:
        source changed only  -> source wins, generated notes rebuilt
        lists changed only   -> list edit written to the source note
        both changed         -> source wins, list version to conflicts.log
        neither              -> nothing written
      Whitespace-only differences are not changes. No base = source wins.
-  4. Rebuild the three generated notes per root notebook from scratch.
+     An edit in a roll-up copy is never written: it goes to conflicts.log with
+     the copy's and the home's notebook, and the copy is rebuilt.
+  4. Rebuild the generated notes of every selected notebook from scratch;
+     delete the ones of notebooks (or views) no longer selected.
   5. Write only notes whose content changed, then advance bases for tasks
      whose notes all landed.
 
@@ -79,6 +95,7 @@ import requests
 
 from joplin_common import task_edit as te
 from joplin_common import task_parser as tp
+from joplin_common import views as vc
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -103,8 +120,26 @@ KANBAN_DONE_COLUMN = "Done"          # Cards dragged here are marked complete
 NUM_DAYS_LOOKAHEAD = 21                # Number of days to show in weekly board
 
 WEEKLY_BOARD_TITLE    = "00 - Weekly Board"
-TASK_LIST_AT_ROOT = True
 
+# The three generated views: (views-config key, state map, note title).
+VIEW_KINDS = (
+    ("task_list", "notebook_task_lists",    TASK_LIST_TITLE),
+    ("kanban",    "notebook_kanban_boards", KANBAN_TITLE),
+    ("weekly",    "notebook_weekly_boards", WEEKLY_BOARD_TITLE),
+)
+
+# Which notebooks get the 00 notes: the views config (joplin_common/views.py), keyed by
+# notebook id. Server: /shared/task-sync-views.json (TASK_SYNC_VIEWS_FILE), written by
+# the dashboard's Kanban configuration panel. Default: next to state.json.
+VIEWS_FILE: Optional[Path] = (Path(os.environ["TASK_SYNC_VIEWS_FILE"])
+                              if os.environ.get("TASK_SYNC_VIEWS_FILE") else None)
+
+# state["sweep_scope"]: 2 = tracking covers every notebook except Trash. A state without
+# it (excluded_notebooks used to limit the sweep) gets one full sweep.
+SWEEP_SCOPE = 2
+
+# Old default of config.json's excluded_notebooks. Since the views config it only seeds
+# the first views config (see load_views_config); tracking skips Trash alone.
 EXCLUDED_ROOT_NOTEBOOKS = {"Personal", "Trash"}
 EXCLUDED_NOTE_TITLES    = {"Todo", "To Do List", "00 - To Do List"}
 
@@ -216,6 +251,21 @@ def save_config(config: dict) -> None:
     with open(CONFIG_FILE, "w") as f:
         json.dump(config, f, indent=2)
     os.chmod(CONFIG_FILE, 0o600)
+
+def views_path() -> Path:
+    return VIEWS_FILE or STATE_DIR / "task-sync-views.json"
+
+
+def load_views_config(notebooks: list[dict]) -> tuple[dict, bool]:
+    """(views config, migrated). No views file: build one from config.json's
+    excluded_notebooks that reproduces the old per-root 00 notes (migrated=True;
+    a real run then writes it). A broken file raises vc.ViewsConfigError."""
+    loaded = vc.load_views(views_path())
+    if loaded is not None:
+        return loaded, False
+    excluded = load_config().get("excluded_notebooks", sorted(EXCLUDED_ROOT_NOTEBOOKS))
+    return vc.migrate_from_config(notebooks, excluded), True
+
 
 # ---------------------------------------------------------------------------
 # Finding the Joplin Web Clipper
@@ -643,38 +693,67 @@ def update_task_line_in_body(body: str, tid: str, new_text: str, new_checked: bo
 # Task list note helpers
 # ---------------------------------------------------------------------------
 
-def get_or_create_task_list(client: JoplinClient, root_nb_id: str,
-                             root_nb_name: str, state: dict) -> str:
-    """Return the note ID of the task list for this root notebook, creating if needed."""
-    cached = state["notebook_task_lists"].get(root_nb_id)
+def _empty_task_list(nb_name: str) -> str:
+    return f"# {nb_name} — Task List\n\n---\n\n*No active tasks.*\n"
+
+
+def get_or_create_view_note(client: JoplinClient, kind: str, nb_id: str, nb_name: str,
+                            state: dict, dry_run: bool = False) -> str:
+    """The id of this notebook's generated note of one kind (task_list, kanban,
+    weekly): the one in the state map, else one with the title directly in the
+    notebook, else a new one. Dry run: a placeholder id, nothing created."""
+    map_key, title = next((m, t) for k, m, t in VIEW_KINDS if k == kind)
+    notes  = state.setdefault(map_key, {})
+    cached = notes.get(nb_id)
     if cached:
         try:
             client.get_note(cached)
             return cached
         except Exception:
-            log.warning(f"Cached task list {cached} for '{root_nb_name}' gone. Searching...")
-
-    for c in client.search_notes_by_title(TASK_LIST_TITLE):
-        if c.get("parent_id") == root_nb_id and c.get("title") == TASK_LIST_TITLE:
-            state["notebook_task_lists"][root_nb_id] = c["id"]
-            log.info(f"Found existing '{TASK_LIST_TITLE}' in '{root_nb_name}'.")
+            log.warning(f"Cached '{title}' {cached} for '{nb_name}' gone. Searching...")
+    for c in client.search_notes_by_title(title):
+        if c.get("parent_id") == nb_id and c.get("title") == title:
+            notes[nb_id] = c["id"]
+            log.info(f"Found existing '{title}' in '{nb_name}'.")
             return c["id"]
-
-    note    = client.create_note(
-        TASK_LIST_TITLE,
-        f"# {root_nb_name} — Task List\n\n---\n",
-        root_nb_id,
-    )
-    state["notebook_task_lists"][root_nb_id] = note["id"]
-    log.info(f"Created '{TASK_LIST_TITLE}' in '{root_nb_name}'.")
+    if dry_run:
+        notes[nb_id] = f"new-{kind}-{nb_id}"
+        return notes[nb_id]
+    empty = {"task_list": _empty_task_list, "kanban": _empty_kanban,
+             "weekly": _empty_weekly_board}[kind](nb_name)
+    note = client.create_note(title, empty, nb_id)
+    notes[nb_id] = note["id"]
+    log.info(f"Created '{title}' in '{nb_name}'.")
     return note["id"]
+
+
+def _link_title(title: str) -> str:
+    """A notebook title safe inside [...] of a Markdown link."""
+    return title.replace("[", "(").replace("]", ")")
+
+
+def rollup_suffix(task: dict) -> str:
+    """' _(from [Home](:/id))_' for a roll-up row, '' for a home row. Kept outside the
+    task text: strip_rollup_suffix removes it whenever a list line is read."""
+    frm = task.get("from")
+    if not frm:
+        return ""
+    return f" _(from [{_link_title(frm[0])}](:/{frm[1]}))_"
+
+
+def from_line(card: dict) -> list[str]:
+    frm = card.get("from")
+    return [f"**From:** [{_link_title(frm[0])}](:/{frm[1]})"] if frm else []
+
 
 def build_task_list_body(root_nb_name: str, source_groups: dict, now_str: str) -> str:
     """
     Build the task list note body from scratch.
 
-    source_groups: {source_note_id: {title, sub_path, tasks: [{tid, text}]}}
+    source_groups: {source_note_id: {title, sub_path, tasks: [{tid, text, from?}]}}
     Sections are sorted by source note title DESCENDING (newest date first).
+    A task with "from" (home title, home note id) is a roll-up row: it gets the
+    "(from <home>)" link after its text.
     """
     body = (
         f"# {root_nb_name} — Task List\n\n"
@@ -685,7 +764,7 @@ def build_task_list_body(root_nb_name: str, source_groups: dict, now_str: str) -
         sub_part = f" — {group['sub_path']}" if group["sub_path"] else ""
         body += f"\n## [{group['title']}](:/{src_nid}){sub_part} — {date_str}\n"
         for task in group["tasks"]:
-            body += f"- [ ] {task['text']} <!-- tid:{task['tid']} -->\n"
+            body += f"- [ ] {task['text']}{rollup_suffix(task)} <!-- tid:{task['tid']} -->\n"
     return body
 
 # ---------------------------------------------------------------------------
@@ -828,34 +907,6 @@ def _card_title(text: str) -> str:
 # Kanban board note helpers  (YesYouKan format)
 # ---------------------------------------------------------------------------
 
-def get_or_create_kanban_note(
-    client: JoplinClient,
-    root_nb_id: str,
-    root_nb_name: str,
-    state: dict,
-) -> str:
-    """Return the note ID of '00 - Kanban Board' for this root notebook."""
-    boards = state.setdefault("notebook_kanban_boards", {})
-    cached = boards.get(root_nb_id)
-    if cached:
-        try:
-            client.get_note(cached)
-            return cached
-        except Exception:
-            log.warning(f"Cached kanban {cached} for '{root_nb_name}' gone. Searching...")
-
-    for c in client.search_notes_by_title(KANBAN_TITLE):
-        if c.get("parent_id") == root_nb_id and c.get("title") == KANBAN_TITLE:
-            boards[root_nb_id] = c["id"]
-            log.info(f"Found existing '{KANBAN_TITLE}' in '{root_nb_name}'.")
-            return c["id"]
-
-    note = client.create_note(KANBAN_TITLE, _empty_kanban(root_nb_name), root_nb_id)
-    boards[root_nb_id] = note["id"]
-    log.info(f"Created '{KANBAN_TITLE}' in '{root_nb_name}'.")
-    return note["id"]
-
-
 _KANBAN_SETTINGS_RE = re.compile(r'```kanban-settings.*?```', re.DOTALL)
 
 # Emojis assigned to each person column on first encounter, cycling through
@@ -952,6 +1003,7 @@ def build_kanban_body(
                 "source_nid":   src_nid,
                 "sub_path":     group.get("sub_path", ""),
                 "tid":          task["tid"],
+                "from":         task.get("from"),
             }
             for owner in owners:
                 owner_cards.setdefault(owner, []).append(card)
@@ -986,6 +1038,7 @@ def build_kanban_body(
             lines.append(
                 f"**Source:** [{card['source_title']}](:/{card['source_nid']}){sub_part}"
             )
+            lines += from_line(card)
             lines.append(f"<!-- tid:{card['tid']} -->")
             lines.append("")
 
@@ -1027,6 +1080,7 @@ def _weekly_card_lines(card: dict) -> list[str]:
     lines.append(
         f"**Source:** [{card['source_title']}](:/{card['source_nid']}){sub_part}"
     )
+    lines += from_line(card)
     lines.append(f"<!-- tid:{card['tid']} -->")
     lines.append("")
     return lines
@@ -1040,35 +1094,6 @@ def _empty_weekly_board(root_nb_name: str) -> str:
         "# Do not remove this block\n"
         "```\n"
     )
-
-
-def get_or_create_weekly_board(
-    client: JoplinClient, root_nb_id: str, root_nb_name: str, state: dict
-) -> str:
-    """
-    Find or create the '00 - Weekly Board' note inside root_nb_id.
-    Mirrors get_or_create_kanban_note — one board per root notebook.
-    """
-    boards = state.setdefault("notebook_weekly_boards", {})
-
-    cached = boards.get(root_nb_id)
-    if cached:
-        try:
-            client.get_note(cached)
-            return cached
-        except Exception:
-            log.warning(f"Cached weekly board {cached} gone. Searching...")
-
-    for c in client.search_notes_by_title(WEEKLY_BOARD_TITLE):
-        if c.get("parent_id") == root_nb_id and c.get("title") == WEEKLY_BOARD_TITLE:
-            boards[root_nb_id] = c["id"]
-            log.info(f"Found existing '{WEEKLY_BOARD_TITLE}' in '{root_nb_name}'.")
-            return c["id"]
-
-    note = client.create_note(WEEKLY_BOARD_TITLE, _empty_weekly_board(root_nb_name), root_nb_id)
-    boards[root_nb_id] = note["id"]
-    log.info(f"Created '{WEEKLY_BOARD_TITLE}' in '{root_nb_name}'.")
-    return note["id"]
 
 
 def build_weekly_board_body(
@@ -1112,6 +1137,7 @@ def build_weekly_board_body(
                 "source_title": group["title"],
                 "source_nid":   src_nid,
                 "sub_path":     group.get("sub_path", ""),
+                "from":         task.get("from"),
             }
 
             if due_n:
@@ -1316,11 +1342,12 @@ def backup_state_files(keep: int = BACKUP_KEEP) -> Optional[Path]:
 
 
 def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
-                managed: set, conflicts: list[dict]) -> str:
+                managed: set, conflicts: list[dict], deletes: Optional[list[dict]] = None) -> str:
     """Human-readable list of the writes a run would make."""
     out = ["", "=== DRY RUN: planned writes (nothing was written) ==="]
     sources   = [n for n in planned if n not in managed]
     generated = [n for n in planned if n in managed]
+    deletes   = deletes or []
 
     def diff(nid: str, limit: int) -> list[str]:
         old = (baseline.get(nid) or "").splitlines()
@@ -1338,14 +1365,21 @@ def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
     out.append(f"Generated notes to write: {len(generated)}")
     for nid in generated:
         label = titles.get(nid) or ("(new note)" if baseline.get(nid) is None else "?")
-        out.append(f"  '{label}' ({nid[:8]})")
+        new = " (new note)" if baseline.get(nid) is None else ""
+        out.append(f"  '{label}' ({nid[:8]}){new}")
         out += diff(nid, 30)
+    out.append(f"Generated notes to delete: {len(deletes)}")
+    for d in deletes:
+        out.append(f"  '{d['title']}' in '{d['notebook']}' ({d['note_id'][:8]}): "
+                   f"{d['why']}")
     out.append(f"Conflicts to log: {len(conflicts)}")
     for c in conflicts:
         out.append(f"  [{c['tid']}] '{c['note_title']}' ({c['reason']})")
+        if c.get("copy_notebook"):
+            out.append(f"      copy in '{c['copy_notebook']}', home '{c.get('home_notebook') or '-'}'")
         out.append(f"      source (kept): {c['source_text']}")
         out.append(f"      {c['list_origin'] or 'lists'} (dropped): {c['list_text']}")
-    if not planned and not conflicts:
+    if not planned and not conflicts and not deletes:
         out.append("Nothing to write.")
     return "\n".join(out)
 
@@ -1354,27 +1388,46 @@ def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
 # Core sync
 # ---------------------------------------------------------------------------
 
+ROLLUP_REASON = "edit in a roll-up copy: not applied (edit it in the home list or board)"
+
+
 def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = None,
              dry_run: bool = False) -> dict:
     """
     One sync pass. Returns a summary:
       {"planned": [note ids], "source_writes": [note ids], "failed": [note ids],
-       "conflicts": [dict], "migration": bool, "plan": str}
-    With dry_run nothing is written to Joplin, the conflicts log or bases.
+       "conflicts": [dict], "deleted": [dict], "rollup_rejected": int,
+       "migration": bool, "views_migrated": bool, "plan": str}
+    With dry_run nothing is written to Joplin, the conflicts log, the views file or bases.
+
+    Tracking (sweep, tids, merge) covers every notebook except Trash. The 00 notes
+    follow the views config: home = nearest selected notebook at or above the task's
+    notebook; roll-up copies in selected ancestors with include_subnotebooks. Text,
+    owner and due edits count only from the home copies; completion from any copy.
     """
     now_iso   = datetime.now(timezone.utc).isoformat()
     now_str   = datetime.now().strftime("%Y-%m-%d %H:%M")
     now_local = datetime.now().astimezone().isoformat(timespec="seconds")
 
-    # Read exclusion list from config file (may have been updated by GUI)
-    config = load_config()
-    excluded_root_nbs = set(config.get("excluded_notebooks", list(EXCLUDED_ROOT_NOTEBOOKS)))
+    nb_map    = build_notebook_map(client)
+    parents   = {i: nb.get("parent_id") or "" for i, nb in nb_map.items()}
+    nb_titles = {i: nb.get("title", "") for i, nb in nb_map.items()}
 
-    nb_map = build_notebook_map(client)
-    excluded_root_ids = {
-        nid for nid, nb in nb_map.items()
-        if not nb.get("parent_id") and nb["title"] in excluded_root_nbs
-    }
+    # A broken views file stops the run here, before anything is written or deleted.
+    view_conf, views_migrated = load_views_config(list(nb_map.values()))
+    eff = vc.effective(view_conf, parents, nb_titles)
+    if views_migrated:
+        log.info(f"No views config at {views_path()}: built one from config.json "
+                 f"({len(eff)} root notebook(s) with all three views).")
+
+    def nb_name(nb_id: Optional[str]) -> str:
+        return nb_map.get(nb_id or "", {}).get("title", "Unknown")
+
+    def in_trash(nb_id: str) -> bool:
+        return vc.in_trash(nb_id, parents, nb_titles)
+
+    def routing(nb_id: str) -> tuple:
+        return vc.route(nb_id, parents, eff)
 
     # Migration: state written before per-line bases existed. Seed bases from
     # the source notes and write nothing to any source note this run.
@@ -1382,17 +1435,20 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     if migrating:
         log.info("MIGRATION: no stored line bases yet. Seeding them from the "
                  "source notes; no source note is written this run.")
+    full_sweep = state.get("sweep_scope") != SWEEP_SCOPE
 
-    body_cache: dict[str, str]           = {}
-    baseline:   dict[str, Optional[str]] = {}   # note body as Joplin holds it now
-    titles:     dict[str, str]           = {}
-    dirty:      set[str]                 = set()
-    conflicts:  list[dict]               = []
+    body_cache:  dict[str, str]           = {}
+    baseline:    dict[str, Optional[str]] = {}   # note body as Joplin holds it now
+    titles:      dict[str, str]           = {}
+    note_parent: dict[str, str]           = {}   # note id -> notebook id, as read this run
+    dirty:       set[str]                 = set()
+    conflicts:   list[dict]               = []
 
     def managed_ids() -> set:
-        return (set(state["notebook_task_lists"].values())
-                | set(state.get("notebook_kanban_boards", {}).values())
-                | set(state.get("notebook_weekly_boards", {}).values()))
+        out = set()
+        for _, map_key, _ in VIEW_KINDS:
+            out |= set(state.get(map_key, {}).values())
+        return out
 
     def read_body(nid: str) -> str:
         if nid not in body_cache:
@@ -1400,6 +1456,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             body_cache[nid] = note["body"]
             baseline.setdefault(nid, note["body"])
             titles.setdefault(nid, note.get("title", ""))
+            if note.get("parent_id") is not None:
+                note_parent[nid] = note["parent_id"]
         return body_cache[nid]
 
     def write_body(nid: str, body: str) -> None:
@@ -1424,7 +1482,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             dirty.add(nid)
 
     def add_conflict(tid: str, src_text: str, list_text: str,
-                     origins: list[str], reason: str) -> None:
+                     origins: list[str], reason: str, extra: Optional[dict] = None) -> None:
         rec = state["tasks"].get(tid, {})
         conflicts.append({
             "time":        now_local,
@@ -1435,8 +1493,10 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             "list_text":   list_text,
             "list_origin": ", ".join(origins),
             "reason":      reason,
+            **(extra or {}),
         })
-        log.warning(f"  Conflict [{tid}] in '{rec.get('source_note_title')}': {reason}. "
+        where = f" in the copy in '{extra['copy_notebook']}'" if extra and extra.get("copy_notebook") else ""
+        log.warning(f"  Conflict [{tid}] in '{rec.get('source_note_title')}'{where}: {reason}. "
                     f"Kept source, dropped {', '.join(origins) or 'list'} version.")
 
     existing_tids: set = set(state["tasks"].keys())
@@ -1450,6 +1510,19 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         if rec.get("base") is not None:
             return rec["base"]
         return prev_text.get(tid)
+
+    def prev_home(tid: str) -> Optional[str]:
+        """Where the task was home when its copies were last built (the copies read
+        this run were built then). Records from before views: today's routing."""
+        rec = state["tasks"][tid]
+        if "home_id" in rec:
+            return rec["home_id"]
+        return routing(rec.get("source_notebook_id", ""))[0]
+
+    def shown_before(rec: dict) -> list:
+        if rec.get("shown_in") is not None:
+            return rec["shown_in"]
+        return [rec["root_notebook_id"]] if rec.get("root_notebook_id") else []
 
     def log_rematch(r: dict, where: str) -> None:
         log.info(f"  Re-matched [{r['tid']}] in '{where}' ({r['how']}, similarity "
@@ -1484,7 +1557,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             body_cache[nid] = new_body
 
     def complete_from_view(tid: str, view: str, view_text: str) -> None:
-        """A view marked the task done: check it in the source note."""
+        """A view (home or roll-up copy) marked the task done: check it in the
+        source note. Done only ever moves forward."""
         rec = state["tasks"][tid]
         if migrating:
             add_conflict(tid, rec.get("text", ""), f"[x] {view_text}", [view],
@@ -1504,15 +1578,18 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         log.info(f"Task [{tid}] completed via {view}.")
 
     # -----------------------------------------------------------------------
-    # Phase 1: Sweep updated source notes: inject tids, register new tasks
+    # Phase 1: Sweep updated source notes in every notebook except Trash:
+    # inject tids, register new tasks.
     # -----------------------------------------------------------------------
     if target_note_id:
         raw_notes = [client.get_note(target_note_id)]
         log.info(f"Targeted sync for note {target_note_id}.")
     else:
         since_ms = None
-        if state["last_run"]:
+        if state["last_run"] and not full_sweep:
             since_ms = int(datetime.fromisoformat(state["last_run"]).timestamp() * 1000)
+        if full_sweep:
+            log.info("Full sweep: tracking now covers every notebook except Trash.")
         raw_notes = client.get_all_notes(since_ms=since_ms)
         log.info(f"Sweep: {len(raw_notes)} notes to process.")
 
@@ -1523,15 +1600,15 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
         if title in {TASK_LIST_TITLE, KANBAN_TITLE, WEEKLY_BOARD_TITLE} or title in EXCLUDED_NOTE_TITLES:
             continue
-
-        root_nb = get_root_notebook(nb_id, nb_map)
-        root_id = root_nb.get("id", "")
-        if root_id in excluded_root_ids:
+        if in_trash(nb_id):
             continue
+
+        root_id = get_root_notebook(nb_id, nb_map).get("id", "")
 
         body_cache[nid] = note.get("body", "")
         baseline.setdefault(nid, body_cache[nid])
         titles[nid] = title
+        note_parent[nid] = nb_id
 
         # Put back tids the editor dropped, then mint tids only for lines
         # that are really new (a source write, so not during migration)
@@ -1542,7 +1619,6 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 write_body(nid, new_body)
                 log.info(f"Injected task IDs into '{title}'.")
 
-        tl_nb_id = root_id if TASK_LIST_AT_ROOT else nb_id
         sub_path = get_sub_path(nb_id, root_id, nb_map)
 
         for task in parse_tasks(body_cache[nid]):
@@ -1556,7 +1632,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                     "source_note_title": title,
                     "source_notebook_id": nb_id,
                     "sub_notebook_path": sub_path,
-                    "root_notebook_id":  tl_nb_id,
+                    "root_notebook_id":  root_id,
                     "text":              task["text"],
                     "completed":         task["checked"],
                 }
@@ -1580,25 +1656,29 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                     rec["completed"] = True
 
     # -----------------------------------------------------------------------
-    # Phase 2: Read the task lists. Checked items complete the task in its
-    # source note; unchecked lines are collected as list-side text versions.
-    # Matching is by tid, or by tid recovery when the editor dropped them.
+    # Phase 2: Read every generated note, per notebook. Checks and Done columns
+    # complete the task (any copy). Text, owner and due as each copy shows them
+    # are collected per notebook; Phase 3 decides which copy may change a task.
     # -----------------------------------------------------------------------
-    tl_texts: dict[str, str] = {}   # tid -> text as the task list shows it
+    copy_edits: dict[str, dict[str, dict]] = {}   # tid -> notebook -> {tl, owner, kdue, wdue}
 
-    processed_tl_ids: set = set()
-    for root_nb_id in set(r["root_notebook_id"] for r in state["tasks"].values()):
-        tl_nid = state["notebook_task_lists"].get(root_nb_id)
-        if not tl_nid or tl_nid in processed_tl_ids:
-            continue
-        processed_tl_ids.add(tl_nid)
+    def note_edit(tid: str, nb: str, key: str, value: str, first: bool = False) -> None:
+        e = copy_edits.setdefault(tid, {}).setdefault(nb, {})
+        if first:
+            e.setdefault(key, value)
+        else:
+            e[key] = value
 
+    # 2a: task lists. Roll-up rows carry "(from <home>)": stripped on read.
+    for tl_nb, tl_nid in list(state.get("notebook_task_lists", {}).items()):
         try:
             tl_body = read_body(tl_nid)
         except Exception:
             continue
 
         tl_tasks = parse_tasks(tl_body)
+        for t in tl_tasks:
+            t["text"] = strip_rollup_suffix(t["text"]).strip()
         present  = {t["tid"] for t in tl_tasks if t["tid"] in state["tasks"]}
         bare     = [t for t in tl_tasks if t["tid"] not in state["tasks"]]
 
@@ -1607,7 +1687,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         if bare:
             known = [{"tid": tid, "text": ref_text(tid) or rec["text"], "completed": False}
                      for tid, rec in state["tasks"].items()
-                     if rec.get("root_notebook_id") == root_nb_id and tid not in present
+                     if tl_nb in shown_before(rec) and tid not in present
                      and (not rec.get("completed") if migrating else rec.get("base") is not None)]
             matches = match_lost_tids(
                 [{"text": t["text"], "checked": t["checked"]} for t in bare], known)
@@ -1616,11 +1696,11 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 bare[pos]["tid"] = tid
                 log_rematch({"tid": tid, "similarity": sim, "how": how,
                              "before": by_tid[tid]["text"], "after": bare[pos]["text"]},
-                            TASK_LIST_TITLE)
+                            f"{TASK_LIST_TITLE} ({nb_name(tl_nb)})")
             unmatched = [t for t in bare if t["tid"] not in state["tasks"]]
             if unmatched:
-                log.info(f"  {len(unmatched)} task-list line(s) match no task; ignored "
-                         f"(the list is rebuilt from the source notes).")
+                log.info(f"  {len(unmatched)} task-list line(s) in '{nb_name(tl_nb)}' match no "
+                         f"task; ignored (the list is rebuilt from the source notes).")
 
         for t in tl_tasks:
             tid = t["tid"]
@@ -1628,20 +1708,14 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 continue
             if t["checked"]:
                 if not state["tasks"][tid].get("completed"):
-                    complete_from_view(tid, "task list check", t["text"])
+                    complete_from_view(tid, f"task list check in '{nb_name(tl_nb)}'", t["text"])
             else:
-                tl_texts.setdefault(tid, t["text"])
+                note_edit(tid, tl_nb, "tl", t["text"], first=True)
 
-    # -----------------------------------------------------------------------
-    # Phase 2b: Read the kanban boards. Done column completes the task; a card
-    # in a different owner column or with an edited **Due:** line is a
-    # board-side edit. Compared with the board as last built (kanban_columns,
-    # base), never with the current source text.
-    # -----------------------------------------------------------------------
-    owner_moves: dict[str, str] = {}
-    kanban_dues: dict[str, str] = {}
-
-    for root_nb_id, kb_nid in state.get("notebook_kanban_boards", {}).items():
+    # 2b: kanban boards. Done column completes; a card in a different owner
+    # column or with an edited **Due:** line is an edit, compared with the board
+    # as last built (kanban_columns, card_due), never with the current source.
+    for kb_nb, kb_nid in list(state.get("notebook_kanban_boards", {}).items()):
         try:
             kb_body = read_body(kb_nid)
         except Exception as e:
@@ -1659,26 +1733,23 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 ref = ref_text(tid) or rec["text"]
 
                 if col_name.lower() == KANBAN_DONE_COLUMN.lower():
-                    complete_from_view(tid, f"kanban '{KANBAN_DONE_COLUMN}' column", ref)
+                    complete_from_view(tid, f"kanban '{KANBAN_DONE_COLUMN}' column in "
+                                            f"'{nb_name(kb_nb)}'", ref)
                     continue
 
                 last_cols = rec.get("kanban_columns") or extract_owners(ref)
                 if col_name not in last_cols:
-                    owner_moves[tid] = col_name
+                    note_edit(tid, kb_nb, "owner", col_name)
 
                 card_due = card.get("due", "")
                 if card_due and card_due.lower() not in {
                     "not specified", "not identified", "n/a",
                 } and card_due != shown_card_due(rec, ref):
-                    kanban_dues[tid] = card_due
+                    note_edit(tid, kb_nb, "kdue", card_due)
 
-    # -----------------------------------------------------------------------
-    # Phase 2c: Read the weekly boards. Done completes; a card moved to a
-    # different date column (vs calendar_columns as last built) is an edit.
-    # -----------------------------------------------------------------------
-    weekly_dues: dict[str, str] = {}
-
-    for wb_nid in state.get("notebook_weekly_boards", {}).values():
+    # 2c: weekly boards. Done completes; a card moved to a different date
+    # column (vs calendar_columns as last built) is an edit.
+    for wb_nb, wb_nid in list(state.get("notebook_weekly_boards", {}).items()):
         try:
             wb_columns = parse_kanban_columns(read_body(wb_nid))
         except Exception as e:
@@ -1696,7 +1767,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 ref = ref_text(tid) or rec["text"]
 
                 if col_name.lower() == KANBAN_DONE_COLUMN.lower():
-                    complete_from_view(tid, "weekly board", ref)
+                    complete_from_view(tid, f"weekly board in '{nb_name(wb_nb)}'", ref)
                     continue
 
                 last_cols = rec.get("calendar_columns", [])
@@ -1705,13 +1776,16 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
                 if col_name == "No Due Date":
                     if last_cols and "No Due Date" not in last_cols and extract_due(ref):
-                        weekly_dues[tid] = "Not specified"
+                        note_edit(tid, wb_nb, "wdue", "Not specified")
                 elif col_date and col_date != ref_due and (not last_cols or col_date not in last_cols):
-                    weekly_dues[tid] = col_date
+                    note_edit(tid, wb_nb, "wdue", col_date)
 
     # -----------------------------------------------------------------------
-    # Phase 3: Three-way merge per active task (see merge_line).
+    # Phase 3: Three-way merge per active task (see merge_line). Only the home
+    # copies count as the list side; an edit in a roll-up copy is logged and
+    # dropped (the copy is rebuilt from the source in Phase 4).
     # -----------------------------------------------------------------------
+    rollup_rejected = 0
     for tid, rec in state["tasks"].items():
         if rec.get("completed"):
             continue
@@ -1723,6 +1797,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             log.warning(f"Source note {src_nid} for [{tid}] unreachable. Marking completed.")
             rec["completed"] = True
             continue
+        if note_parent.get(src_nid):
+            rec["source_notebook_id"] = note_parent[src_nid]   # note moved since the sweep
 
         task_map = {t["tid"]: t for t in parse_tasks(src_body) if t["tid"]}
         if tid not in task_map:
@@ -1738,9 +1814,21 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         ref = ref_text(tid)
         cand, origins = (None, [])
         if ref is not None:
+            home_p = prev_home(tid)
+            for nb, e in copy_edits.get(tid, {}).items():
+                if nb == home_p:
+                    continue
+                c_r, o_r = compose_list_version(ref, e.get("tl"), e.get("owner"),
+                                                e.get("kdue"), e.get("wdue"))
+                if o_r and _norm_cmp(c_r) != _norm_cmp(ref):
+                    rollup_rejected += 1
+                    add_conflict(tid, src, c_r, o_r, ROLLUP_REASON, {
+                        "copy_notebook": nb_name(nb), "copy_notebook_id": nb,
+                        "home_notebook": nb_name(home_p) if home_p else None,
+                        "home_notebook_id": home_p})
+            e = copy_edits.get(tid, {}).get(home_p, {}) if home_p else {}
             cand, origins = compose_list_version(
-                ref, tl_texts.get(tid), owner_moves.get(tid),
-                kanban_dues.get(tid), weekly_dues.get(tid))
+                ref, e.get("tl"), e.get("owner"), e.get("kdue"), e.get("wdue"))
 
         if migrating:
             if origins and _norm_ws(cand) != _norm_ws(ref) and _norm_ws(cand) != _norm_ws(src):
@@ -1751,7 +1839,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
         final, outcome = merge_line(rec.get("base"), src, cand)
         if outcome == "list":
-            final = canonical_meta(final)
+            final = canonical_meta(strip_rollup_suffix(final).strip())
             new_src, changed = update_task_line_in_body(src_body, tid, final, False)
             if changed:
                 write_body(src_nid, new_src)
@@ -1762,7 +1850,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         rec["text"] = final
 
     # -----------------------------------------------------------------------
-    # Phase 4: Rebuild task lists, kanban and weekly boards from scratch
+    # Phase 4: Rebuild the generated notes of every selected notebook from
+    # scratch; plan deletion of the ones no longer selected.
     # -----------------------------------------------------------------------
     # Backfill source_notebook_id for any tasks registered before this field
     # existed. A metadata fetch per affected task.
@@ -1779,115 +1868,122 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             except Exception as e:
                 log.warning(f"Could not fetch note metadata for [{tid}]: {e}")
 
-    active_by_root: dict[str, dict] = {}
-    pending_kanban:   dict[str, list] = {}   # committed with the base
-    pending_calendar: dict[str, list] = {}
+    groups:  dict[str, dict] = {}     # notebook -> source note -> group
+    pending: dict[str, dict] = {}     # tid -> routing and board positions, committed with the base
     for tid, rec in state["tasks"].items():
         if rec.get("completed"):
             continue
-
-        # Re-resolve the root notebook live, so a re-parented notebook's tasks
-        # land under the correct root.
-        src_nb_id     = rec.get("source_notebook_id", "")
-        resolved_root = get_root_notebook(src_nb_id, nb_map) if src_nb_id else None
-        if resolved_root and resolved_root["id"] != rec.get("root_notebook_id"):
-            log.info(
-                f"Task [{tid}] root notebook changed: "
-                f"'{rec.get('root_notebook_id')}' → '{resolved_root['id']}' "
-                f"({resolved_root['title']}). Updating state."
-            )
-            rec["root_notebook_id"] = resolved_root["id"]
-
-        root_nb_id = rec["root_notebook_id"]
-        src_nid    = rec["source_note_id"]
-        active_by_root.setdefault(root_nb_id, {})
-        active_by_root[root_nb_id].setdefault(src_nid, {
-            "title":    rec["source_note_title"],
-            "sub_path": rec.get("sub_notebook_path", ""),
-            "tasks":    [],
-        })
-        active_by_root[root_nb_id][src_nid]["tasks"].append({"tid": tid, "text": rec["text"]})
-
+        nb_id   = rec.get("source_notebook_id", "")
+        home, shown = routing(nb_id)
+        root = get_root_notebook(nb_id, nb_map)
+        if root:
+            rec["root_notebook_id"] = root["id"]
+        old_home = rec.get("home_id", prev_home(tid))
+        if home != old_home:
+            log.info(f"Task [{tid}] home: '{nb_name(old_home) if old_home else '-'}' -> "
+                     f"'{nb_name(home) if home else 'no 00 notes'}'.")
+        src_nid = rec["source_note_id"]
+        for target in shown:
+            groups.setdefault(target, {}).setdefault(src_nid, {
+                "title":    rec["source_note_title"],
+                "sub_path": get_sub_path(nb_id, target, nb_map),
+                "tasks":    [],
+            })["tasks"].append({"tid": tid, "text": rec["text"],
+                                "home": None if target == home else home})
         # Where this task will appear after the rebuild; the next run compares
         # board positions with these to detect drags.
-        pending_kanban[tid]   = extract_owners(rec["text"])
-        pending_calendar[tid] = calendar_columns_for(rec["text"])
+        pending[tid] = {"home": home, "shown": shown,
+                        "kanban": extract_owners(rec["text"]),
+                        "calendar": calendar_columns_for(rec["text"])}
 
-    # Every known root notebook gets its three generated notes written or
-    # cleared, including newly promoted root notebooks.
-    all_root_nb_ids = (
-        set(nb_map[nid]["id"] for nid in nb_map
-            if not nb_map[nid].get("parent_id")
-            and nb_map[nid]["title"] not in excluded_root_nbs)
-        | set(active_by_root.keys())
-        | set(state["notebook_task_lists"].keys())
-        | set(state.get("notebook_kanban_boards", {}).keys())
-        | set(state.get("notebook_weekly_boards", {}).keys())
-    )
+    view_notes: dict[tuple, str] = {}
+    for nb in sorted(eff):
+        for kind, _, title in VIEW_KINDS:
+            if eff[nb][kind]:
+                nid = get_or_create_view_note(client, kind, nb, nb_name(nb), state, dry_run)
+                view_notes[(kind, nb)] = nid
+                titles.setdefault(nid, title)
+    home_link = {nb: next(view_notes[(k, nb)] for k, _, _ in VIEW_KINDS if (k, nb) in view_notes)
+                 for nb in eff}
 
-    for root_nb_id in all_root_nb_ids:
-        root_nb_name  = nb_map.get(root_nb_id, {}).get("title", "Unknown")
-        tl_nid        = get_or_create_task_list(client, root_nb_id, root_nb_name, state)
-        kb_nid        = get_or_create_kanban_note(client, root_nb_id, root_nb_name, state)
-        source_groups = active_by_root.get(root_nb_id, {})
-
+    for nb in sorted(eff):
+        name = nb_name(nb)
+        source_groups = groups.get(nb, {})
+        for g in source_groups.values():
+            for t in g["tasks"]:
+                if t["home"]:
+                    t["from"] = (nb_name(t["home"]), home_link[t["home"]])
+        count = sum(len(g["tasks"]) for g in source_groups.values())
+        for kind, _, _ in VIEW_KINDS:
+            nid = view_notes.get((kind, nb))
+            if nid is None:
+                continue
+            if kind == "task_list":
+                body = build_task_list_body(name, source_groups, now_str) if source_groups \
+                    else _empty_task_list(name)
+            else:
+                # Keep colours assigned in the YesYouKan UI.
+                try:
+                    settings = extract_kanban_settings(read_body(nid))
+                except Exception:
+                    settings = None
+                if kind == "kanban":
+                    body = build_kanban_body(name, source_groups, now_str, settings) if source_groups \
+                        else _empty_kanban(name)
+                else:
+                    body = build_weekly_board_body(name, source_groups, now_str, settings) \
+                        if source_groups else _empty_weekly_board(name)
+            write_body(nid, body)
         if source_groups:
-            task_count = sum(len(g["tasks"]) for g in source_groups.values())
+            log.info(f"Rebuilding views for '{name}': {count} active task(s).")
 
-            tl_body = build_task_list_body(root_nb_name, source_groups, now_str)
-            log.info(f"Rebuilding task list for '{root_nb_name}': {task_count} active task(s).")
-
-            # Keep colours assigned in the YesYouKan UI.
-            try:
-                kb_settings = extract_kanban_settings(read_body(kb_nid))
-            except Exception:
-                kb_settings = None
-            kb_body = build_kanban_body(root_nb_name, source_groups, now_str, kb_settings)
-
-            wb_nid = get_or_create_weekly_board(client, root_nb_id, root_nb_name, state)
-            try:
-                wb_settings = extract_kanban_settings(read_body(wb_nid))
-            except Exception:
-                wb_settings = None
-            wb_body = build_weekly_board_body(root_nb_name, source_groups, now_str, wb_settings)
-        else:
-            tl_body = (
-                f"# {root_nb_name} — Task List\n\n"
-                "---\n\n"
-                "*No active tasks.*\n"
-            )
-            kb_body = _empty_kanban(root_nb_name)
-            wb_nid  = get_or_create_weekly_board(client, root_nb_id, root_nb_name, state)
-            wb_body = _empty_weekly_board(root_nb_name)
-
-        titles.setdefault(tl_nid, TASK_LIST_TITLE)
-        titles.setdefault(kb_nid, KANBAN_TITLE)
-        titles.setdefault(wb_nid, WEEKLY_BOARD_TITLE)
-        write_body(tl_nid, tl_body)
-        write_body(kb_nid, kb_body)
-        write_body(wb_nid, wb_body)
+    # Generated notes of notebooks (or views) no longer selected: the mapped note,
+    # plus any other note with that title directly in the notebook.
+    deletes: list[dict] = []
+    for kind, map_key, title in VIEW_KINDS:
+        for nb, nid in list(state.get(map_key, {}).items()):
+            if nb in eff and eff[nb][kind]:
+                continue
+            why = ("notebook gone" if nb not in nb_map else
+                   f"{kind} view off" if nb in eff else "notebook not in the views config")
+            deletes.append({"kind": kind, "map_key": map_key, "notebook_id": nb,
+                            "notebook": nb_name(nb), "note_id": nid, "title": title, "why": why})
+            if nb in nb_map:
+                try:
+                    extra = [c["id"] for c in client.search_notes_by_title(title)
+                             if c.get("parent_id") == nb and c.get("title") == title and c["id"] != nid]
+                except Exception:
+                    extra = []
+                for x in extra:
+                    deletes.append({"kind": kind, "map_key": None, "notebook_id": nb,
+                                    "notebook": nb_name(nb), "note_id": x, "title": title,
+                                    "why": "duplicate of a removed view"})
 
     # -----------------------------------------------------------------------
-    # Phase 5: Flush dirty notes, then commit bases for tasks whose notes
-    # all landed. A failed write keeps the old base, so the next run still
-    # sees which side changed.
+    # Phase 5: Flush dirty notes, delete removed views, then commit bases for
+    # tasks whose notes all landed. A failed write keeps the old base, so the
+    # next run still sees which side changed.
     # -----------------------------------------------------------------------
     planned  = sorted(dirty)
     managed  = managed_ids()
     failed:  set[str] = set()
     summary = {
-        "planned":       planned,
-        "source_writes": [n for n in planned if n not in managed],
-        "failed":        [],
-        "conflicts":     conflicts,
-        "migration":     migrating,
-        "plan":          "",
+        "planned":         planned,
+        "source_writes":   [n for n in planned if n not in managed],
+        "failed":          [],
+        "conflicts":       conflicts,
+        "deleted":         [{k: d[k] for k in ("title", "notebook", "note_id", "why")} for d in deletes],
+        "rollup_rejected": rollup_rejected,
+        "migration":       migrating,
+        "views_migrated":  views_migrated,
+        "plan":            "",
     }
 
     if dry_run:
-        summary["plan"] = format_plan(planned, baseline, body_cache, titles, managed, conflicts)
-        log.info(f"DRY RUN: {len(planned)} note(s) would be written, "
-                 f"{len(conflicts)} conflict(s) would be logged.")
+        summary["plan"] = format_plan(planned, baseline, body_cache, titles, managed,
+                                      conflicts, deletes)
+        log.info(f"DRY RUN: {len(planned)} note(s) would be written, {len(deletes)} "
+                 f"deleted, {len(conflicts)} conflict(s) would be logged.")
         return summary
 
     if planned:
@@ -1902,29 +1998,53 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             log.error(f"Failed to write note {nid}: {e}")
     summary["failed"] = sorted(failed)
 
-    boards_kb = state.get("notebook_kanban_boards", {})
-    boards_wb = state.get("notebook_weekly_boards", {})
+    for d in deletes:
+        gone = False
+        try:
+            client.delete_note(d["note_id"])
+            gone = True
+            log.info(f"Deleted '{d['title']}' in '{d['notebook']}' ({d['why']}).")
+        except Exception as e:
+            try:
+                client.get_note(d["note_id"])
+                log.warning(f"Could not delete '{d['title']}' in '{d['notebook']}': {e}")
+            except Exception:
+                gone = True   # already gone
+        if gone and d["map_key"] and state.get(d["map_key"], {}).get(d["notebook_id"]) == d["note_id"]:
+            del state[d["map_key"]][d["notebook_id"]]
+
     for tid, rec in state["tasks"].items():
         if rec.get("completed"):
             rec.pop("base", None)
             continue
-        root    = rec["root_notebook_id"]
-        touched = {rec["source_note_id"], state["notebook_task_lists"].get(root),
-                   boards_kb.get(root), boards_wb.get(root)}
+        p = pending.get(tid)
+        if p is None:
+            continue
+        touched = {rec["source_note_id"]} | {view_notes[(k, nb)] for nb in p["shown"]
+                                             for k, _, _ in VIEW_KINDS if (k, nb) in view_notes}
         if touched & failed:
             log.warning(f"  Base for [{tid}] not advanced: a write failed.")
             continue
         rec["base"]             = rec["text"]
-        rec["kanban_columns"]   = pending_kanban.get(tid, extract_owners(rec["text"]))
-        rec["calendar_columns"] = pending_calendar.get(tid, calendar_columns_for(rec["text"]))
+        rec["kanban_columns"]   = p["kanban"]
+        rec["calendar_columns"] = p["calendar"]
         rec["card_due"]         = extract_due(rec["text"])
+        rec["home_id"]          = p["home"]
+        rec["shown_in"]         = p["shown"]
 
     state["base_version"] = BASE_VERSION
     append_conflicts(conflicts)
+    if views_migrated:
+        try:
+            vc.save_views(views_path(), view_conf)
+            log.info(f"Wrote the views config to {views_path()}.")
+        except OSError as e:
+            log.warning(f"Could not write the views config to {views_path()}: {e}")
     # The migration run skipped tid injection, so keep last_run where it was:
     # the next run re-sweeps the same notes and injects the missing tids.
     if not migrating:
         state["last_run"] = now_iso
+        state["sweep_scope"] = SWEEP_SCOPE
     log.info("Sync complete.")
     return summary
 

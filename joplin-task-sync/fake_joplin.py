@@ -12,9 +12,18 @@ class FakeJoplin:
         self._next = 0
 
     # -- test helpers -------------------------------------------------------
-    def add(self, title: str, body: str, parent_id: str = "nb1") -> str:
+    def _new_id(self) -> str:
+        """32 hex characters, like Joplin's ids (roll-up links match on that form)."""
         self._next += 1
-        nid = f"n{self._next:03d}"
+        return f"{self._next:032x}"
+
+    def add_notebook(self, title: str, parent_id: str = "") -> str:
+        nb = self._new_id()
+        self.notebooks[nb] = {"id": nb, "title": title, "parent_id": parent_id}
+        return nb
+
+    def add(self, title: str, body: str, parent_id: str = "nb1") -> str:
+        nid = self._new_id()
         self.notes[nid] = {"id": nid, "title": title, "body": body,
                            "parent_id": parent_id, "updated_time": self._now()}
         return nid
@@ -27,8 +36,14 @@ class FakeJoplin:
     def body(self, nid: str) -> str:
         return self.notes[nid]["body"]
 
-    def by_title(self, title: str) -> str:
-        return next(n["id"] for n in self.notes.values() if n["title"] == title)
+    def by_title(self, title: str, parent_id: str = None) -> str:
+        return next(n["id"] for n in self.notes.values() if n["title"] == title
+                    and (parent_id is None or n["parent_id"] == parent_id))
+
+    def find(self, title: str, parent_id: str):
+        """The note with this title directly in this notebook, or None."""
+        return next((n["id"] for n in self.notes.values()
+                     if n["title"] == title and n["parent_id"] == parent_id), None)
 
     def written_ids(self) -> set[str]:
         return {nid for nid, _ in self.writes}
