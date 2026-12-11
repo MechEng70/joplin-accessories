@@ -62,7 +62,28 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
-## v2.4.2 (2026-12-11): clearer Settings names, Settings > Calendar, next Task Sync pass (built, not deployed yet)
+## Deploy record (v2.4.2, 2026-12-11)
+
+- **Live:** `joplin-dashboard:local` = `fd3bf21f799f`, v2.4.2 `f3d3286` (built 2026-12-11 11:24 -05:00), started
+  11:36, healthy within about a minute. Dashboard only: Task Sync was not rebuilt or restarted (up and healthy).
+- **Rollback image:** `joplin-dashboard:prev` = `063254743e1b` (v2.4.1). Settings backup:
+  `/home/plex/media/configs/joplin-dashboard.bak-20261211-111549`.
+- **Rsync:** 14 files, dashboard only (no `joplin-task-sync/`, no `joplin_common/` change), no secrets or data.
+- **Checked by Claude:** `/api/version` v2.4.2 f3d3286; `/api/summary` six fields (4 meetings today); `/api/data`
+  4 events today, no calendar error; link not in `/`, `/api/settings`, `/api/status`, `/api/data`; `/api/calendar`
+  and `POST /api/calendar/link` without the key 403; renamed rows and the Calendar row in the page; no link,
+  traceback or `login?key=` in `docker logs`; no `/data/secrets` yet (env link in use, as expected); Task Sync status
+  readable by the dashboard (`next_run_at` 11:46).
+- **Found:** `/shared/task-sync-status.json` is `0640 10001:10001`, so `plex` cannot read it (smoke command in
+  DEPLOY.md now uses `docker exec joplin-dashboard`). `/home/plex/media/configs/joplin-dashboard` is mode 777 (since
+  before v2.4.2); the app creates `secrets/` 0700 when a link is first saved, and `plex` backups cannot read it.
+- **Still to do (Jason, browser):** both renames in Settings and the sheet headings; Settings > Calendar shows
+  Connected, "Set in the server env file", the calendar name and today's events matching the Board/Schedule; the
+  link is not in the page source; Joplin: 00 notes (Kanban) shows "Changes apply at the next pass, about HH:MM" equal
+  to `next_run_at`; phone check of the Settings rows and the Calendar sheet. Optional: save a link to try Set here /
+  Remove link. Keep `:prev` a few days, then `docker rmi joplin-dashboard:prev`.
+
+## v2.4.2 (2026-12-11): clearer Settings names, Settings > Calendar, next Task Sync pass (deployed 2026-12-11)
 
 - Renamed Settings rows and sheets: "Dashboard: notebooks and colors" and "Joplin: 00 notes (Kanban)".
 - Settings > Calendar: status (connected, calendar name, where the link comes from, last fetch, events in 14 days,

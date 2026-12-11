@@ -244,8 +244,9 @@ Extra smoke checks (after section 4), laptop browser, hard refresh:
       Logged-in only: in the browser DevTools Network tab, the `/api/calendar` answer has `"set": true` and no URL.
 - [ ] `docker logs --since 10m joplin-dashboard 2>&1 | grep -ciE 'calendar/ical|private-'` prints 0.
 - [ ] Settings > Joplin: 00 notes (Kanban): "Task Sync last ran HH:MM." then "Changes apply at the next pass, about
-      HH:MM." The second time equals `next_run_at` in the status file:
-      `ssh plex@172.16.5.250 "python3 -c \"import json; print(json.load(open('/home/plex/media/configs/joplin-shared/task-sync-status.json'))['next_run_at'])\""`.
+      HH:MM." The second time equals `next_run_at` in the status file. The file is `0640 10001:10001` (Task Sync's
+      user), so `plex` cannot read it; read it through the dashboard container:
+      `ssh plex@172.16.5.250 "docker exec joplin-dashboard python -c \"import json; print(json.load(open('/shared/task-sync-status.json'))['next_run_at'])\""`.
 - [ ] Phone: Settings rows wrap their new small text and every Edit button is full size; the Calendar sheet is full
       screen, its buttons fit, nothing scrolls sideways.
 - [ ] Optional, only with a link you want to keep: paste it in Settings > Calendar, Test link (name and count, nothing
