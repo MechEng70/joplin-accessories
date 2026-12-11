@@ -89,7 +89,7 @@ Extra smoke checks (after section 4):
       Tasks after Done; turn it back on and they return.
 - [ ] No task from Personal / Health or Personal / Finance on any tab, and none of their owners in Settings > People.
 
-## v2.3.8 notes: sub-notebooks in Tasks > Notebook and the notebook chips (built 2026-12-10, not deployed)
+## v2.3.8 notes: sub-notebooks in Tasks > Notebook and the notebook chips (deployed 2026-12-10)
 
 On the same `v2.3.7` branch, one commit after v2.3.7, from the same worktree
 (`~/Documents/git/joplin-accessories-v2.3.7/joplin-dashboard`). Deploying v2.3.8 also deploys v2.3.7, so do the
@@ -122,7 +122,7 @@ Extra smoke checks (after section 4):
 - [ ] Phone: pick Teaching in the notebook menu; the second row wraps under the menus with big enough chips, scrolls
       inside itself if long, and nothing scrolls sideways. Subgroup headers in Tasks are easy to tap.
 
-## v2.3.7 notes: Settings notebook sheet (built 2026-12-10, not deployed)
+## v2.3.7 notes: Settings notebook sheet (deployed 2026-12-10 with v2.3.8)
 
 Built on branch `v2.3.7` from `9417b1e` in its own worktree, `~/Documents/git/joplin-accessories-v2.3.7`, because
 the main checkout holds uncommitted Phase 1 work. **Run steps 0 and 1 from
