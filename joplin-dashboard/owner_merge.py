@@ -5,8 +5,8 @@ task line that names one of them (open and done lines). Other names in a shared
 owner stay, separators stay, a name that ends up twice is kept once.
 """
 
-import task_edit as te
-import task_parser as tp
+from joplin_common import task_edit as te
+from joplin_common import task_parser as tp
 
 
 def _same(a, b):

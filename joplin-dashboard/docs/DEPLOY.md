@@ -6,7 +6,7 @@ after review. The live site is `https://dash.glithero.icu` (container `joplin-da
 | What | Where |
 |---|---|
 | Source of truth | Laptop: `~/Documents/git/joplin-accessories/joplin-dashboard` (branch `redesign`, merged to `main` first) |
-| Code on the server | `/home/plex/apps/JoplinDashboard` on 172.16.5.250 (user `plex`) |
+| Code on the server | `/home/plex/apps/joplin-accessories/` on 172.16.5.250 (user `plex`): a copy of the repo's `joplin-dashboard/`, `joplin-task-sync/`, `joplin_common/` and `.dockerignore`. The build context is that folder (since v2.4.0; before, `/home/plex/apps/JoplinDashboard`, now unused) |
 | Secrets (env file) | `/home/plex/media/configs/joplin-dashboard.env` (server only, never in the repo or the rsync) |
 | Settings and data (`/data`) | `/home/plex/media/configs/joplin-dashboard/` |
 | Depends on the dashboard | Home Assistant `sensor.joplin_dashboard_summary` reads `/api/summary` |
@@ -243,27 +243,40 @@ ssh plex@172.16.5.250 'cp -a /home/plex/media/configs/joplin-dashboard /home/ple
 
 ## 1. Copy the code (laptop)
 
-Send only git-tracked files, minus things the server does not need. rsync ignores `--exclude` for names listed by `--files-from`, so the filter is the `grep -v` on the list; the `--exclude` options are kept as a harmless second guard, in case a local data file is ever tracked by mistake
-(the laptop folder holds `settings.json*`, `owner_changes.jsonl`, `done_snapshot.json`, `dashboard.log`, all git-ignored real data).
-Run from the `joplin-dashboard` folder on the commit you tagged. Dry run first and read the file list:
+Since v2.4.0 the image needs `joplin_common/` (the task parser shared with Task Sync), which sits beside
+`joplin-dashboard/` in the repo. So the server gets a mirror of the repo's three code folders and the root
+`.dockerignore`, and the build context is that mirror (step 3). Send only git-tracked files: the `grep -v` on the list
+is the filter (rsync ignores `--exclude` for names listed by `--files-from`); the `--exclude` options are a second guard
+in case a local data file is ever tracked by mistake (the laptop holds `settings.json*`, `owner_changes.jsonl`,
+`task_changes.jsonl`, `done_snapshot.json`, `dashboard.log`, all git-ignored real data).
+
+First time only (server): `mkdir -p /home/plex/apps/joplin-accessories`.
+
+Run from the repo root on the commit you tagged. Dry run first and read the file list:
 
 ```bash
-cd ~/Documents/git/joplin-accessories/joplin-dashboard
-rsync -avn --files-from=<(git ls-files | grep -vE '^(docs|jstests|memory|scratchpad)/|^\.gitignore$|^\.env|settings\.json|owner_changes\.jsonl|done_snapshot\.json|dashboard\.log') \
-  --exclude '.env' --exclude '.env.*' --exclude '.git' --exclude '.gitignore' \
+cd ~/Documents/git/joplin-accessories
+rsync -avn --files-from=<(git ls-files .dockerignore joplin-dashboard joplin-task-sync joplin_common \
+    | grep -vE '/(docs|jstests|memory|scratchpad)/|/\.gitignore$|/\.env|settings\.json|\.jsonl$|done_snapshot\.json|\.log$|task-sync-test-log') \
+  --exclude '.env' --exclude '.env.*' --exclude '*.env' --exclude '.git' --exclude '.gitignore' \
   --exclude '__pycache__' --exclude '.venv' --exclude 'venv' \
-  --exclude 'settings.json*' --exclude 'owner_changes.jsonl' --exclude 'done_snapshot.json*' \
-  --exclude 'dashboard.log' --exclude 'memory' --exclude 'docs' --exclude 'jstests' \
+  --exclude 'settings.json*' --exclude '*.jsonl' --exclude 'done_snapshot.json*' \
+  --exclude '*.log' --exclude 'state.json' --exclude 'config.json' \
   --exclude 'scratchpad' --exclude '.pytest_cache' \
-  ./ plex@172.16.5.250:/home/plex/apps/JoplinDashboard/
+  ./ plex@172.16.5.250:/home/plex/apps/joplin-accessories/
 ```
 
-The list must show only code, `Dockerfile`, `.dockerignore`, `README.md`, `requirements.txt`, `check.sh`, `launch_dashboard.sh`, the mockup and `static/`.
-It must not show `.env`, `settings.json*`, `owner_changes.jsonl`, `done_snapshot.json` or any `.jsonl`. If it does, stop. Then run it for real: the same command without `-n`.
+The list must show only `.dockerignore`, code, `Dockerfile`s, `README.md`, `requirements.txt`, `check.sh`, `install.sh`,
+`launch_dashboard.sh`, the mockup, `static/`, `joplin_common/` (with `fixtures/`) and the two `joplin_common` symlinks
+(`joplin-dashboard/joplin_common -> ../joplin_common`, same in `joplin-task-sync`). It must not show `.env`,
+`settings.json*`, `state.json`, `config.json`, any `.jsonl` or `.log`. If it does, stop. Then run it for real: the same
+command without `-n`.
 
-`--files-from` cannot be combined with `--delete` (rsync ignores it), so files removed from the repo stay on the server. The image only
-copies named modules and `static/`, so a stale `.py` is harmless; remove stale files in `static/` by hand if the dry run of
-`ssh plex@172.16.5.250 'ls -R /home/plex/apps/JoplinDashboard/static'` shows files that are not in `git ls-files static`.
+`--files-from` cannot be combined with `--delete` (rsync ignores it), so files removed from the repo stay on the server.
+The image only copies named modules, `static/` and `joplin_common/*.py`, so a stale `.py` in `joplin-dashboard/` is
+harmless; a stale `.py` in `joplin_common/` would be copied, so check
+`ssh plex@172.16.5.250 'ls /home/plex/apps/joplin-accessories/joplin_common'` against `git ls-files joplin_common`, and
+remove stale files in `static/` by hand the same way.
 
 ## 2. Keep the current image for rollback (server)
 
@@ -278,10 +291,11 @@ Skip nothing here. Rollback depends on `:prev`.
 
 ```bash
 # TAG and COMMIT from step 0 (type them in on the server, or run the build from the laptop over ssh):
-docker build -t joplin-dashboard:local \
+# The context is the repo mirror, the Dockerfile is in joplin-dashboard/ (v2.4.0 on; the image needs joplin_common/).
+docker build -t joplin-dashboard:local -f /home/plex/apps/joplin-accessories/joplin-dashboard/Dockerfile \
   --build-arg APP_VERSION=<TAG> --build-arg APP_COMMIT=<COMMIT> --build-arg APP_BUILT=$(date -Iseconds) \
-  /home/plex/apps/JoplinDashboard
-docker run --rm --entrypoint python joplin-dashboard:local -c "import joplin_dashboard" && echo import-ok   # stop here if this fails
+  /home/plex/apps/joplin-accessories
+docker run --rm --entrypoint python joplin-dashboard:local -c "import joplin_dashboard, joplin_common.task_parser, joplin_common.views" && echo import-ok   # stop here if this fails
 docker run --rm --entrypoint cat joplin-dashboard:local version.json; echo   # must show <TAG> and <COMMIT>
 docker rm -f joplin-dashboard
 docker run -d --name joplin-dashboard \

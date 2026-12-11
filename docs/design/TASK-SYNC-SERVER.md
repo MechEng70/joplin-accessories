@@ -1,0 +1,142 @@
+# Phase 1: Task Sync on the server, with per-notebook views
+
+Design, tasks and files for Phase 1 of `docs/ROADMAP.md`. Written 2026-12-10 so a fresh session can pick up any task
+cold. Read this whole file first, then the task you are on.
+
+## Findings (before any change)
+
+### Checkbox parsing: Task Sync vs the dashboard
+
+Both tools used the same line rule. `joplin-dashboard/task_parser.py` was a verbatim copy of Task Sync's parser, kept
+honest by a parity test that loaded `~/Applications/MeetingGui/joplin_task_sync.py`.
+
+| Piece | Task Sync (laptop) | Dashboard |
+|---|---|---|
+| Task line | `TASK_RE`: `-`/`*`/`+` bullet, `[ ]`/`[x]`/`[X]`, optional trailing `<!-- tid:xxxxxx -->` | same regex (`task_parser.TASK_RE`), plus `task_edit.LINE_RE` for rewrites |
+| Owner | `extract_owners`: `(Owner: X)` first, then `**Name:**`, then `Name:`; splits on `/` and ` and ` | same function, then `task_edit.normalize_owners` splits again on `&`, `+`, `/`, `,`, ` and ` and folds any "Jason" name into Jason |
+| Due | `extract_due`: `DUE_RE = Due:\s*([^,;)\n]+)`, **stops at the first comma** | `task_edit.parse_due`: finds `due:` inside the metadata parenthetical, value may contain commas, ends at `, owner:`/`;`; falls back to the first real date in free text |
+| Date forms | `_normalize_date`: 8 `strptime` forms | `task_edit.parse_date`: 10 forms (adds `%m/%d/%y`, `%b %d %Y`) plus a date found inside free text |
+| Writing due | `update_due_in_text`: `DUE_RE.sub("Due: X")` | `set_due_line`: replaces the whole `due:` span, writes `due: YYYY-MM-DD` |
+
+### The due-date comma bug
+
+`- [ ] Ship the report (Owner: Jason, due: May 14, 2026)`:
+
+- `extract_due` returns `May 14`; `_normalize_date("May 14")` is `None`; the weekly board puts the card in No Due Date
+  and the kanban card shows `**Due:** May 14`.
+- A board due edit rewrites it as `(Owner: Jason, Due: 2026-12-16, 2026)`: `, 2026` is left dangling.
+
+Failing test (old code): `test_task_sync.DueCommaBugTests` (`extract_due` returns `'May 14'`, `calendar_columns_for`
+returns `['No Due Date']`, `update_due_in_text(..., "2026-12-16")` returns `... Due: 2026-12-16, 2026)`).
+
+### How `excluded_notebooks` works today
+
+`config.json` (`{"excluded_notebooks": ["Personal", "Trash"]}`), written by the GTK GUI, holds root notebook titles.
+
+- Sweep: notes whose root is excluded are skipped entirely: no tid injection, no task registration.
+- 00 notes: built for every root that is not excluded, one set per root (`TASK_LIST_AT_ROOT`), with sub-notebook
+  tasks rolled into the root and labelled by sub-path.
+- GUI save deletes the three 00 notes of a newly excluded root.
+- Quirk: `run_sync` also rebuilds 00 notes for every root id still in the state maps, and tasks registered before the
+  exclusion keep `root_notebook_id`. So a root excluded after it had lists gets its lists back, with its old tasks, on
+  the next pass. The new design removes this (views come from one config, deleted notes leave the state maps).
+
+## Design
+
+### Shared module: `joplin_common/` (repo root)
+
+- `joplin_common/task_parser.py` and `joplin_common/task_edit.py`: moved from `joplin-dashboard/` (git mv). One parser.
+  - `extract_due` now uses `task_edit`'s due span (commas allowed, placeholders like "Not specified" read as no due).
+  - `_normalize_date` uses `task_edit.parse_date`, then a date inside free text, like the dashboard.
+  - `extract_owners` splits on the dashboard's separators (`&`, `+`, `/`, `,`, ` and `). The Jason rule stays a
+    dashboard display rule (`normalize_owners`), not a parser rule.
+  - `strip_rollup_suffix(text)`: removes the roll-up suffix (below).
+- `joplin_common/views.py`: the views config and routing, pure (no I/O except the two file helpers).
+- `joplin_common/fixtures/task_lines.json`: lines with the owner and due both tools must read from them.
+- Tests live next to the code (`joplin_common/test_*.py`) and both tools' `check.sh` run them.
+- Import path: each tool folder has a symlink `joplin_common -> ../joplin_common`, so `import joplin_common` works from
+  the tool folder (tests, laptop runs) with no path code. Docker images copy the real folder.
+- Docker build context becomes the repo root (`docker build -f joplin-dashboard/Dockerfile .`). One root
+  `.dockerignore` keeps secrets and data out of both builds. The server gets a mirror of the git-tracked files of the
+  three folders at `/home/plex/apps/joplin-accessories/`.
+
+### Tracking vs views in Task Sync
+
+- Tracking (sweep, tid injection, task records, merge) covers every notebook except a root titled `Trash`.
+  `excluded_notebooks` no longer limits it. The first pass after the upgrade sweeps every note once
+  (`state["sweep_scope"] = 2`), so tasks in previously excluded notebooks get tids without waiting for an edit.
+- Views come only from the views config (`/shared/task-sync-views.json` on the server), keyed by notebook id:
+  `{"<id>": {"task_list": true, "kanban": true, "weekly": false, "include_subnotebooks": true}}`.
+  A notebook is *selected* when at least one of the three views is on.
+- Home: the nearest selected notebook at or above the note's notebook. No selected ancestor: no home, no 00 notes.
+- Roll-up: the task also appears in every selected ancestor above its home whose `include_subnotebooks` is true.
+- Each selected notebook gets the views it has switched on, with its home tasks plus its roll-up tasks.
+- Roll-up rows end with ` _(from [Home](:/<home view note id>))_` before the tid marker; cards get a
+  `**From:** [Home](:/id)` line. The link goes to the home's Task List, else its Kanban, else its Weekly Board.
+  `strip_rollup_suffix` removes it whenever a list line is read, and again before any text is written to a source.
+- Write-back, keyed by tid, through the existing three-way merge:
+  - completion from any copy (list check, Done column) completes the source; never un-completes;
+  - text, owner and due edits only from the home copies. The copy kind is decided by where the task was home at the
+    last build (`rec["home_id"]`), falling back to the current routing;
+  - an edit in a roll-up copy is not applied: one `conflicts.log` entry per copy notebook (`copy_notebook`,
+    `home_notebook`), and the copy is rebuilt from the source in the same pass;
+  - home Task List vs home Kanban vs home Weekly disagreeing: unchanged rule (`compose_list_version`, then
+    `merge_line`).
+- Removal: a mapped 00 note whose notebook is no longer selected for that view is deleted (the mapped note plus any
+  other note with the same title directly in that notebook, the old GUI cleanup). Tasks re-home on the same pass.
+- Migration: no views file = build one from `config.json`: every root not in `excluded_notebooks` (and not Trash)
+  gets all three views and `include_subnotebooks: true`. That reproduces today's 00 notes exactly. A real pass writes
+  the file so the dashboard panel can show it.
+- Kanban due edits are compared with what the card showed at the last build (`rec["card_due"]`). Records from before
+  the fix fall back to the old comma-truncated reading, so a legacy `**Due:** May 14` card is not mistaken for an edit
+  that would drop the year.
+
+### Container
+
+- `joplin-task-sync/Dockerfile` (context: repo root), `python:3.13-slim`, user uid 10001 (same as the dashboard),
+  `CMD python joplin_task_sync.py --loop`.
+- Env: `JOPLIN_URL` (`http://joplin:80`), `JOPLIN_TOKEN` (env file), `TASK_SYNC_DATA=/data`,
+  `TASK_SYNC_VIEWS_FILE=/shared/task-sync-views.json`, `TASK_SYNC_STATUS_FILE=/shared/task-sync-status.json`,
+  `TASK_SYNC_INTERVAL=900`, `TZ`.
+- `--loop`: one pass exactly as `--once` (backup, lock, load, run, save), then wait. SIGTERM finishes the current pass.
+  Every Joplin call retries on SQLITE_BUSY / "database is locked" (0.5 s, 1 s, 2 s), like the dashboard.
+- After every real pass: `/shared/task-sync-status.json` (`started_at`, `finished_at`, `ok`, `error`, counts),
+  mode 0660 so the dashboard (same group) can read it.
+
+### Dashboard "Kanban configuration" panel
+
+- Settings row "Kanban configuration", sheet with the notebook tree (roots and sub-notebooks, indented) and four
+  checkboxes per row: Task List, Kanban, Weekly, Include sub-notebooks.
+- Each row shows where its tasks go: `home: <notebook>` or `no 00 notes`, and `also in: A, B` for roll-ups. Computed
+  live in `logic.js` (`kanbanRouting`), same rules as `joplin_common/views.py`, tested on one shared fixture.
+- `GET /api/task-sync/views` (notebooks, views, whether the file exists, Task Sync status) and
+  `POST /api/task-sync/views` (behind `require_write_auth`), atomic write (temp file, rename), mode 0660.
+- Before Task Sync has written the file, the panel shows the tree but does not save (saving an empty config would
+  delete every 00 note).
+- Footer: "Applies on the next Task Sync pass (up to 15 min)." and the last run time from the status file.
+- Separate from Settings > Notebook colors (dashboard visibility).
+
+## Tasks
+
+| ID | Task | Done when |
+|---|---|---|
+| P1-T1 | Shared module: move `task_parser.py`, `task_edit.py` to `joplin_common/`, symlinks, imports, comma fix, owner split, fixtures and tests both sides, Dockerfile context and COPY, root `.dockerignore`, DEPLOY.md | Both `check.sh` green; local `docker build` + import check |
+| P1-T2 | `joplin_common/views.py` + Task Sync tracking/views split, routing, roll-up, write-back rules, removal, migration, suffix | Tests in item 7 of the prompt pass |
+| P1-T3 | Task Sync container: env paths, `--loop`, SQLITE_BUSY retry, status file, Dockerfile | Local image runs `--help`, imports, loop test |
+| P1-T4 | Dashboard panel: endpoints, sheet, `kanbanRouting`, tests | Python + node tests; panel renders |
+| P1-T5 | `docs/TASK-SYNC-DEPLOY.md`, dashboard DEPLOY.md v2.4.0 notes, ROADMAP status | Reviewed by Jason |
+
+## Files (WBS)
+
+- P1-T1: + `joplin_common/{__init__,task_parser,task_edit}.py`, + `joplin_common/test_task_edit.py` (moved),
+  + `joplin_common/test_task_parser.py`, + `joplin_common/fixtures/task_lines.json`, + symlinks in both tools,
+  `joplin-dashboard/{joplin_dashboard,owner_merge}.py`, `joplin-dashboard/test_*.py` imports,
+  `joplin-dashboard/Dockerfile`, + `.dockerignore`, - `joplin-dashboard/.dockerignore`, `joplin-dashboard/check.sh`,
+  `joplin-task-sync/joplin_task_sync.py`, `joplin-task-sync/test_task_sync.py`, `joplin-task-sync/check.sh`,
+  `joplin-dashboard/docs/DEPLOY.md`
+- P1-T2: + `joplin_common/views.py`, + `joplin_common/test_views.py`, + `joplin_common/fixtures/routing.json`,
+  `joplin-task-sync/joplin_task_sync.py`, `joplin-task-sync/fake_joplin.py`, + `joplin-task-sync/test_views_sync.py`
+- P1-T3: `joplin-task-sync/joplin_task_sync.py`, + `joplin-task-sync/Dockerfile`, `joplin-task-sync/install.sh`
+- P1-T4: `joplin-dashboard/joplin_dashboard.py`, `static/{index.html,app.js,logic.js,app.css}`,
+  + `joplin-dashboard/test_task_sync_views.py`, `jstests/logic.test.js`
+- P1-T5: + `docs/TASK-SYNC-DEPLOY.md`, `joplin-dashboard/docs/DEPLOY.md`, `docs/ROADMAP.md`

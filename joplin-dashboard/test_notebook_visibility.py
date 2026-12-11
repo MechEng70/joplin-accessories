@@ -239,10 +239,26 @@ class DockerfileCopiesModules(unittest.TestCase):
         src = (HERE / "joplin_dashboard.py").read_text()
         mods = set(re.findall(r"^import (\w+)", src, re.M)) | set(re.findall(r"^from (\w+) import", src, re.M))
         local = {m for m in mods if (HERE / f"{m}.py").exists()}
-        copy_line = next(l for l in (HERE / "Dockerfile").read_text().splitlines() if "joplin_dashboard.py" in l)
+        lines = (HERE / "Dockerfile").read_text().splitlines()
+        copy_line = next(l for l in lines if "joplin_dashboard.py" in l)
         for m in sorted(local):
-            self.assertIn(f"{m}.py", copy_line, m)
+            self.assertIn(f"joplin-dashboard/{m}.py", copy_line, m)
         self.assertIn("notebook_visibility", local)
+
+    def test_shared_package_is_copied(self):
+        src = (HERE / "joplin_dashboard.py").read_text()
+        self.assertIn("from joplin_common import", src)
+        lines = (HERE / "Dockerfile").read_text().splitlines()
+        self.assertIn("COPY joplin_common/*.py ./joplin_common/", lines)
+
+    def test_build_context_is_the_repo_root(self):
+        root = HERE.parent
+        ignore = (root / ".dockerignore").read_text().splitlines()
+        for keep in ("!joplin-dashboard/", "!joplin_common/"):
+            self.assertIn(keep, ignore)
+        for secret in ("**/.env", "**/settings.json", "**/*.jsonl"):
+            self.assertIn(secret, ignore)
+        self.assertFalse((HERE / ".dockerignore").exists(), "a .dockerignore here is ignored by the root-context build")
 
 
 if __name__ == "__main__":

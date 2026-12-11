@@ -77,6 +77,9 @@ from urllib.parse import urlsplit
 
 import requests
 
+from joplin_common import task_edit as te
+from joplin_common import task_parser as tp
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -105,46 +108,18 @@ TASK_LIST_AT_ROOT = True
 EXCLUDED_ROOT_NOTEBOOKS = {"Personal", "Trash"}
 EXCLUDED_NOTE_TITLES    = {"Todo", "To Do List", "00 - To Do List"}
 
-TASK_RE = re.compile(
-    r'^(?P<indent>\s*)(?P<bullet>[-*+]) \[(?P<checked>[ xX])\] (?P<text>.+?)(?:\s*<!-- tid:(?P<tid>[a-z0-9]{6}) -->)?$'
-)
-
-# Owner / due-date extraction patterns.
-# Priority: explicit (Owner: X) field > **Name:** bold prefix > Name: plain prefix.
-OWNER_EXPLICIT_RE = re.compile(r'\(Owner:\s*([^,;)\n]+)', re.IGNORECASE)
-OWNER_BOLD_RE     = re.compile(r'^\*\*([^*]+?):?\*\*')   # handles **Name:** and **Name**:
-OWNER_PLAIN_RE    = re.compile(r'^([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)\s*:')
-DUE_RE            = re.compile(r'Due:\s*([^,;)\n]+)', re.IGNORECASE)
-
-# Owner values that map to the "Unassigned" column
-_UNASSIGNED_OWNERS = {
-    "not specified", "not identified", "not mentioned", "n/a",
-    "speaker 1", "speaker 2", "speaker 3", "participant",
-    "team", "consultant", "not stated", "various",
-}
-
-# Regex to match the full owner specification inside a parenthetical,
-# stopping before ", Due:" or the closing ")".
-# Handles multi-owner fields: (Owner: Speaker 2 drafts, Speaker 1 structures, Due: ...)
-OWNER_REPLACE_RE = re.compile(
-    r'\(Owner:\s*.+?(?=,\s*[Dd]ue:|\))',
-    re.DOTALL,
-)
-
-
-def _is_unassigned_name(name: str) -> bool:
-    """
-    Return True if this owner name should map to the 'Unassigned' column.
-    Handles exact matches AND "Speaker N..." variants produced by meeting
-    transcription (e.g. "Speaker 2 drafts", "Speaker 1 structures").
-    """
-    n = name.lower().strip()
-    if n in _UNASSIGNED_OWNERS:
-        return True
-    # Catch "Speaker 1 something", "Speaker 2 drafts", etc.
-    if re.match(r'^speaker\s+\d', n):
-        return True
-    return False
+# The task-line parser is shared with the dashboard (joplin_common/task_parser.py),
+# so the lists, the boards and the dashboard read a line the same way.
+TASK_RE             = tp.TASK_RE
+OWNER_EXPLICIT_RE   = tp.OWNER_EXPLICIT_RE
+OWNER_REPLACE_RE    = tp.OWNER_REPLACE_RE
+_UNASSIGNED_OWNERS  = tp._UNASSIGNED_OWNERS
+_is_unassigned_name = tp._is_unassigned_name
+parse_tasks         = tp.parse_tasks
+extract_owners      = tp.extract_owners
+extract_due         = tp.extract_due
+_normalize_date     = tp._normalize_date
+strip_rollup_suffix = tp.strip_rollup_suffix
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -449,21 +424,6 @@ def gen_tid(existing: set) -> str:
 # Task parsing and manipulation
 # ---------------------------------------------------------------------------
 
-def parse_tasks(body: str) -> list[dict]:
-    out = []
-    for i, line in enumerate(body.splitlines()):
-        m = TASK_RE.match(line)
-        if m:
-            out.append({
-                "line_index": i,
-                "indent":     m.group("indent"),
-                "checked":    m.group("checked") in "xX",
-                "text":       m.group("text").strip(),
-                "tid":        m.group("tid"),
-                "raw":        line,
-            })
-    return out
-
 def _norm(text: str) -> str:
     """Normalize for fuzzy text matching (strip bold markers, lower, strip)."""
     return re.sub(r'\*+', '', text).strip().lower()
@@ -729,61 +689,6 @@ def build_task_list_body(root_nb_name: str, source_groups: dict, now_str: str) -
     return body
 
 # ---------------------------------------------------------------------------
-# Owner / due-date extraction
-# ---------------------------------------------------------------------------
-
-def extract_owners(text: str) -> list[str]:
-    """
-    Return a list of owner names parsed from task text.
-    Falls back to ["Unassigned"] when no owner can be determined.
-    Tasks with multiple owners ("Vipul / Jason") produce one entry per owner
-    so the card appears in each person's kanban column.
-    """
-    # 1. Explicit (Owner: X, ...) field — most reliable source
-    m = OWNER_EXPLICIT_RE.search(text)
-    if m:
-        raw = m.group(1).strip()
-        if _is_unassigned_name(raw):
-            return ["Unassigned"]
-        parts = re.split(r'\s*/\s*|\s+and\s+', raw)
-        owners = [
-            p.strip() for p in parts
-            if p.strip() and not _is_unassigned_name(p.strip())
-        ]
-        if owners:
-            return owners
-        return ["Unassigned"]
-
-    # 2. **Name:** bold prefix at line start
-    m = OWNER_BOLD_RE.match(text)
-    if m:
-        name = m.group(1).strip()
-        if not _is_unassigned_name(name):
-            return [name]
-
-    # 3. Name: plain prefix (single or two-word proper name starting with uppercase)
-    m = OWNER_PLAIN_RE.match(text)
-    if m:
-        name = m.group(1).strip()
-        if not _is_unassigned_name(name):
-            return [name]
-
-    return ["Unassigned"]
-
-
-def extract_due(text: str) -> str:
-    """Return the Due value from task text, or empty string."""
-    m = DUE_RE.search(text)
-    if m:
-        due = m.group(1).strip()
-        if due.lower() not in _UNASSIGNED_OWNERS and due.lower() not in {
-            "not specified", "not identified", "not mentioned", "n/a",
-        }:
-            return due
-    return ""
-
-
-# ---------------------------------------------------------------------------
 # Kanban read-back helpers
 # ---------------------------------------------------------------------------
 
@@ -849,6 +754,28 @@ def parse_kanban_columns(body: str) -> dict[str, list[dict]]:
     return columns
 
 
+# The due reader before the shared parser: stopped at the first comma. Only used to
+# recognise cards built by that code (see shown_card_due).
+_LEGACY_DUE_RE = re.compile(r'Due:\s*([^,;)\n]+)', re.IGNORECASE)
+
+
+def legacy_card_due(text: str) -> str:
+    """The **Due:** value the pre-fix code put on a card ("May 14" for "May 14, 2026")."""
+    m = _LEGACY_DUE_RE.search(text)
+    if not m:
+        return ""
+    due = m.group(1).strip()
+    return "" if due.lower() in _UNASSIGNED_OWNERS else due
+
+
+def shown_card_due(rec: dict, ref: str) -> str:
+    """The **Due:** value the kanban card showed when it was last built. Records from
+    before the comma fix have no card_due: their cards show the old, truncated value."""
+    if "card_due" in rec:
+        return rec["card_due"]
+    return legacy_card_due(ref)
+
+
 def update_owner_in_text(text: str, new_owner: str) -> str:
     """
     Replace the owner specification in task text with new_owner.
@@ -868,19 +795,20 @@ def update_owner_in_text(text: str, new_owner: str) -> str:
 
 def update_due_in_text(text: str, new_due: str) -> str:
     """
-    Replace the Due value in task text with new_due.
-    If no Due field exists but an Owner field does, appends Due inside it.
-    If neither exists, appends a standalone (Due: ...) suffix.
+    Replace the due value in task text with new_due, written "due: <new_due>".
+    The whole value is replaced, commas included ("due: May 14, 2026"), using the
+    shared due reader. No due yet: added inside the (Owner: ...) parenthetical,
+    else as a standalone "(due: ...)" suffix.
     """
-    if DUE_RE.search(text):
-        return DUE_RE.sub(f"Due: {new_due}", text, count=1)
-    # Try to inject inside existing (Owner: ...) parenthetical
-    m = re.search(r'\(Owner:[^)]+\)', text)
+    span = te._find_due(text)
+    if span:
+        s, e, _ = span
+        return f"{text[:s]}due: {new_due}{text[e:]}"
+    m = re.search(r'\(Owner:[^)]+\)', text, re.I)
     if m:
-        # Replace closing paren with ", Due: new_due)"
-        span = m.span()
-        return text[:span[1] - 1] + f", Due: {new_due})"+ text[span[1]:]
-    return f"{text.rstrip()} (Due: {new_due})"
+        end = m.end()
+        return text[:end - 1] + f", due: {new_due})" + text[end:]
+    return f"{text.rstrip()} (due: {new_due})"
 
 
 def _card_title(text: str) -> str:
@@ -955,55 +883,17 @@ def _urgency_prefix(due_str: str) -> str:
       📅  due within 7 days
       (empty string) further out or unparseable
     """
-    if not due_str:
+    due_n = _normalize_date(due_str)
+    if not due_n:
         return ""
-    today = date.today()
-    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%B %d, %Y", "%b %d, %Y",
-                "%b. %d, %Y", "%d %B %Y", "%d %b %Y"):
-        try:
-            due = datetime.strptime(due_str.strip(), fmt).date()
-            delta = (due - today).days
-            if delta < 0:
-                return "⚠️ "
-            if delta <= 3:
-                return "🔥 "
-            if delta <= 7:
-                return "📅 "
-            return ""
-        except ValueError:
-            continue
+    delta = (date.fromisoformat(due_n) - date.today()).days
+    if delta < 0:
+        return "⚠️ "
+    if delta <= 3:
+        return "🔥 "
+    if delta <= 7:
+        return "📅 "
     return ""
-
-
-def _normalize_date(due_str: str) -> Optional[str]:
-    """
-    Parse a due date string in any supported format and return it as a
-    canonical YYYY-MM-DD string.  Returns None if the string is empty,
-    unparseable, or clearly not a real date ("Not specified", etc.).
-
-    Handles formats produced by the meeting recorder and by manual entry:
-        5/3/2026   (M/D/YYYY  — meeting recorder default)
-        2026-05-03 (ISO)
-        May 3, 2026 / May 3 2026 / May. 3, 2026
-    """
-    if not due_str:
-        return None
-    for fmt in (
-        "%Y-%m-%d",
-        "%m/%d/%Y",
-        "%B %d, %Y",
-        "%B %d %Y",
-        "%b %d, %Y",
-        "%b. %d, %Y",
-        "%d %B %Y",
-        "%d %b %Y",
-    ):
-        try:
-            return datetime.strptime(due_str.strip(), fmt).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-    return None
-
 
 
 def _column_label(owner: str, emoji_map: dict) -> str:
@@ -1779,7 +1669,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 card_due = card.get("due", "")
                 if card_due and card_due.lower() not in {
                     "not specified", "not identified", "n/a",
-                } and card_due != extract_due(ref):
+                } and card_due != shown_card_due(rec, ref):
                     kanban_dues[tid] = card_due
 
     # -----------------------------------------------------------------------
@@ -2027,6 +1917,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         rec["base"]             = rec["text"]
         rec["kanban_columns"]   = pending_kanban.get(tid, extract_owners(rec["text"]))
         rec["calendar_columns"] = pending_calendar.get(tid, calendar_columns_for(rec["text"]))
+        rec["card_due"]         = extract_due(rec["text"])
 
     state["base_version"] = BASE_VERSION
     append_conflicts(conflicts)

@@ -26,9 +26,9 @@ import notebook_visibility as nv
 import owner_bulk
 import owner_merge
 import branding
-import task_edit as te
+from joplin_common import task_edit as te
 import themes
-import task_parser as tp
+from joplin_common import task_parser as tp
 
 try:
     import icalendar

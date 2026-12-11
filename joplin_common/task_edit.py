@@ -250,7 +250,7 @@ MAX_OWNER_NAME = 60
 
 def clean_owner_name(name):
     """A name safe to write as 'Owner: <name>'. Raises ValueError (message is safe to show)."""
-    import task_parser as tp
+    from . import task_parser as tp
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Name is empty")
     n = name.strip()

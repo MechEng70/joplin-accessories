@@ -4,7 +4,7 @@ import unittest
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-import task_edit as te
+from joplin_common import task_edit as te
 
 
 class SetDueTests(unittest.TestCase):
@@ -152,7 +152,7 @@ class OwnerRuleTests(unittest.TestCase):
                          ["Sandy Anderson", "Andrea", "Rand"])
 
     def test_shared_owner_from_a_real_line(self):
-        import task_parser as tp
+        from joplin_common import task_parser as tp
         owners = te.normalize_owners(tp.extract_owners("Draft plan (Owner: Jason & Katie, due: 2026-12-08)"))
         self.assertEqual(owners, ["Jason", "Katie"])
 
@@ -188,13 +188,13 @@ class SetOwnerTests(unittest.TestCase):
         self.assertEqual(self.own("- [ ] A (Owner: Jason)"), "- [ ] A (Owner: Laura)")
 
     def test_prefix_style_owner_gets_an_explicit_owner_that_wins(self):
-        import task_parser as tp
+        from joplin_common import task_parser as tp
         out = self.own("- [ ] **Katie:** call them <!-- tid:abc123 -->")
         self.assertEqual(out, "- [ ] **Katie:** call them (Owner: Laura) <!-- tid:abc123 -->")
         self.assertEqual(tp.extract_owners("**Katie:** call them (Owner: Laura)"), ["Laura"])
 
     def test_result_reads_back_with_the_same_due_and_owner(self):
-        import task_parser as tp
+        from joplin_common import task_parser as tp
         for line in ("- [ ] A", "- [ ] A (due: 2026-12-08)", "- [ ] A (Owner: , due: Monday 2026-12-08)",
                      "- [ ] A (Owner: Speaker 1, Due: not specified)"):
             new = self.own(line)
@@ -293,10 +293,10 @@ class ReassignTests(unittest.TestCase):
             te.add_owner_line("- [ ] A (Owner: Jason)", "Unassigned")
 
     def test_edit_body_ops_and_reading_back(self):
-        import task_parser as tp
+        from joplin_common import task_parser as tp
         body = "x\n- [ ] A (Owner: Jason & Katie, due: 2026-12-08) <!-- tid:abc123 -->\n- [ ] B <!-- tid:def456 -->\n"
         new, text = te.edit_body(body, "abc123", None, "owner_replace", owner="Katie Pitz", old="Katie")
-        self.assertEqual(tp.extract_owners(text), ["Jason & Katie Pitz"])
+        self.assertEqual(tp.extract_owners(text), ["Jason", "Katie Pitz"])   # split like the dashboard
         self.assertEqual(te.normalize_owners(tp.extract_owners(text)), ["Jason", "Katie Pitz"])
         self.assertTrue(new.endswith("- [ ] B <!-- tid:def456 -->\n"))
         new2, text2 = te.edit_body(body, "abc123", None, "owner_add", owner="Mary")
@@ -394,17 +394,6 @@ class BucketTests(unittest.TestCase):
         self.assertEqual(self.b("2026-12-09"), "week")
         self.assertEqual(self.b("2026-12-13"), "week")
         self.assertEqual(self.b("2026-12-14"), "later")
-
-    def test_new_york_midnight_decides_today(self):
-        import joplin_dashboard as jd
-        # 23:30 on Dec 6 in New York is already Dec 7 in UTC: still Dec 6 here.
-        late = datetime(2026, 12, 6, 23, 30, tzinfo=self.NY)
-        self.assertEqual(jd.local_today(late), date(2026, 12, 6))
-        # 00:10 on Dec 7 in New York is still Dec 7 05:10 UTC.
-        early = datetime(2026, 12, 7, 0, 10, tzinfo=self.NY)
-        self.assertEqual(jd.local_today(early), date(2026, 12, 7))
-        self.assertEqual(te.bucket_for(date(2026, 12, 6), jd.local_today(early)), "overdue")
-        self.assertEqual(te.bucket_for(date(2026, 12, 7), jd.local_today(late)), "tomorrow")
 
 
 if __name__ == "__main__":

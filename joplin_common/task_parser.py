@@ -1,14 +1,20 @@
-"""Task-line parser shared with ~/Applications/MeetingGui/joplin_task_sync.py.
+"""Task-line parser shared by the dashboard and Joplin Task Sync.
 
-Extracted VERBATIM from joplin_task_sync.py so the dashboard and the sync
-script agree on what counts as a task, its owner and its due date.
-test_task_parser.py checks that this copy still matches the original when
-that file is present (laptop); keep them in sync if either changes.
+One copy for both tools (joplin_common/), so the per-notebook lists, the boards and
+the dashboard always read a line the same way. Pure: no I/O.
+
+- parse_tasks: checkbox lines and their tid markers.
+- extract_owners: owner names, split on &, +, /, commas and " and ".
+- extract_due / _normalize_date: the due value (commas allowed, "May 14, 2026") and
+  its YYYY-MM-DD form, through task_edit's due reader (the dashboard's rule).
+- strip_rollup_suffix: removes the "(from <home notebook>)" link Task Sync adds to
+  roll-up rows, so it never reaches a source line.
 """
 
 import re
-from datetime import datetime
 from typing import Optional
+
+from . import task_edit as _te
 
 # Titles of notes that joplin_task_sync.py generates (derived views, not sources).
 TASK_LIST_TITLE = "00 - Task List"
@@ -29,7 +35,6 @@ TASK_RE = re.compile(
 OWNER_EXPLICIT_RE = re.compile(r'\(Owner:\s*([^,;)\n]+)', re.IGNORECASE)
 OWNER_BOLD_RE     = re.compile(r'^\*\*([^*]+?):?\*\*')   # handles **Name:** and **Name**:
 OWNER_PLAIN_RE    = re.compile(r'^([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)\s*:')
-DUE_RE            = re.compile(r'Due:\s*([^,;)\n]+)', re.IGNORECASE)
 
 # Owner values that map to the "Unassigned" column
 _UNASSIGNED_OWNERS = {
@@ -91,7 +96,7 @@ def extract_owners(text: str) -> list[str]:
         raw = m.group(1).strip()
         if _is_unassigned_name(raw):
             return ["Unassigned"]
-        parts = re.split(r'\s*/\s*|\s+and\s+', raw)
+        parts = _te.owner_tokens(raw)
         owners = [
             p.strip() for p in parts
             if p.strip() and not _is_unassigned_name(p.strip())
@@ -118,42 +123,37 @@ def extract_owners(text: str) -> list[str]:
 
 
 def extract_due(text: str) -> str:
-    """Return the Due value from task text, or empty string."""
-    m = DUE_RE.search(text)
-    if m:
-        due = m.group(1).strip()
-        if due.lower() not in _UNASSIGNED_OWNERS and due.lower() not in {
-            "not specified", "not identified", "not mentioned", "n/a",
-        }:
-            return due
-    return ""
+    """The due value as written ("May 14, 2026", "5/3/2026", "before the call"), or "".
+    Read with task_edit's rule: inside the (Owner: ..., due: ...) parenthetical the value
+    may contain commas and ends at ", owner:" / ";" / ")". Placeholders ("Not specified",
+    "TBD", "n/a") read as no due."""
+    span = _te._find_due(text or "")
+    if not span or not span[2]:
+        return ""
+    value = span[2]
+    core = value.strip().rstrip(".!").strip().lower()
+    if core in _te.NO_DUE_WORDS or core in _UNASSIGNED_OWNERS:
+        return ""
+    return value
 
 
 def _normalize_date(due_str: str) -> Optional[str]:
-    """
-    Parse a due date string in any supported format and return it as a
-    canonical YYYY-MM-DD string.  Returns None if the string is empty,
-    unparseable, or clearly not a real date ("Not specified", etc.).
-
-    Handles formats produced by the meeting recorder and by manual entry:
-        5/3/2026   (M/D/YYYY  — meeting recorder default)
-        2026-05-03 (ISO)
-        May 3, 2026 / May 3 2026 / May. 3, 2026
-    """
+    """YYYY-MM-DD for a due value, or None. Any form task_edit.parse_date reads
+    (2026-05-03, 5/3/2026, May 3, 2026, 3 May 2026, ...), else the first real date
+    inside free text ("before May 3, 2026"), the same as the dashboard."""
     if not due_str:
         return None
-    for fmt in (
-        "%Y-%m-%d",
-        "%m/%d/%Y",
-        "%B %d, %Y",
-        "%B %d %Y",
-        "%b %d, %Y",
-        "%b. %d, %Y",
-        "%d %B %Y",
-        "%d %b %Y",
-    ):
-        try:
-            return datetime.strptime(due_str.strip(), fmt).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-    return None
+    d = _te.parse_date(due_str) or _te._date_in_text(due_str)
+    return d.isoformat() if d else None
+
+
+# Task Sync puts this after the text of a roll-up row, before the tid marker:
+#   - [ ] text _(from [Home notebook](:/<note id>))_ <!-- tid:abc123 -->
+# Tolerates the Rich Text editor's rewrites (*...* emphasis, backslash escapes).
+ROLLUP_SUFFIX_RE = re.compile(
+    r'\s*[_*]?\\?\(from \\?\[[^\]\n]*?\\?\]\(:/[0-9a-fA-F]{32}\)\\?\)[_*]?\s*$')
+
+
+def strip_rollup_suffix(text: str) -> str:
+    """Task text without a trailing roll-up "(from <home>)" link."""
+    return ROLLUP_SUFFIX_RE.sub("", text or "")

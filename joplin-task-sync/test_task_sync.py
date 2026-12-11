@@ -779,3 +779,87 @@ class ConnectJoplinLogTests(unittest.TestCase):
             self.assertIsNone(jts.connect_joplin(TOKEN, f"http://localhost:{dead}", ports=[dead]))
         self.assertIn("Cannot reach Joplin", cm.output[0])
         self.assertNotIn(TOKEN, cm.output[0])
+
+
+class DueCommaBugTests(unittest.TestCase):
+    """Regression: DUE_RE stopped at the first comma, so 'due: May 14, 2026'
+    read as 'May 14' (no date) and a rewrite left ', 2026' dangling."""
+
+    LINE = "Ship the report (Owner: Jason, due: May 14, 2026)"
+
+    def test_due_with_comma_is_read_whole(self):
+        self.assertEqual(jts.extract_due(self.LINE), "May 14, 2026")
+        self.assertEqual(jts._normalize_date(jts.extract_due(self.LINE)), "2026-05-14")
+
+    def test_weekly_column_uses_the_full_date(self):
+        today = date(2026, 5, 10)
+        self.assertEqual(jts.calendar_columns_for(self.LINE, today), ["2026-05-14"])
+
+    def test_due_rewrite_replaces_the_whole_value(self):
+        self.assertEqual(jts.update_due_in_text(self.LINE, "2026-12-16"),
+                         "Ship the report (Owner: Jason, due: 2026-12-16)")
+
+
+class SharedFixtureTests(unittest.TestCase):
+    """joplin_common/fixtures/task_lines.json through Task Sync's path (the same
+    lines the dashboard's tests read)."""
+
+    CASES = json.loads((Path(__file__).parent / "joplin_common" / "fixtures" / "task_lines.json")
+                       .read_text())["lines"]
+
+    def test_parser_is_the_shared_one(self):
+        from joplin_common import task_parser as tp
+        self.assertIs(jts.parse_tasks, tp.parse_tasks)
+        self.assertIs(jts.extract_due, tp.extract_due)
+        self.assertIs(jts.extract_owners, tp.extract_owners)
+
+    def test_fixture_lines_read_the_same(self):
+        for c in self.CASES:
+            with self.subTest(line=c["line"]):
+                t = jts.parse_tasks(c["line"])[0]
+                self.assertEqual((t["text"], t["checked"], t["tid"]), (c["text"], c["checked"], c["tid"]))
+                self.assertEqual(jts.extract_owners(t["text"]), c["owners"])
+                self.assertEqual(jts.extract_due(t["text"]), c["due"])
+                self.assertEqual(jts._normalize_date(jts.extract_due(t["text"])), c["due_iso"])
+
+    def test_weekly_column_and_kanban_card_follow_the_fixture(self):
+        today = date(2026, 5, 1)
+        for c in self.CASES:
+            with self.subTest(line=c["line"]):
+                want = ["No Due Date"]
+                if c["due_iso"]:
+                    d = date.fromisoformat(c["due_iso"])
+                    want = (["Overdue"] if d < today else
+                            [c["due_iso"]] if (d - today).days < jts.NUM_DAYS_LOOKAHEAD else ["No Due Date"])
+                self.assertEqual(jts.calendar_columns_for(c["text"], today), want)
+        body = jts.build_kanban_body("Work", {"n1": {"title": "N", "sub_path": "", "tasks": [
+            {"tid": "aaa111", "text": self.CASES[0]["text"]}]}}, "")
+        self.assertIn("**Due:** May 14, 2026", body)
+
+
+class LegacyCardDueTests(SyncTestCase):
+    """Boards built before the comma fix show '**Due:** May 14' for 'due: May 14, 2026'.
+    The first pass after the upgrade must not read that as a board edit (it would
+    write 'due: May 14' and drop the year)."""
+
+    def test_legacy_truncated_card_due_is_not_an_edit(self):
+        self.edit_src_line("Send the draft (Owner: Jasn, due: May 14, 2027)")
+        self.run_sync()
+        # Make the board and state look like the old code built them.
+        state = json.loads(jts.STATE_FILE.read_text())
+        state["tasks"][self.tid].pop("card_due", None)
+        jts.STATE_FILE.write_text(json.dumps(state))
+        kb = self.j.body(self.kb).replace("**Due:** May 14, 2027", "**Due:** May 14")
+        self.j.edit(self.kb, kb)
+        self.j.writes.clear()
+        self.run_sync()
+        self.assertIn("due: May 14, 2027", self.src_line())
+        self.assertNotIn(self.src, self.j.written_ids())
+
+    def test_real_card_due_edit_still_goes_to_source(self):
+        self.edit_src_line("Send the draft (Owner: Jasn, due: May 14, 2027)")
+        self.run_sync()
+        kb = self.j.body(self.kb).replace("**Due:** May 14, 2027", "**Due:** 2027-06-01")
+        self.j.edit(self.kb, kb)
+        self.run_sync()
+        self.assertIn("due: 2027-06-01", self.src_line())
