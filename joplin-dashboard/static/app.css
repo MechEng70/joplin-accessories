@@ -338,6 +338,14 @@ button.disc:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .kvrow label{display:flex;justify-content:center;align-items:center;min-height:44px}
 .kvrow input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .kvwarn:empty{display:none}
+#kvstatus .kvline{display:block}
+/* Settings > Calendar */
+.set .row .rowend{display:inline-flex;align-items:center;gap:10px;flex:none}
+.calstat{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 14px;margin:6px 0 10px;font-size:15px}
+.calstat dt{color:var(--mute)}
+.calstat dd{margin:0;overflow-wrap:anywhere}
+.calbtns{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.fld input[type=url]{display:block;width:100%;margin-top:6px;font:16px var(--font-text);padding:10px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--bg);color:var(--ink)}
 
 /* Phone */
 @media(max-width:700px){

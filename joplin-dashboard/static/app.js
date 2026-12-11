@@ -688,7 +688,7 @@
     $('comingList').innerHTML = grp(m.coming.tomorrow, 'Tomorrow', fmt(add(S.today, 1), SHORT_DATE)) + grp(m.coming.week, 'This week', colHeaderHint('week')) || '<div class="empty">Nothing coming up.</div>';
     let msg = '';
     const calSet = S.session ? S.session.calendar_configured : S.data ? S.data.calendar_configured : undefined;
-    if (calSet === false) msg = 'No calendar feed set. Meetings show here once GCAL_ICAL_URL is set.';
+    if (calSet === false) msg = 'No calendar set. Add a link in Settings > Calendar.';
     else if (!(S.data && S.data.connected) && !cal.error) msg = S.error ? '' : 'Loading…';
     else if (cal.error) msg = cal.error;
     else if (!evs.length) msg = 'No meetings today.';
@@ -1697,10 +1697,10 @@
       : '';
   }
 
-  function kvStatusText(d) {
-    const st = d.status || {};
-    const when = st.available ? `Task Sync last ran ${fmtClock(st.finished_at)}${st.ok ? '' : ' (failed: ' + (st.error || 'see its log') + ')'}.` : 'Task Sync has not reported a run yet.';
-    return `Applies on the next Task Sync pass (up to 15 min). ${when}`;
+  // "Task Sync last ran HH:MM" over "Changes apply at the next pass, about HH:MM" (or "hasn't reported recently").
+  function paintKvStatus(status) {
+    const p = L.kanbanPassLines(status, Date.now(), fmtClock);
+    $('kvstatus').innerHTML = [p.last, p.next].filter(Boolean).map((t) => `<span class="kvline">${esc(t)}</span>`).join('');
   }
 
   async function openKanban() {
@@ -1712,8 +1712,8 @@
       d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
     } catch (e) { return note('Could not load the 00 notes settings: ' + e.message, true); }
-    kv = { notebooks: d.notebooks || [], saved: d.views || {}, views: JSON.parse(JSON.stringify(d.views || {})) };
-    $('kvstatus').textContent = kvStatusText(d);
+    kv = { notebooks: d.notebooks || [], saved: d.views || {}, views: JSON.parse(JSON.stringify(d.views || {})), status: d.status || null };
+    paintKvStatus(kv.status);
     const blocked = !d.shared ? 'The shared folder is not set up on this server, so nothing can be saved.'
       : !d.exists ? 'Task Sync has not written its configuration yet. It does on its first pass; saving is off until then.'
         : d.error ? `The saved configuration cannot be read (${d.error}). Task Sync is paused until it is fixed; saving here replaces it.`
@@ -1755,13 +1755,98 @@
       $('kvsave').disabled = false;
       return;
     }
+    const status = kv.status;
     closeKanban();
-    note('Saved. Applies on the next Task Sync pass (up to 15 min).');
+    note(L.kanbanPassLines(status, Date.now(), fmtClock).saved);
+  };
+
+  // ── Settings > Calendar (the link is write-only: the server never sends it back) ──
+  let calBusy = false, calArmed = 0;
+  const fmtWhen = (iso) => {
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: S.tz, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
+    } catch (_) { return ''; }
+  };
+  function calButtons() {
+    const has = $('calurl').value.trim() !== '';
+    $('caltest').disabled = calBusy || !has || !canWrite();
+    $('calsave').disabled = calBusy || !has || !canWrite();
+    $('calremove').disabled = calBusy || !canWrite();
+  }
+  function calDisarm() {
+    calArmed = 0;
+    $('calremove').textContent = 'Remove link';
+  }
+  function paintCalendar(st) {
+    const m = L.calendarSheetModel(st, fmtWhen);
+    $('calstat').innerHTML = m.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+    $('calnote').textContent = m.note;
+    $('calremove').hidden = !m.canRemove;
+    calDisarm();
+    calButtons();
+  }
+  async function calCall(label, url, opts, done) {
+    calBusy = true;
+    calButtons();
+    $('calmsg').textContent = label;
+    try {
+      done(await apiJson(url, opts));
+    } catch (e) {
+      $('calmsg').textContent = e.message;
+    } finally {
+      calBusy = false;
+      calButtons();
+    }
+  }
+  async function openCalendar() {
+    $('set').style.display = 'none';
+    $('gear').setAttribute('aria-expanded', 'false');
+    $('calurl').value = '';
+    $('calstat').innerHTML = '<dt>Status</dt><dd>Checking…</dd>';
+    $('calnote').textContent = '';
+    $('calremove').hidden = true;
+    $('calmsg').textContent = '';
+    $('calsheet').hidden = false;
+    $('caldone').focus();
+    if (!canWrite()) {
+      $('calstat').innerHTML = '';
+      $('calmsg').textContent = 'Open your key link on this device to see or change the calendar.';
+      return calButtons();
+    }
+    await calCall('', '/api/calendar', { cache: 'no-store' }, paintCalendar);
+  }
+  const closeCalendar = () => { $('calsheet').hidden = true; $('calurl').value = ''; calDisarm(); };
+  $('calEdit').onclick = openCalendar;
+  $('caldone').onclick = closeCalendar;
+  $('calsheet').addEventListener('click', (e) => { if (e.target === $('calsheet')) closeCalendar(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('calsheet').hidden) closeCalendar(); });
+  $('calurl').addEventListener('input', () => { $('calmsg').textContent = ''; calButtons(); });
+  $('caltest').onclick = () => calCall('Testing…', '/api/calendar/test', jsonPost({ url: $('calurl').value }), (r) => {
+    $('calmsg').textContent = `Works: ${r.name ? `"${r.name}", ` : ''}${plural(r.events, 'event')} in the next ${r.window_days} days. Not saved yet.`;
+  });
+  $('calsave').onclick = () => calCall('Saving…', '/api/calendar/link', jsonPost({ url: $('calurl').value }), (st) => {
+    $('calurl').value = '';
+    paintCalendar(st);
+    $('calmsg').textContent = st.error ? `Saved, but the calendar did not load: ${st.error}` : 'Saved. The dashboard uses this link from now on.';
+    load();
+  });
+  $('calremove').onclick = () => {
+    if (!calArmed) {
+      $('calremove').textContent = 'Tap again to remove';
+      calArmed = setTimeout(calDisarm, 4000);
+      return;
+    }
+    clearTimeout(calArmed);
+    calCall('Removing…', '/api/calendar/link', { method: 'DELETE' }, (st) => {
+      paintCalendar(st);
+      $('calmsg').textContent = st.set ? 'Removed. Using the link from the server env file.' : 'Removed. The calendar is off.';
+      load();
+    });
   };
 
   // ── Settings > People: Merge tab, Hide tab, merge dialog, results ──────────
   let pplTicked = [], pplTab = 'merge';
-  const postJson = (url, body) => apiJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const postJson = (url, body) => apiJson(url, jsonPost(body));
   const closePeople = () => { $('pplsheet').hidden = true; };
   const joplinHref = (id) => joplinLink(id);
 
@@ -1991,6 +2076,9 @@
     try { j = await r.json(); } catch (_) { /* no body */ }
     if (!r.ok) throw new Error(r.status === 403 ? 'Read-only: not saved' : (j.error || 'HTTP ' + r.status));
     return j;
+  }
+  function jsonPost(body) {
+    return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   }
   const seg = (id, val) => document.querySelectorAll(`#${id} button`).forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === val));
   const effGlass = () => P.glass || (isPhone() ? 'off' : 'low');

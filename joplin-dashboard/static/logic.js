@@ -386,7 +386,7 @@
     const src = (s && s.calendar_source) || 'iCal feed';
     let calendar;
     if (!s) calendar = { value: 'Checking…', note: '' };
-    else if (!s.calendar_configured) calendar = { value: 'Not set', note: 'No calendar feed on the server (GCAL_ICAL_URL)' };
+    else if (!s.calendar_configured) calendar = { value: 'Not set', note: 'No calendar link. Add one with Edit.' };
     else if (loaded && cal.error) calendar = { value: 'Error', note: cal.error };
     else if (loaded) { const n = (cal.today || []).length; calendar = { value: 'OK', note: `${src} · ${n} ${n === 1 ? 'meeting' : 'meetings'} today` }; }
     else calendar = { value: 'Set', note: src };
@@ -1281,7 +1281,44 @@
     return { prefs, changed };
   }
 
-  const api = { notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS };
+  // Settings > Calendar sheet. st: GET /api/calendar (never holds the link itself). fmtWhen: ISO -> "Dec 11, 09:30".
+  // rows: [label, value] pairs; note: what Remove link does or where the link comes from; canRemove: a link saved here.
+  function calendarSheetModel(st, fmtWhen) {
+    const s = st || {};
+    if (!s.set) {
+      return { rows: [['Status', 'Off'], ['Link', 'Not set']], canRemove: false,
+        note: 'No calendar. Paste a Google Calendar link below and save it.' };
+    }
+    const days = s.window_days || 14;
+    const status = s.error ? 'Not connected' : s.last_ok_at ? 'Connected' : 'Not fetched yet';
+    const rows = [['Status', status], ['Calendar', s.name || '(no name in the feed)'],
+      ['Link', s.source === 'file' ? 'Set here' : 'Set in the server env file'],
+      ['Last fetch', s.last_ok_at ? fmtWhen(s.last_ok_at) : 'Never'],
+      ['Events', s.events == null ? 'Unknown' : `${s.events} in the next ${days} days`]];
+    if (s.error) rows.push(['Last error', s.error]);
+    const note = s.source === 'file'
+      ? (s.env_fallback ? 'Remove link goes back to the link in the server env file.' : 'Remove link turns the calendar off.')
+      : 'Using the link from the server env file (GCAL_ICAL_URL). A link saved here replaces it.';
+    return { rows, note, canRemove: s.source === 'file' };
+  }
+
+  // Joplin: 00 notes (Kanban) sheet: when Task Sync last ran and when a change will apply. st: the status from
+  // GET /api/task-sync/views. Missing, no next_run_at, or next_run_at more than 5 min ago: Task Sync is not reporting.
+  const KV_STALE_MS = 5 * 60 * 1000;
+  function kanbanPassLines(st, nowMs, fmtClock) {
+    const s = st && st.available ? st : null;
+    const last = s ? `Task Sync last ran ${fmtClock(s.finished_at)}${s.ok ? '' : ' (failed: ' + (s.error || 'see its log') + ')'}.` : null;
+    const t = s && s.next_run_at ? Date.parse(s.next_run_at) : NaN;
+    const fresh = Number.isFinite(t) && nowMs - t <= KV_STALE_MS;
+    const at = fresh ? fmtClock(s.next_run_at) : '';
+    return {
+      last, fresh,
+      next: fresh ? `Changes apply at the next pass, about ${at}.` : "Task Sync hasn't reported recently.",
+      saved: fresh ? `Saved. Applies at about ${at}.` : "Saved. Task Sync hasn't reported recently.",
+    };
+  }
+
+  const api = { calendarSheetModel, kanbanPassLines, KV_STALE_MS, notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

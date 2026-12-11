@@ -591,28 +591,51 @@ test('360x780: sheet header buttons never overlap or clip (Dashboard: notebooks 
     { id: 'f1', title: 'Alpha', parent_id: '' },
     { id: 'f2', title: 'Beta', parent_id: 'f1' },
   ];
-  await withApp(async ({ page, base }) => {
+  await withApp(async ({ page, base, settingsFile }) => {
+    // Task Sync's status: last pass 3 minutes ago, next one in 12 (the Kanban sheet shows both times).
+    const at = (min) => new Date(Date.now() + min * 60000).toISOString();
+    fs.writeFileSync(path.join(path.dirname(settingsFile), 'shared', 'task-sync-status.json'),
+      JSON.stringify({ finished_at: at(-3), next_run_at: at(12), ok: true, interval_seconds: 900 }));
     await page.size(360, 780);
     await page.go(`${base}/login?key=${KEY}`);
     await page.go(`${base}/#today`);
     await page.until(loaded);
-    for (const [btn, sheet, ready, close, label] of [
-      ['#nbedit', '#nbsheet', '!!document.querySelector("#nblist .nbrow")', '#nbcancel', 'Dashboard: notebooks and colors'],
-      ['#kvEdit', '#kvsheet', '!!document.querySelector("#kvlist .kvrow")', '#kvcancel', 'Joplin: 00 notes (Kanban)']]) {
+    // The page shows times in the server's zone (TZ, default America/New_York), like the app's fmtClock.
+    const clock = (iso) => new Intl.DateTimeFormat('en-GB', { timeZone: process.env.TZ || 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
+    const status = JSON.parse(fs.readFileSync(path.join(path.dirname(settingsFile), 'shared', 'task-sync-status.json')));
+    for (const [btn, sheet, ready, close, label, nbtn] of [
+      ['#nbedit', '#nbsheet', '!!document.querySelector("#nblist .nbrow")', '#nbcancel', 'Dashboard: notebooks and colors', 2],
+      ['#kvEdit', '#kvsheet', '!!document.querySelector("#kvlist .kvrow")', '#kvcancel', 'Joplin: 00 notes (Kanban)', 2],
+      ['#calEdit', '#calsheet', '!!document.querySelector("#calstat dd") && !/Checking/.test(document.getElementById("calstat").textContent)', '#caldone', 'Calendar', 1]]) {
       await page.tap('#gear');
       await sleep(300);
       await page.tap(btn);
       await page.until(ready);
       await sleep(400);
+      assert.strictEqual(await page.ev(`document.querySelector('${sheet} h2').textContent`), label);
       const m = await page.ev(HEADER_CHECK(sheet));
-      assert.strictEqual(m.buttons, 2, `${label}: two header buttons`);
+      assert.strictEqual(m.buttons, nbtn, `${label}: ${nbtn} header button(s)`);
       assert.deepStrictEqual(m.bad, [], `${label}: ${m.bad.join('; ')}`);
+      if (sheet === '#kvsheet') {
+        const lines = await page.ev('[...document.querySelectorAll("#kvstatus .kvline")].map((e) => e.textContent)');
+        assert.deepStrictEqual(lines, [`Task Sync last ran ${clock(status.finished_at)}.`,
+          `Changes apply at the next pass, about ${clock(status.next_run_at)}.`]);
+      }
+      if (sheet === '#calsheet') {
+        // No link on this server: Off, the field and buttons fit at 360px, nothing clipped or off screen.
+        assert.match(await page.ev('document.getElementById("calstat").textContent'), /Off/);
+        await page.ev('document.getElementById("calurl").value = "https://calendar.google.com/calendar/ical/x/basic.ics"; document.getElementById("calurl").dispatchEvent(new Event("input"))');
+        const bad = await page.ev(`[...document.querySelectorAll('#calsheet .calbtns button, #calurl')].filter((b) => b.getBoundingClientRect().width).filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 0.5 || (b.tagName === 'BUTTON' && b.scrollWidth > b.clientWidth + 1); }).map((b) => b.id)`);
+        assert.deepStrictEqual(bad, [], 'calendar controls clipped: ' + bad.join(', '));
+        assert.strictEqual(await page.ev('document.getElementById("calsave").disabled'), false);
+        assert.strictEqual(await page.ev('document.documentElement.scrollWidth <= innerWidth'), true, 'no sideways scroll');
+      }
       await page.tap(close);
       await page.until(`document.querySelector('${sheet}').hidden`);
       await sleep(300);
     }
     // The same rule holds for every other sheet header (opened by unhiding).
-    for (const id of ['#pplsheet', '#mgsheet', '#asheet', '#fsheet', '#csheet', '#nsheet', '#dsheet', '#apsheet']) {
+    for (const id of ['#pplsheet', '#mgsheet', '#asheet', '#fsheet', '#csheet', '#nsheet', '#dsheet', '#apsheet', '#calsheet']) {
       await page.ev(`document.querySelector('${id}').hidden = false`);
       await sleep(200);
       const m = await page.ev(HEADER_CHECK(id));

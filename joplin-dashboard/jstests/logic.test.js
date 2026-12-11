@@ -2140,3 +2140,53 @@ test('kanbanRemovals lists the views a save turns off', () => {
     [{ id: 'a', views: ['Kanban'] }, { id: 'b', views: ['Task List', 'Kanban'] }]);
   assert.deepEqual(L.kanbanRemovals({ a: on }, { a: { ...on, include_subnotebooks: false, weekly: true } }), []);
 });
+
+// ── v2.4.2: Settings > Calendar sheet ────────────────────────────────────────
+test('calendar sheet: off, env link, saved link, error; the link itself is never an input', () => {
+  const when = (iso) => 'W' + iso.slice(11, 16);
+  const off = L.calendarSheetModel({ set: false, source: null, env_fallback: false }, when);
+  assert.deepEqual(off.rows, [['Status', 'Off'], ['Link', 'Not set']]);
+  assert.equal(off.canRemove, false);
+  const env = L.calendarSheetModel({ set: true, source: 'env', env_fallback: true, name: 'Jason Work', last_ok_at: '2026-12-11T09:30:00-05:00', events: 12, window_days: 14, error: null }, when);
+  assert.deepEqual(env.rows, [['Status', 'Connected'], ['Calendar', 'Jason Work'], ['Link', 'Set in the server env file'], ['Last fetch', 'W09:30'], ['Events', '12 in the next 14 days']]);
+  assert.equal(env.canRemove, false);
+  assert.match(env.note, /server env file \(GCAL_ICAL_URL\)\. A link saved here replaces it/);
+  const file = L.calendarSheetModel({ set: true, source: 'file', env_fallback: true, name: null, last_ok_at: null, events: null, error: null }, when);
+  assert.deepEqual(file.rows.map((r) => r[1]), ['Not fetched yet', '(no name in the feed)', 'Set here', 'Never', 'Unknown']);
+  assert.equal(file.canRemove, true);
+  assert.equal(file.note, 'Remove link goes back to the link in the server env file.');
+  const alone = L.calendarSheetModel({ set: true, source: 'file', env_fallback: false, last_ok_at: '2026-12-11T09:30:00Z', events: 1, error: 'Could not connect (ConnectionError).' }, when);
+  assert.equal(alone.rows[0][1], 'Not connected');
+  assert.deepEqual(alone.rows.at(-1), ['Last error', 'Could not connect (ConnectionError).']);
+  assert.equal(alone.note, 'Remove link turns the calendar off.');
+});
+
+test('settings row: no calendar points at the Calendar sheet, not the env file', () => {
+  const r = L.settingsRows({ data: null, error: null, access: true, session: { calendar_configured: false }, fmtClock: (x) => x });
+  assert.deepEqual([r.calendar.value, r.calendar.note], ['Not set', 'No calendar link. Add one with Edit.']);
+});
+
+// ── v2.4.2: Joplin: 00 notes (Kanban) next pass ─────────────────────────────
+test('kanban next pass: normal, missing, stale, failed run', () => {
+  const clock = (iso) => iso.slice(11, 16);
+  const now = Date.parse('2026-12-11T15:00:00Z');
+  const st = { available: true, ok: true, finished_at: '2026-12-11T14:52:00Z', next_run_at: '2026-12-11T15:07:00Z' };
+  assert.deepEqual(L.kanbanPassLines(st, now, clock), {
+    last: 'Task Sync last ran 14:52.', fresh: true,
+    next: 'Changes apply at the next pass, about 15:07.', saved: 'Saved. Applies at about 15:07.' });
+  for (const missing of [null, undefined, { available: false }, { ...st, next_run_at: null }]) {
+    const p = L.kanbanPassLines(missing, now, clock);
+    assert.equal(p.fresh, false);
+    assert.equal(p.next, "Task Sync hasn't reported recently.");
+    assert.equal(p.saved, "Saved. Task Sync hasn't reported recently.");
+  }
+  assert.equal(L.kanbanPassLines(null, now, clock).last, null);   // nothing else to say when there is no status
+  // Stale: next_run_at more than 5 minutes in the past. Exactly 5 minutes still counts as reporting.
+  assert.equal(L.kanbanPassLines({ ...st, next_run_at: '2026-12-11T14:55:00Z' }, now, clock).fresh, true);
+  const stale = L.kanbanPassLines({ ...st, next_run_at: '2026-12-11T14:54:59Z' }, now, clock);
+  assert.deepEqual([stale.fresh, stale.last, stale.next], [false, 'Task Sync last ran 14:52.', "Task Sync hasn't reported recently."]);
+  assert.equal(L.KV_STALE_MS, 5 * 60 * 1000);
+  const failed = L.kanbanPassLines({ ...st, ok: false, error: 'Joplin API timed out' }, now, clock);
+  assert.equal(failed.last, 'Task Sync last ran 14:52 (failed: Joplin API timed out).');
+  assert.equal(failed.fresh, true);
+});

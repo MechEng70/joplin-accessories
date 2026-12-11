@@ -96,7 +96,7 @@
   <div class="row"><span>Appearance<small>Theme, background, branding</small></span><button class="chip" id="apEdit">Edit</button></div>
   <div class="row"><span>Joplin<small id="sJoplin"></small></span><span class="sample" id="sJoplinV"></span></div>
   <div class="row"><span>Edit access<small id="sAccess"></small></span><span class="sample" id="sAccessV"></span></div>
-  <div class="row"><span>Calendar feed<small id="sCal"></small></span><span class="sample" id="sCalV"></span></div>
+  <div class="row"><span>Calendar<small id="sCal"></small></span><span class="rowend"><span class="sample" id="sCalV"></span><button class="chip" id="calEdit">Edit</button></span></div>
   <div class="row"><span>People<small>Merge names, hide people from the chips</small></span><button class="chip" id="pplEdit">Edit</button></div>
   <div class="row"><span>Dashboard: notebooks and colors<small>Which notebooks show on the dashboard, their colors, calendar matching</small></span><button class="chip" id="nbedit">Edit</button></div>
   <div class="row"><span>Joplin: 00 notes (Kanban)<small>Which notebooks get 00 Task List, Kanban and Weekly notes in Joplin</small></span><button class="chip" id="kvEdit">Edit</button></div>
@@ -127,6 +127,22 @@
     <div class="kvhead" aria-hidden="true"><span>Notebook</span><span>Task List</span><span>Kanban</span><span>Weekly</span><span>Include sub-notebooks</span></div>
     <div id="kvlist"></div>
     <p class="sample kvwarn" id="kvwarn"></p>
+  </section>
+</div>
+
+<div class="sheetwrap" id="calsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="calh">
+    <header>
+      <h2 id="calh">Calendar</h2>
+      <span class="sheetbtns"><button class="chip primary" id="caldone">Done</button></span>
+    </header>
+    <dl class="calstat" id="calstat"></dl>
+    <p class="sample" id="calnote"></p>
+    <h3 class="sub">Replace calendar link</h3>
+    <p class="sample">In Google Calendar: Settings, your calendar, Integrate calendar, Secret address in iCal format. The link is kept on the server and never shown again.</p>
+    <label class="fld">Calendar link<input type="url" id="calurl" autocomplete="off" spellcheck="false" autocapitalize="off" inputmode="url" maxlength="2048" placeholder="https://calendar.google.com/…"></label>
+    <div class="calbtns"><button class="chip" id="caltest" disabled>Test link</button><button class="chip primary" id="calsave" disabled>Save link</button><button class="chip" id="calremove" hidden>Remove link</button></div>
+    <p class="sample kvwarn" id="calmsg" role="status"></p>
   </section>
 </div>
 
