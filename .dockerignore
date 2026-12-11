@@ -17,6 +17,7 @@
 **/*.jsonl
 **/done_snapshot.json
 **/state.json
+**/secrets/
 **/config.json
 **/*.log
 **/task-sync-test-log-*.txt

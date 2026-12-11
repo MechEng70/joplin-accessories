@@ -12,6 +12,7 @@ import re
 import secrets
 import threading
 import time
+from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,6 +27,7 @@ import notebook_visibility as nv
 import owner_bulk
 import owner_merge
 import branding
+import calendar_feed as cf
 from joplin_common import task_edit as te
 import themes
 from joplin_common import task_parser as tp
@@ -51,9 +53,14 @@ JOPLIN_BASE = JOPLIN_URL_CONFIGURED
 CLIPPER_PORTS = range(41184, 41195)
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 REDISCOVER_MIN_SECONDS = 30
+# Fallback calendar link. The link saved in Settings > Calendar (CALENDAR_SECRET_FILE) wins over it; see calendar_link().
 GCAL_ICAL_URL = os.getenv("GCAL_ICAL_URL", "")
 # The iCal download takes about 5 s from the server; meetings rarely change faster than this.
 CAL_CACHE_SECONDS = int(os.getenv("CAL_CACHE_SECONDS", "300"))
+CAL_FETCH_TIMEOUT = 15
+CAL_WINDOW_DAYS = 14
+# Settings > Calendar > Test link: at most this many downloads per this many seconds (whole server).
+CAL_TEST_LIMIT, CAL_TEST_WINDOW = 5, 60
 TZ_NAME = os.getenv("TZ") or "America/New_York"
 BIND_HOST = os.getenv("BIND_HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "5050"))
@@ -77,6 +84,8 @@ OWNER_LOG = Path(os.getenv("OWNER_LOG") or SETTINGS_FILE.parent / "owner_changes
 TASK_LOG = Path(os.getenv("TASK_LOG") or SETTINGS_FILE.parent / "task_changes.jsonl")
 BRANDING_DIR = Path(os.getenv("BRANDING_DIR") or SETTINGS_FILE.parent / "branding")
 THEMES_DIR = Path(os.getenv("THEMES_DIR") or SETTINGS_FILE.parent / "themes")
+# The calendar link saved from Settings > Calendar (a secret: mode 600 in a 700 folder, never sent to the browser).
+CALENDAR_SECRET_FILE = Path(os.getenv("CALENDAR_SECRET_FILE") or SETTINGS_FILE.parent / "secrets" / "calendar.json")
 # Small volume shared with the headless Joplin container (see headless-joplin/joplin-sync-run):
 # the dashboard drops sync-now there to ask for a sync; the loop writes last-sync.json after each one.
 SHARED_DIR = Path(os.getenv("SHARED_DIR") or "/shared")
@@ -106,28 +115,52 @@ NOTE_FIELDS = "id,title,body,parent_id,updated_time,is_todo,todo_due,todo_comple
 _TOKEN_PARAM_RE = re.compile(r'token=[^&\s]+')
 
 
+# Every calendar link this process has used or been sent (saved, env, tested), so text can be scrubbed of them
+# without reading the secret file on each log line. Google iCal links are also caught by pattern (cf.redact).
+_seen_links = deque(maxlen=20)
+
+
+def _redact_urls():
+    return (GCAL_ICAL_URL, *_seen_links)
+
+
+def _remember_link(url):
+    if url and url not in _seen_links:
+        _seen_links.append(url)
+
+
 def safe_err(e):
-    """Exception text safe to send to the browser: no Joplin token, no iCal URL."""
-    msg = _TOKEN_PARAM_RE.sub("token=***", str(e))
+    """Exception text safe to send to the browser: no Joplin token, no calendar link."""
+    msg = cf.redact(str(e), _redact_urls())  # first: a calendar link may hold "token=" itself
+    msg = _TOKEN_PARAM_RE.sub("token=***", msg)
     if JOPLIN_TOKEN:
         msg = msg.replace(JOPLIN_TOKEN, "***")
-    if GCAL_ICAL_URL:
-        msg = msg.replace(GCAL_ICAL_URL, "<calendar feed>")
     return msg
 
 
-class _RedactLoginKey(logging.Filter):
-    """Keep /login?key=... out of the request log."""
+class _RedactSecrets(logging.Filter):
+    """Keep /login?key=... and every calendar link out of the logs, in the message, its args and any traceback."""
     _re = re.compile(r'([?&]key=)[^&\s"]*')
 
     def filter(self, record):
+        urls = _redact_urls()
         msg = record.getMessage()
-        if "key=" in msg:
-            record.msg, record.args = self._re.sub(r"\1***", msg), ()
+        clean = cf.redact(self._re.sub(r"\1***", msg) if "key=" in msg else msg, urls)
+        if clean != msg:
+            record.msg, record.args = clean, ()
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = cf.redact(record.exc_text, urls)
         return True
 
 
-logging.getLogger("werkzeug").addFilter(_RedactLoginKey())
+# Filters on a logger only see records logged on that logger (not its children), so each source is named.
+REDACTED_LOGGERS = ("werkzeug", "joplin_dashboard", "urllib3", "urllib3.connectionpool", "requests",
+                    "gunicorn.error", "gunicorn.access")
+_redact_filter = _RedactSecrets()
+for _name in REDACTED_LOGGERS:
+    logging.getLogger(_name).addFilter(_redact_filter)
 log = logging.getLogger("joplin_dashboard")
 # Under gunicorn nothing configures logging, so INFO lines (writes, Joplin address changes) would be dropped.
 if not log.handlers:
@@ -718,6 +751,9 @@ def match_event_color(summary, email_domains, settings, notebooks):
 
 
 _cal_cache = {"at": None, "body": None, "digest": None}
+# What Settings > Calendar shows: the last good download (time, calendar name), the event count in the window at the
+# last expansion, the last error (redacted). Reset when the link in use changes.
+_cal_status = {"ok_at": None, "name": None, "events": None, "error": None}
 # The live feed is about 6 MB: parsing takes about 2.8 s and expanding recurring events about 0.3 s. Both are kept
 # until the downloaded bytes change (parse) or the bytes or the day change (expansion).
 _cal_parsed = {"digest": None, "cal": None, "window": None, "events": None}
@@ -740,49 +776,73 @@ def _feed_digest(body):
     return h.hexdigest()
 
 
-def _calendar_bytes():
+def calendar_link():
+    """(url, source) of the calendar in use, read on every call so a change from Settings > Calendar applies at the
+    next fetch without a restart: the saved link ("file") wins over GCAL_ICAL_URL ("env"); (None, None) is off."""
+    url, source = cf.resolve(cf.load_saved(CALENDAR_SECRET_FILE), GCAL_ICAL_URL)
+    _remember_link(url)
+    return url, source
+
+
+def _calendar_bytes(url):
     """(body, sha256) of the iCal feed, downloaded at most every CAL_CACHE_SECONDS. A failed download raises and
-    keeps no cache entry, so the next read tries again."""
+    keeps no cache entry, so the next read tries again. A different link than last time drops every cache."""
     with _cal_lock:
+        if _cal_cache.get("url") != url:
+            _cal_cache.update(url=url, at=None, body=None, digest=None)
+            _cal_parsed.update(digest=None, cal=None, window=None, events=None)
+            _cal_status.update(ok_at=None, name=None, events=None, error=None)
         fresh = _cal_cache["at"] is not None and time.monotonic() - _cal_cache["at"] < CAL_CACHE_SECONDS
         if not fresh:
-            resp = requests.get(GCAL_ICAL_URL, timeout=15)
-            resp.raise_for_status()
-            _cal_cache.update(at=time.monotonic(), body=resp.content, digest=_feed_digest(resp.content))
+            body = cf.fetch(url, allowed_hosts=cf.hosts_for(url), timeout=CAL_FETCH_TIMEOUT)
+            _cal_cache.update(at=time.monotonic(), body=body, digest=_feed_digest(body))
+            _cal_status.update(ok_at=datetime.now(TZ).isoformat(timespec="seconds"), name=cf.calendar_name(body))
         return _cal_cache["body"], _cal_cache["digest"]
 
 
-def _calendar_events(window_start, window_end):
+def _calendar_events(url, window_start, window_end):
     """Expanded events in the window. Re-parses only when the downloaded feed changed, re-expands only when the
-    feed or the window changed."""
-    body, digest = _calendar_bytes()
-    window = (window_start.isoformat(), window_end.isoformat())
-    with _cal_lock:
-        if _cal_parsed["digest"] != digest:
-            _cal_parsed.update(digest=digest, cal=icalendar.Calendar.from_ical(body), window=None, events=None)
-        if _cal_parsed["window"] != window:
-            _cal_parsed.update(window=window,
-                               events=recurring_ical_events.of(_cal_parsed["cal"]).between(window_start, window_end))
-        return _cal_parsed["events"]
+    feed or the window changed. Records the outcome for Settings > Calendar."""
+    try:
+        body, digest = _calendar_bytes(url)
+        window = (window_start.isoformat(), window_end.isoformat())
+        with _cal_lock:
+            if _cal_parsed["digest"] != digest:
+                _cal_parsed.update(digest=digest, cal=icalendar.Calendar.from_ical(body), window=None, events=None)
+            if _cal_parsed["window"] != window:
+                _cal_parsed.update(window=window, events=recurring_ical_events.of(_cal_parsed["cal"]).between(
+                    window_start, window_end))
+            _cal_status.update(events=len(_cal_parsed["events"]), error=None)
+            return _cal_parsed["events"]
+    except Exception as e:
+        with _cal_lock:
+            _cal_status["error"] = safe_err(e)[:300]
+        raise
+
+
+def _calendar_window(today):
+    start = datetime.combine(today, datetime.min.time(), TZ)  # midnight in TZ
+    return start, start + timedelta(days=CAL_WINDOW_DAYS)
 
 
 def calendar_source():
     """What the Settings row names: the feed's host, never the private URL."""
-    if not GCAL_ICAL_URL:
+    url, _source = calendar_link()
+    if not url:
         return None
-    host = urlsplit(GCAL_ICAL_URL).hostname or "iCal feed"
+    host = urlsplit(url).hostname or "iCal feed"
     return "Google Calendar (iCal)" if host == "calendar.google.com" else f"iCal feed ({host})"
 
 
 def fetch_calendar(today, settings, notebooks):
-    if not GCAL_ICAL_URL:
+    url, _source = calendar_link()
+    if not url:
         return {"today": [], "week_counts": {}, "week_events": {}}
     if not HAS_ICAL:
         return {"today": [], "week_counts": {}, "week_events": {},
                 "error": "Calendar libraries not installed (icalendar, recurring_ical_events)."}
     try:
-        window_start = datetime.combine(today, datetime.min.time(), TZ)  # midnight in TZ
-        events = _calendar_events(window_start, window_start + timedelta(days=14))
+        events = _calendar_events(url, *_calendar_window(today))
 
         week_counts: dict = {}
         week_events: dict = {}
@@ -1159,7 +1219,7 @@ def build_dashboard(force_refresh=False):
         "owner_stats": owner_stats(visible, owner_aliases(settings)),
         "owner_stats_nb": owner_stats_by_notebook(visible, owner_aliases(settings)),
         "joplin_host":         urlsplit(JOPLIN_BASE).netloc,
-        "calendar_configured": bool(GCAL_ICAL_URL),
+        "calendar_configured": bool(calendar_link()[0]),
         "notebooks":  nb_info,
         "calendar":   cal,
         "chart":      chart,
@@ -1222,7 +1282,7 @@ def session_facts():
     """Facts that need no Joplin call: write access for this request, the Joplin address, the calendar source."""
     return {"can_write": can_write(), "auth_required": bool(DASHBOARD_KEY),
             "joplin_host": urlsplit(JOPLIN_BASE).netloc,
-            "calendar_configured": bool(GCAL_ICAL_URL), "calendar_source": calendar_source()}
+            "calendar_configured": bool(calendar_link()[0]), "calendar_source": calendar_source()}
 
 
 @app.route("/api/status")
@@ -1323,6 +1383,121 @@ def api_sync_now():
         log.warning("cannot write the sync-now trigger: %s", e.strerror)
         return jsonify({"ok": False, "error": "Cannot ask the server to sync (shared folder not writable)"}), 503
     return jsonify({"ok": True, "requested_at": requested.isoformat()})
+
+
+# ── Settings > Calendar (the link is write-only: never in a response or a log) ──
+
+_cal_tests = deque()
+_cal_tests_lock = threading.Lock()
+
+
+def _cal_test_allowed(now=None):
+    """Rate limit for Test link: CAL_TEST_LIMIT downloads per CAL_TEST_WINDOW seconds."""
+    now = time.monotonic() if now is None else now
+    with _cal_tests_lock:
+        while _cal_tests and now - _cal_tests[0] >= CAL_TEST_WINDOW:
+            _cal_tests.popleft()
+        if len(_cal_tests) >= CAL_TEST_LIMIT:
+            return False
+        _cal_tests.append(now)
+        return True
+
+
+def calendar_status(refresh=True):
+    """What Settings > Calendar shows. Never the link: only whether one is set, where from, and what the last
+    download said. refresh=True downloads first if the cache is stale, so the sheet is current when opened."""
+    url, source = calendar_link()
+    out = {"ok": True, "set": bool(url), "source": source, "env_fallback": bool(GCAL_ICAL_URL),
+           "label": calendar_source(), "window_days": CAL_WINDOW_DAYS, "allowed_hosts": sorted(cf.ALLOWED_HOSTS),
+           "connected": False, "name": None, "last_ok_at": None, "events": None, "error": None}
+    if not url:
+        return out
+    if not HAS_ICAL:
+        out["error"] = "Calendar libraries not installed (icalendar, recurring_ical_events)."
+        return out
+    if refresh:
+        try:
+            _calendar_events(url, *_calendar_window(datetime.now(TZ).date()))
+        except Exception:  # recorded in _cal_status by _calendar_events
+            pass
+    with _cal_lock:
+        st = dict(_cal_status) if _cal_cache.get("url") == url else {}
+    out.update(name=st.get("name"), last_ok_at=st.get("ok_at"), events=st.get("events"), error=st.get("error"),
+               connected=bool(st.get("ok_at")) and not st.get("error"))
+    return out
+
+
+def _calendar_read_guard():
+    if DASHBOARD_KEY and not can_write():
+        return jsonify({"ok": False, "error": "Open your key link on this device first"}), 403
+    return None
+
+
+@app.route("/api/calendar", methods=["GET"])
+def get_calendar():
+    denied = _calendar_read_guard()
+    return denied or _no_cache(jsonify(calendar_status()))
+
+
+@app.route("/api/calendar/test", methods=["POST"])
+@require_write_auth
+def post_calendar_test():
+    """Download a pasted link and report its name and event count. Nothing is saved."""
+    data = request.get_json(silent=True)
+    try:
+        url = cf.check_url(data.get("url") if isinstance(data, dict) else None)
+    except cf.CalendarLinkError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    _remember_link(url)
+    if not _cal_test_allowed():
+        return jsonify({"ok": False, "error": "Too many tests. Wait a minute and try again."}), 429
+    if not HAS_ICAL:
+        return jsonify({"ok": False, "error": "Calendar libraries not installed."}), 503
+    try:
+        body = cf.fetch(url)
+    except cf.CalendarFetchError as e:
+        return jsonify({"ok": False, "error": f"Test failed: {safe_err(e)}"}), 502
+    try:
+        events = recurring_ical_events.of(icalendar.Calendar.from_ical(body)).between(
+            *_calendar_window(datetime.now(TZ).date()))
+    except Exception:
+        return jsonify({"ok": False, "error": "Test failed: that link did not return a calendar."}), 422
+    log.info("calendar link tested: ok, %d event(s) in %d days", len(events), CAL_WINDOW_DAYS)
+    return jsonify({"ok": True, "name": cf.calendar_name(body), "events": len(events),
+                    "window_days": CAL_WINDOW_DAYS})
+
+
+@app.route("/api/calendar/link", methods=["POST"])
+@require_write_auth
+def post_calendar_link():
+    """Replace the calendar link (stored in CALENDAR_SECRET_FILE). Used from the next fetch on."""
+    data = request.get_json(silent=True)
+    try:
+        url = cf.check_url(data.get("url") if isinstance(data, dict) else None)
+    except cf.CalendarLinkError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    _remember_link(url)
+    try:
+        cf.save(CALENDAR_SECRET_FILE, url)
+    except OSError as e:
+        log.warning("cannot save the calendar link: %s", e.strerror)
+        return jsonify({"ok": False, "error": "Cannot save (data folder not writable)"}), 503
+    log.info("calendar link replaced (saved in the data folder)")
+    return jsonify(calendar_status())
+
+
+@app.route("/api/calendar/link", methods=["DELETE"])
+@require_write_auth
+def delete_calendar_link():
+    """Remove the saved link: the env link applies if there is one, else the calendar is off."""
+    try:
+        removed = cf.remove(CALENDAR_SECRET_FILE)
+    except OSError as e:
+        log.warning("cannot remove the calendar link: %s", e.strerror)
+        return jsonify({"ok": False, "error": "Cannot remove (data folder not writable)"}), 503
+    if removed:
+        log.info("calendar link removed; %s", "the env link applies" if GCAL_ICAL_URL else "calendar off")
+    return jsonify(calendar_status())
 
 
 # ── Joplin: 00 notes (Kanban): Task Sync's views config in /shared ──────────

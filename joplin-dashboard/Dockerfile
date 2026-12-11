@@ -18,7 +18,7 @@ WORKDIR /app
 COPY joplin-dashboard/requirements.txt .
 RUN pip install -r requirements.txt gunicorn
 
-COPY joplin-dashboard/joplin_dashboard.py joplin-dashboard/done_snapshot.py joplin-dashboard/themes.py joplin-dashboard/branding.py joplin-dashboard/owner_merge.py joplin-dashboard/owner_bulk.py joplin-dashboard/notebook_visibility.py ./
+COPY joplin-dashboard/joplin_dashboard.py joplin-dashboard/done_snapshot.py joplin-dashboard/themes.py joplin-dashboard/branding.py joplin-dashboard/owner_merge.py joplin-dashboard/owner_bulk.py joplin-dashboard/notebook_visibility.py joplin-dashboard/calendar_feed.py ./
 COPY joplin-dashboard/static ./static
 COPY joplin_common/*.py ./joplin_common/
 

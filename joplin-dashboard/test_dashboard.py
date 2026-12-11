@@ -20,6 +20,7 @@ def fake_response(status, text="", json_data=None):
     resp = requests.Response()
     resp.status_code = status
     resp._content = text.encode()
+    resp._content_consumed = True  # iter_content (streamed calendar downloads) then yields from _content
     resp.url = "http://joplin/notes?token=secret"
     if json_data is not None:
         resp.json = lambda: json_data

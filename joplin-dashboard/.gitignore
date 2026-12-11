@@ -22,3 +22,5 @@ docs/screenshots/phone/*
 !docs/screenshots/phone/390x844-*.png
 !docs/screenshots/phone/mobile1.jpg
 !docs/screenshots/phone/mobile2.jpg
+# Calendar link saved from Settings > Calendar (a secret) when SETTINGS_FILE is local
+secrets/
