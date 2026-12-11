@@ -1,0 +1,2 @@
+# The server image (Dockerfile) only. The laptop GUI uses requirements.txt.
+requests>=2.32,<3

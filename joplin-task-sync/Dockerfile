@@ -16,7 +16,8 @@ RUN apt-get update \
 
 WORKDIR /app
 # Only requests is needed headless (no GTK GUI, no anthropic, no dotenv).
-RUN pip install "requests>=2.32,<3"
+COPY joplin-task-sync/requirements-server.txt ./
+RUN pip install --no-cache-dir -r requirements-server.txt
 
 COPY joplin-task-sync/joplin_task_sync.py ./
 COPY joplin_common/*.py ./joplin_common/

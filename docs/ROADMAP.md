@@ -27,6 +27,12 @@ Working rules that carry over from the redesign:
 
 **Status 2026-12-09.** The conflict rule is done, in the laptop copy (`joplin-task-sync/joplin_task_sync.py`, tests in `test_task_sync.py`, `./check.sh`). Task Sync now keeps a per-line base in state.json and does a three-way merge by tid: source edit only = source wins; list/board edit only = written to the source; both = source wins and the losing list version goes to `conflicts.log`; neither = no write. Whitespace-only differences are no change, and unchanged notes are never rewritten. It also has `--once --dry-run` and backs up state.json and config.json to `backups/` before every real run. Since the same day it also recovers tid markers the Rich Text editor drops (source notes and 00 - Task List), so a Rich Text save with no real change writes nothing, and it redacts tokens in its logs. What remains is the move to the server: items 1, 2, 3 and 5 below, and the parts of the prompt that aren't the conflict rule or the dry-run mode.
 
+**Status 2026-12-10.** Built, tested, not deployed (tasks P1-T1 to P1-T5 in `docs/design/TASK-SYNC-SERVER.md`). The
+parser is shared (`joplin_common/`, comma due-date bug fixed); tracking covers every notebook except Trash and the 00
+notes follow a views config (`/shared/task-sync-views.json`, any depth, roll-up into ancestors); the dashboard has a
+Kanban configuration panel to edit it; Task Sync has a Docker image with a 15-minute loop and a status file. Deploy
+steps and rollback: `docs/TASK-SYNC-DEPLOY.md`. The laptop timer still runs until the cutover.
+
 **Why.** Conflict copies happen when the same note changes in two Joplin clients before they sync. Today the laptop's Task Sync writes through desktop Joplin while the dashboard writes through headless Joplin. Running both against the same headless Joplin makes them one client with one database, so they can't conflict with each other. Task Sync also keeps running when the laptop is asleep.
 
 **What changes.**

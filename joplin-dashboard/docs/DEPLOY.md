@@ -48,6 +48,22 @@ hidden in code or in the env file alone. The template is `.env.example`.
   `calendar_source`. Since v2.3.4 the parsed feed is cached too: the first `/api/data` after a start or a changed feed
   takes a few seconds, later calls are well under 1 s.
 
+## v2.4.0 notes: shared parser, new build context, Kanban configuration (not deployed)
+
+Part of Phase 1 (Task Sync on the server): deploy together with `docs/TASK-SYNC-DEPLOY.md` (repo root docs), dashboard
+first.
+
+- Build context is now the mirror's root, `/home/plex/apps/joplin-accessories/` (step 1 and step 3 changed). The task
+  parser lives in `joplin_common/`, shared with Task Sync; the image copies it to `/app/joplin_common/`.
+- Owners split on `&`, `+`, `/`, commas and " and " everywhere (`Owner: Jason & Katie` is two people). Due dates with
+  a comma (`due: May 14, 2026`) were already read right here; Task Sync now reads them the same way.
+- New Settings row, Kanban configuration: which notebooks get Task Sync's 00 notes. Reads and writes
+  `/shared/task-sync-views.json` (mode 0640, atomic) through `GET`/`POST /api/task-sync/views`; both need the key
+  cookie. Saving is off until Task Sync's first pass has written the file. It shows Task Sync's last run from
+  `/shared/task-sync-status.json`. No new env variables; `/shared` is the mount the dashboard already has.
+- Extra smoke check after the deploy: Settings > Kanban configuration opens and lists the notebook tree. Before Task
+  Sync runs on the server it says it has not written its configuration yet.
+
 ## v2.3.6 notes: notebook visibility from the GUI only (deployed 2026-12-10)
 
 - The dashboard no longer hides Personal in code. Only `Trash` is hard-excluded (`EXCLUDED_NOTEBOOKS`, see the table
