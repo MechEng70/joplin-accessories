@@ -87,7 +87,7 @@ the image differed.
   - Image `joplin-task-sync:local` = `971e0b50fce2`. Dry run (`~/task-sync-dryrun-20261211-0750.txt` on the server):
     19 writes, 3 deletes, 0 conflicts. Source writes were tid markers only (2 notes). The 3 deletes were PapEasy's
     empty 00 notes (PapEasy is a sub-notebook since v2.3.7's move, its old root-level boards empty since Dec 9);
-    Jason approved, they went to the Joplin trash.
+    Jason approved. They went to the Joplin trash; desktop's Empty trash at 10:21 deleted them for good (below).
   - Container `joplin-task-sync` started 07:52 (`--restart unless-stopped --stop-timeout 120`). Pass 1: full sweep,
     565 notes, 19 written, 3 deleted, views config written (9 roots). Pass 2 08:07: 20 notes, 4 writes (a new task in
     the `Joplin` note picked up with the laptop out of the loop). Healthy by 08:07. Every pass `"ok": true`.
@@ -97,7 +97,7 @@ the image differed.
   dashboard container with its own key). 08:22 pass created ZZ Sub's `00 - Task List`; the ZZ Test root list showed
   the task with `_(from [ZZ Sub](…))_`. An edit to that roll-up copy: 08:37 pass logged `edit in a roll-up copy: not
   applied` in `conflicts.log` (tid `a1cj8n`, copy ZZ Test), rebuilt the copy, source untouched. Cleanup 09:45: ZZ Sub unticked through the panel API (views back to the 9
-  roots), both test notes to the Joplin trash; the 09:52 pass deleted ZZ Sub's `00 - Task List` to the trash but
+  roots), both test notes to the Joplin trash (emptied 10:21, below); the 09:52 pass deleted ZZ Sub's `00 - Task List` but
   left the three tasks on the ZZ Test 00 notes (the trash bug below). After the fix, the 10:16 pass hid them (ZZ Test
   list: "No active tasks"); the empty ZZ Sub notebook was deleted 10:18. ZZ Test is back to `ZZ Dashboard` and its
   00 notes.
@@ -123,6 +123,17 @@ the image differed.
   fresh, trashed search hits are ignored; the dry run lists "Tasks to hide". 10 new tests (`test_gone_notes.py`),
   Task Sync suite 211. Server dry run (`~/task-sync-dryrun-20261211-1012.txt`): only the 3 ZZ tasks, 3 ZZ Test boards,
   0 source writes, 0 deletes. Loop restarted 10:16 on the new image; first pass the same, `"ok": true`.
+- **Trash emptied 10:21, not a Task Sync or headless setting:** desktop Joplin showed an empty trash. Task Sync's
+  `DELETE notes/<id>` (no `permanent=1`) does trash on headless 3.7.1 (the notes answered `GET` with `deleted_time`),
+  and the trashed state synced to desktop (desktop log 10:19 `updateLocal` for the ZZ notes and ZZ Sub). Desktop
+  (`profile-8qwskij1`) then logged `DeleteAction: emptyTrash/notes` at 10:21:19 (7 notes: PapEasy's three 00 notes,
+  ZZ Sub's `00 - Task List`, both ZZ test notes, and `Meeting Notes - 2026-12-11 09:56`) and `emptyTrash/folders`
+  (ZZ Sub), then `deleteRemote` for each; headless logged `deleteLocal: remote has been deleted` at 10:21-10:23.
+  That is the Empty trash command, not auto-empty: desktop `trash.ttlDays` is 10 (its 07:34 auto-delete found
+  nothing) and headless has no trash settings (defaults). Docs now say a 00 note deletion is permanent in practice.
+- **Panel ticks apply at the next pass:** CatchUp ticked and BeeKeeping unticked in saves at 10:18 and 10:22; the last
+  pass was 10:16, so neither showed before the 10:31 pass. That pass created CatchUp's `00 - Task List` (40 tasks
+  homed there), deleted BeeKeeping's three 00 notes, `"ok": true`. Not a bug; ROADMAP has the panel follow-ups.
 - **Dashboard v2.4.1:** rsync sent only `static/app.js`; built `APP_VERSION=v2.4.1 APP_COMMIT=3c1211b`, import,
   `version.json` and the fix in the image checked; swapped 09:41, healthy in about a minute. Smoke: `/api/version`
   `v2.4.1 · 3c1211b · built 2026-12-11 09:39`, `/api/data` 0.49 s, writes and `/api/task-sync/views` 403 without the
@@ -140,7 +151,7 @@ the image differed.
   `~/task-sync-dryrun-20261211-1012.txt`. `docker rmi joplin-dashboard:prev` and `joplin-task-sync:prev` after a few
   days on the new images.
 - **Still to do:** Jason: Settings > Kanban configuration shows 9 roots ticked and "Task Sync last ran"; desktop Joplin
-  after it syncs: a 00 - Task List matches the dashboard, boards open in YesYouKan, PapEasy's 00 notes in the trash.
+  after it syncs: a 00 - Task List matches the dashboard, boards open in YesYouKan. Throwaway trash test (below).
   ROADMAP "done when": a week with no new conflict copies and the lists updating with the laptop asleep.
 - **Log noise, not a bug:** every pass logs the same 7 `Re-matched` lines (`Meeting Notes - 2026-12-09 14:14`,
   `Tasks`): tid markers recovered in memory only, written with the next real change to those notes (laptop log has

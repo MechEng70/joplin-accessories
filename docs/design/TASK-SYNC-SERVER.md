@@ -84,6 +84,9 @@ returns `['No Due Date']`, `update_due_in_text(..., "2026-12-16")` returns `... 
     `merge_line`).
 - Removal: a mapped 00 note whose notebook is no longer selected for that view is deleted (the mapped note plus any
   other note with the same title directly in that notebook, the old GUI cleanup). Tasks re-home on the same pass.
+  Deleted means gone: Task Sync's delete sends the note to the Joplin trash, but the trash is not
+  a backup. Emptying it on any client (or its auto-empty after `trash.ttlDays`) deletes the note on every client. Treat
+  a 00 note removal as permanent; untick and re-tick rebuilds the note from the tasks, but board settings in it are lost.
 - Migration: no views file = build one from `config.json`: every root not in `excluded_notebooks` (and not Trash)
   gets all three views and `include_subnotebooks: true`. That reproduces today's 00 notes exactly. A real pass writes
   the file so the dashboard panel can show it.

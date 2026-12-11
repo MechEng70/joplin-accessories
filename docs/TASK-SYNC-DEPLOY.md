@@ -201,7 +201,8 @@ docker logs -f joplin-task-sync        # Ctrl+C after "Sync complete." and "Stat
       last ran HH:MM". Then the ZZ test: tick Task List on one sub-notebook (for example ZZ Test / Sub, create it if
       needed), Save, wait for the next pass: that sub-notebook gets a `00 - Task List`, its tasks show there as home and
       in the root list with `(from Sub)`. Untick it, Save, next pass: the note is deleted and the root list shows them
-      without the suffix.
+      without the suffix. A deleted 00 note counts as gone for good: it goes to the Joplin trash, and emptying the
+      trash on any client deletes it everywhere.
 - [ ] ZZ test note: edit a task's text in its home list: written to the source. Edit it in a roll-up copy: not
       written, `docker exec joplin-task-sync tail -1 /data/conflicts.log` names the copy and home notebooks, and the
       copy is back to the source text.
