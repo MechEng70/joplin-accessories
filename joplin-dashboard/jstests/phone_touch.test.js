@@ -360,7 +360,7 @@ test('360x780: Settings and every sheet scroll inside themselves, page behind lo
     await page.ev('document.getElementById("apdone").click()');
     await sleep(300);
     // Every other sheet, opened the way the page opens it where that is one tap, else by unhiding it.
-    const sheets = [['#pplsheet', 'People: Merge and Hide'], ['#mgsheet', 'Merge'], ['#asheet', 'Reassign / Add a person'], ['#fsheet', 'Board filters'], ['#nbsheet', 'Notebook configuration and colors'], ['#csheet', 'Confirm'], ['#nsheet', 'Note'], ['#dsheet', 'Set date']];
+    const sheets = [['#pplsheet', 'People: Merge and Hide'], ['#mgsheet', 'Merge'], ['#asheet', 'Reassign / Add a person'], ['#fsheet', 'Board filters'], ['#nbsheet', 'Dashboard: notebooks and colors'], ['#kvsheet', 'Joplin: 00 notes (Kanban)'], ['#csheet', 'Confirm'], ['#nsheet', 'Note'], ['#dsheet', 'Set date']];
     for (const [id, label] of sheets) {
       await page.ev(`document.querySelector('${id}').hidden = false`);
       await sleep(400);
@@ -435,7 +435,7 @@ test('notebook sheet at 360x780: PapEasy only under 99 Past Engagements, collaps
     await page.go(`${base}/#today`);
     await page.until(loaded);
     await openSheet();
-    assert.strictEqual(await page.ev('document.getElementById("nbh").textContent'), 'Notebook configuration and colors');
+    assert.strictEqual(await page.ev('document.getElementById("nbh").textContent'), 'Dashboard: notebooks and colors');
     assert.strictEqual(await page.ev('!!document.querySelector("#nblist .nbrow[data-id=pap]")'), false, 'no root row for PapEasy');
     assert.strictEqual(await page.ev('!!document.querySelector("#nbsubs-past .nbsub[data-id=pap]")'), true, 'PapEasy under 99 Past Engagements');
     assert.strictEqual(await page.ev('document.querySelectorAll("#nblist [data-id=pap]").length'), 1, 'PapEasy listed once');
@@ -586,7 +586,7 @@ const HEADER_CHECK = (sel) => `(() => {
   return { bad, buttons: btns.length, titleLines: Math.round(h2.height / parseFloat(getComputedStyle(head.querySelector('h2')).lineHeight || 24)) };
 })()`;
 
-test('360x780: sheet header buttons never overlap or clip (Notebook configuration and colors, Kanban configuration)', OPTS, async () => {
+test('360x780: sheet header buttons never overlap or clip (Dashboard: notebooks and colors, Joplin: 00 notes)', OPTS, async () => {
   const folders = [
     { id: 'f1', title: 'Alpha', parent_id: '' },
     { id: 'f2', title: 'Beta', parent_id: 'f1' },
@@ -597,8 +597,8 @@ test('360x780: sheet header buttons never overlap or clip (Notebook configuratio
     await page.go(`${base}/#today`);
     await page.until(loaded);
     for (const [btn, sheet, ready, close, label] of [
-      ['#nbedit', '#nbsheet', '!!document.querySelector("#nblist .nbrow")', '#nbcancel', 'Notebook configuration and colors'],
-      ['#kvEdit', '#kvsheet', '!!document.querySelector("#kvlist .kvrow")', '#kvcancel', 'Kanban configuration']]) {
+      ['#nbedit', '#nbsheet', '!!document.querySelector("#nblist .nbrow")', '#nbcancel', 'Dashboard: notebooks and colors'],
+      ['#kvEdit', '#kvsheet', '!!document.querySelector("#kvlist .kvrow")', '#kvcancel', 'Joplin: 00 notes (Kanban)']]) {
       await page.tap('#gear');
       await sleep(300);
       await page.tap(btn);

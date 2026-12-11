@@ -1146,7 +1146,7 @@
   // Per-device prefs saved by earlier builds. Orbit (removed) becomes Frost; old Plan keys map to their
   // Board equivalents (an existing Board value wins) or are dropped. Returns { prefs, changed }.
   const PLAN_KEYS = { planWeekend: 'weekend', planLater: 'bdLater', planOverdue: 'bdOverdue' };
-  // Settings > Notebook configuration and colors rows: each live root (A-Z) followed by its live sub-notebooks in
+  // Settings > Dashboard: notebooks and colors rows: each live root (A-Z) followed by its live sub-notebooks in
   // path order, indented by depth. live is GET /api/settings "_live" ({roots, subs}: the IDs Joplin has now); rows
   // come from it, never from settings keys alone, so entries kept for deleted or moved notebooks never show. No live
   // list (Joplin down) means no rows. Root rows carry subCount and subOff.
@@ -1181,7 +1181,7 @@
     return rows;
   }
 
-  // ── Kanban configuration (Task Sync's views config) ──────────────────────────
+  // ── Joplin: 00 notes (Kanban) (Task Sync's views config) ─────────────────────
   // Same rules as joplin_common/views.py, tested on the same fixture (joplin_common/fixtures/routing.json).
   const KV_VIEWS = ['task_list', 'kanban', 'weekly'];
   const KV_FLAGS = [...KV_VIEWS, 'include_subnotebooks'];

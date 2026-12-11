@@ -19,3 +19,15 @@ One task at a time. Commit as `T<n>: ...`, run `./check.sh`, stop with a summary
 | T23 | all | **Done.** README rewrite, settings migration (Orbit to Frost, Plan keys) with fixtures, `docs/DEPLOY.md`, Dockerfile fix (missing modules), secret check, phone fixes (4-col tiles and pills, Board pill padding and fade, short week title, no Expand week in sheet) with a 360px browser test | `./check.sh` green; README updated |
 
 Review order: T11 first because it changes all styling. Stop for your review after T11 and again after T14.
+
+# Tasks, v2.4.2
+
+Read `TECH-DESIGN.md` section J first. One commit per task (`T<n>: ...`), `./check.sh` green before each.
+
+| ID | Task | Done when |
+|---|---|---|
+| T24 | Rename the two Settings rows, sheet headings, small text, aria, tests, current docs and comments | Row and heading text match the spec; phone test uses the new names |
+| T25 | `calendar_feed.py` (allow-list, URL check, secret file, guarded fetch, name, redaction) and the four `/api/calendar*` endpoints; resolve the link per use; logging filter | Tests: precedence, guards, replace and remove without restart, URL in no response, page or log |
+| T26 | Settings > Calendar row and sheet | Status, test, save, remove work against the stub; phone header test passes |
+| T27 | Kanban sheet next-pass line and the Save note (`Logic.kanbanPassLines`) | Tests: normal, missing, stale |
+| T28 | Docs (README, DEPLOY v2.4.2 notes, `.env.example`, ROADMAP), Dockerfile copies `calendar_feed.py`, ignore rules for `secrets/`, root `./check.sh`, tag `v2.4.2` | Check green; deploy prepared to the rsync stop |

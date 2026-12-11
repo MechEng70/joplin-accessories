@@ -26,7 +26,7 @@ hidden in code or in the env file alone. The template is `.env.example`.
 | `TZ` | `America/New_York` | Time zone for due dates and the calendar. |
 | `BIND_HOST`, `PORT` | `127.0.0.1`, `5050` | Where the server listens. |
 | `DASHBOARD_KEY` | empty | Key for `/login?key=`; without it every write is open. Secret. |
-| `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebook titles, comma-separated, whose notes are never read. **Leave it unset.** Which notebooks and sub-notebooks show is set in Settings > Notebook configuration and colors. Set but empty hides nothing, not even Trash. Does not affect Task Sync, which has its own list. |
+| `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebook titles, comma-separated, whose notes are never read. **Leave it unset.** Which notebooks and sub-notebooks show is set in Settings > Dashboard: notebooks and colors. Set but empty hides nothing, not even Trash. Does not affect Task Sync, which has its own list. |
 | `SETTINGS_FILE`, `OWNER_LOG`, `TASK_LOG`, `BRANDING_DIR`, `THEMES_DIR`, `SHARED_DIR`, `VERSION_FILE` | see `joplin_dashboard.py` | File locations. The image sets `SETTINGS_FILE=/data/settings.json`; the logs, branding and themes default to the same folder, `SHARED_DIR` to `/shared`. |
 
 ## What changed since the running version
@@ -431,7 +431,7 @@ Laptop browser, hard refresh (Ctrl+Shift+R) first:
 - [ ] Assign all shown on Unassigned: the preview lists Speaker 1/2, Not identified, (no owner) as groups with ticks; unticking a line leaves it as it was (use the ZZ test note).
 - [ ] Typing Siva when Shiva exists (or Katy when Katie exists) shows the "looks like" warning.
 - [ ] Settings > Appearance: Frost is selected (or your saved theme), glass levels change the look, Aurora and Brand Dark switch cleanly, no "Skipped" warning.
-- [ ] Settings > Notebook configuration and colors still shows your saved colors and visibility; Branding shows your title.
+- [ ] Settings > Dashboard: notebooks and colors still shows your saved colors and visibility; Branding shows your title.
 - [ ] A browser that had Orbit saved comes up in Frost, not blank or unstyled.
 - [ ] Old `#plan` bookmark opens the Board.
 - [ ] Auto-refresh: change a task in Joplin, leave the page open for the interval (300 s by default); it appears without a reload and the scroll, tab and filters stay. With a sheet or Select mode open nothing moves until it is closed. The `fetched` time in the header advances.

@@ -301,7 +301,7 @@ html.locked,html.locked body{overflow:hidden;overscroll-behavior:none}
 .conn .ok.wait{background:var(--header-mute)}
 .note{position:fixed;left:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 104px);background:var(--note-bg);color:var(--note-ink);border-radius:var(--radius-card);padding:10px 14px;font-size:14px;box-shadow:var(--shadow-float);z-index:30;display:none;pointer-events:none}
 
-/* Notebook configuration and colors (and the other sheets): dialog on desktop, full-screen sheet on the phone */
+/* Dashboard: notebooks and colors (and the other sheets): dialog on desktop, full-screen sheet on the phone */
 .sheetwrap{position:fixed;inset:0;z-index:40;background:var(--overlay);display:flex;align-items:center;justify-content:center;padding:16px}
 .sheetwrap[hidden]{display:none}
 .sheet{background:var(--card);color:var(--ink);border-radius:var(--radius-panel);width:min(720px,100%);max-height:calc(100vh - 32px);overflow:auto;padding:16px 18px 20px;box-shadow:var(--shadow-panel),var(--glow)}

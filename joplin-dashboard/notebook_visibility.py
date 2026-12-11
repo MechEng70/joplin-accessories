@@ -1,6 +1,6 @@
 """Which notebooks the dashboard shows. Pure: no Flask, no Joplin calls, no file I/O.
 
-Visibility is set in the GUI (Settings > Notebook configuration and colors) and stored in settings.json:
+Visibility is set in the GUI (Settings > Dashboard: notebooks and colors) and stored in settings.json:
 
 - settings["notebooks"][root_id]["enabled"]       root notebooks (also hold color and label)
 - settings["subnotebooks"][folder_id]["enabled"]  every notebook below a root (no color)

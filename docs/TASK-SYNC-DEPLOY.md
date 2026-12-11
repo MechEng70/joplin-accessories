@@ -38,7 +38,7 @@ The image sets every default; the env file only holds the token. Nothing else is
   Personal get tid markers on the first pass. The first pass sweeps every note once (it takes longer than usual).
 - The 00 notes follow the views config. With no views file the first real pass builds one from `config.json`: every
   root not in `excluded_notebooks` gets all three views with Include sub-notebooks on. That reproduces today's notes;
-  the GTK GUI is not used any more (change views in the dashboard: Settings > Kanban configuration).
+  the GTK GUI is not used any more (change views in the dashboard: Settings > Joplin: 00 notes (Kanban), "Kanban configuration" before v2.4.2).
 - Due dates with a comma (`due: May 14, 2026`) are read whole: those cards move out of No Due Date on the weekly
   board and show the full date on the kanban board.
 - Kanban owner columns split on `&`, `+`, `/`, commas and " and ", like the dashboard: a card for

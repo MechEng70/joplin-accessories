@@ -1325,7 +1325,7 @@ def api_sync_now():
     return jsonify({"ok": True, "requested_at": requested.isoformat()})
 
 
-# ── Kanban configuration (Task Sync's views config in /shared) ───────────────
+# ── Joplin: 00 notes (Kanban): Task Sync's views config in /shared ──────────
 # Task Sync (joplin-task-sync, its own container) reads task-sync-views.json each pass to decide which
 # notebooks get the 00 - Task List / Kanban Board / Weekly Board notes, and writes task-sync-status.json
 # after each pass. Separate from the dashboard's own notebook switches (settings.json).
@@ -1867,7 +1867,7 @@ def _scope_notes(snap):
         if chain and chain[0]["title"] in EXCLUDED_NOTEBOOKS:
             continue
         if chain and not nv.is_visible({"path_ids": [f["id"] for f in chain]}, enabled_ids):
-            continue  # switched off in Settings > Notebook configuration and colors (notes with no notebook stay in scope, as before)
+            continue  # switched off in Settings > Dashboard: notebooks and colors (notes with no notebook stay in scope, as before)
         out.append((note, chain[0]["id"] if chain else "", chain[0]["title"] if chain else "Other"))
     return out
 

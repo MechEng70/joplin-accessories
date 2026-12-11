@@ -1562,7 +1562,7 @@
   };
   $('refresh').onclick = () => load(true);
 
-  // ── Notebook configuration and colors (settings.json) ──────────────────────
+  // ── Dashboard: notebooks and colors (settings.json) ────────────────────────
   let draft = null;
   const splitList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
   const nbOpen = () => L.nbOpenState(P.nbOpen);
@@ -1679,7 +1679,7 @@
     load();
   };
 
-  // ── Settings > Kanban configuration (Task Sync's views config in /shared) ──
+  // ── Settings > Joplin: 00 notes (Kanban) (Task Sync's views config in /shared)
   let kv = null;   // {notebooks, saved: views as loaded, views: views being edited}
   const kvTitle = (id) => ((kv && kv.notebooks.find((n) => n.id === id)) || { title: '?' }).title;
 
@@ -1711,7 +1711,7 @@
       const r = await fetch('/api/task-sync/views', { cache: 'no-store' });
       d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
-    } catch (e) { return note('Could not load the Kanban configuration: ' + e.message, true); }
+    } catch (e) { return note('Could not load the 00 notes settings: ' + e.message, true); }
     kv = { notebooks: d.notebooks || [], saved: d.views || {}, views: JSON.parse(JSON.stringify(d.views || {})) };
     $('kvstatus').textContent = kvStatusText(d);
     const blocked = !d.shared ? 'The shared folder is not set up on this server, so nothing can be saved.'

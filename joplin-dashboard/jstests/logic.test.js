@@ -2114,7 +2114,7 @@ test('closedList / toggleClosed / subSectionId: saved fold state survives bad st
   assert.deepEqual(c, ['notebook:teach']);
 });
 
-// ── Kanban configuration: same routing fixture as joplin_common/test_views.py ──
+// ── Joplin: 00 notes (Kanban): same routing fixture as joplin_common/test_views.py ──
 const ROUTING = require('../joplin_common/fixtures/routing.json');
 
 test('kanbanRouting follows the shared fixture', () => {

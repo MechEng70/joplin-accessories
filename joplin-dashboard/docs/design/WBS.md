@@ -17,3 +17,11 @@ Files touched per task. New files marked +.
 - T23: `README.md`, `docs/dash-redesign-runbook.md`
 
 Dependencies: T11 -> T12 -> T13 -> T14. T15 before T16. T16 before T17, T19, T20. T17 and T20 share the bulk apply flow (build in T17, reuse in T20). T21 needs T15 (`partition`). T22 last before T23.
+
+## v2.4.2
+
+- T24: `static/index.html`, `static/app.js`, `static/logic.js` and `static/app.css` (comments), `notebook_visibility.py` (docstring), `jstests/phone_touch.test.js`, `test_task_sync_views.py` (docstring), `README.md`, `.env.example`, `docs/DEPLOY.md`, `../docs/TASK-SYNC-DEPLOY.md` (current instructions only)
+- T25: + `calendar_feed.py`, + `test_calendar_feed.py`, `joplin_dashboard.py`, `test_dashboard.py` (fake response streams)
+- T26: `static/index.html`, `static/app.js`, `static/logic.js` (`settingsRows`, `calendarStatusRows`), `static/app.css`, `jstests/logic.test.js`, `jstests/phone_touch.test.js`
+- T27: `static/logic.js` (`kanbanPassLines`), `static/app.js`, `jstests/logic.test.js`
+- T28: `Dockerfile`, `check.sh` (Semgrep list), `.gitignore`, `../.dockerignore`, `docs/DEPLOY.md`, `README.md`, `.env.example`, `../docs/ROADMAP.md`, `docs/HANDOFF.md`

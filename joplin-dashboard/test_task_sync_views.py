@@ -1,4 +1,4 @@
-"""Settings > Kanban configuration: GET/POST /api/task-sync/views and the Task Sync status.
+"""Settings > Joplin: 00 notes (Kanban): GET/POST /api/task-sync/views and the Task Sync status.
 
 The views config itself (task-sync-views.json in /shared) is Task Sync's: see
 joplin_common/views.py. These tests cover the dashboard's read/write endpoint.

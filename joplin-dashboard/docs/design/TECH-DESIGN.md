@@ -121,3 +121,65 @@ The Plan tab is gone. Tabs are Today, Board, Tasks (was People); `#plan` redirec
 ## I. Phone layout (T22)
 
 At 700px and below: compact header (title, refresh, gear; tiles in one scroll row; connection shown as a dot), bottom nav with icons and labels (fixed, safe-area aware), one filter row (owner, notebook, ⋯ with Select), a one-line summary. Below 900px the Board is one column at a time: toolbar row `‹ Week of … ›` plus a filter button that opens a sheet (Overdue, Expand week, Show weekend, Later, Jump to date), a pill row (Overdue only when on and non-empty, red). Cards keep Done visible and put the rest behind ⋯; swipe right is Done (amber undo), swipe left opens the Defer menu. Sheets are full height, follow `visualViewport`, and scroll inside. Glass is Off by default and capped at a 12px blur. Tap targets are at least 44px.
+
+## J. v2.4.2: clearer Settings names, Calendar sheet, Task Sync next pass
+
+Task Sync code is not touched (nor `joplin_common/`, which its image copies). Home Assistant `/api/summary` keeps its
+six fields.
+
+**Renames.** "Notebook configuration and colors" becomes "Dashboard: notebooks and colors" (small text: "Which
+notebooks show on the dashboard, their colors, calendar matching"). "Kanban configuration" becomes "Joplin: 00 notes
+(Kanban)" (small text: "Which notebooks get 00 Task List, Kanban and Weekly notes in Joplin"). Sheet headings follow;
+the sheets' `aria-labelledby` points at the headings, so the dialog names follow too. Current docs and code comments
+change; older release notes keep the old names.
+
+**Calendar link: where it lives.** New pure module `calendar_feed.py` (no Flask): URL check, allow-list, secret file
+read/write, guarded download, calendar name, redaction. The link is resolved on every use, so a change takes effect at
+the next fetch with no restart:
+
+1. `/data/secrets/calendar.json` (`{"url": "..."}`, env `CALENDAR_SECRET_FILE`, default `<settings dir>/secrets/calendar.json`) if it holds a URL,
+2. else `GCAL_ICAL_URL` from the env file,
+3. else the calendar is off.
+
+Saving writes a temp file in the same folder (created `0600` with `O_EXCL`), fsyncs, renames over the old file, fsyncs
+the folder. The folder is created `0700`. Both are owned by the container user because the app creates them.
+Saving and removing also clear the download and parse caches, so the next `/api/data` fetches the new link.
+
+**What the browser sees.** Never the URL. `GET /api/calendar` returns `set`, `source` (`file`, `env` or null),
+`env_fallback` (env link exists), the calendar name (`X-WR-CALNAME`, unfolded, unescaped, max 200 chars), the last
+successful download time, the event count in the 14-day window, and the last error (redacted). It refreshes the
+download if the cache is stale, so the sheet is current when opened. The existing `calendar_configured` and
+`calendar_source` (host only) keep working from the resolved link.
+
+**Allow-list and guards** (`calendar_feed.ALLOWED_HOSTS = {"calendar.google.com"}`, the one place to change it). A
+saved or tested link must be `https`, host in the list, no user/password, port empty or 443, no spaces or control
+characters, at most 2048 characters. Download (`calendar_feed.fetch`): `allow_redirects=False`; a redirect is followed
+only to `https` on an allowed host, at most 3 hops; 10 s connect/read timeout plus a 10 s total deadline while
+streaming; refused when `Content-Length` or the bytes read pass 20 MB. The main feed uses the same download with a
+15 s budget (today's value). The env link keeps its old freedom of host (the laptop test harness uses a local http
+feed) but redirects stay on its own host or the allow-list.
+
+**Endpoints** (all need the key cookie when `DASHBOARD_KEY` is set; writes also need same-origin, like every write):
+- `GET /api/calendar`: status above.
+- `POST /api/calendar/test` `{url}`: checks and downloads the pasted link, parses it, returns `{name, events}`
+  (14-day window from today). Nothing is saved. Rate limit: 5 tests per minute (in memory, whole server), then 429.
+  Errors never echo the pasted link.
+- `POST /api/calendar/link` `{url}`: checks the link (no download) and saves it. Returns the status.
+- `DELETE /api/calendar/link`: deletes the file; the env link, if any, applies (the status says so).
+
+**Redaction.** `safe_err` and a new logging filter replace the file link, the env link, any
+`calendar.google.com/calendar/ical/...` URL and any bare `/calendar/ical/...` path (urllib3 logs paths without the
+host) with `<calendar feed>`. The filter sits on the app, werkzeug, urllib3 and gunicorn loggers, and covers
+`record.args` and tracebacks. The old `/login?key=` redaction stays in the same filter.
+
+**Settings row and sheet.** The "Calendar feed" row becomes "Calendar" with its status text and an Edit button. The
+sheet: status list (Status: Connected / Not connected / Off; Calendar name; Link: Set here / Set in the server env
+file / Not set; Last fetch; Events in the next 14 days; Last error), then "Replace calendar link" (write-only text
+field, cleared after save), Test link, Save link, and Remove link (only when the link is set here; two taps). A line
+says what Remove does: back to the env file link, or calendar off.
+
+**Joplin: 00 notes (Kanban) next pass.** `Logic.kanbanPassLines(status, nowMs, fmtClock)`: line 1 "Task Sync last
+ran HH:MM." (or "has not reported a run yet"), line 2 "Changes apply at the next pass, about HH:MM." from
+`next_run_at`, or "Task Sync hasn't reported recently." when the status is missing, has no `next_run_at`, or
+`next_run_at` is more than 5 minutes in the past. After Save the note reads "Saved. Applies at about HH:MM." or
+"Saved. Task Sync hasn't reported recently." Read-only use of `/shared/task-sync-status.json`.
