@@ -48,7 +48,7 @@ hidden in code or in the env file alone. The template is `.env.example`.
   `calendar_source`. Since v2.3.4 the parsed feed is cached too: the first `/api/data` after a start or a changed feed
   takes a few seconds, later calls are well under 1 s.
 
-## v2.3.6 notes: notebook visibility from the GUI only (not deployed)
+## v2.3.6 notes: notebook visibility from the GUI only (deployed 2026-12-10)
 
 - The dashboard no longer hides Personal in code. Only `Trash` is hard-excluded (`EXCLUDED_NOTEBOOKS`, see the table
   above). Before, the default was `Personal,Trash`, borrowed from Task Sync's list.
@@ -66,20 +66,25 @@ hidden in code or in the env file alone. The template is `.env.example`.
 - Task Sync is not changed. For Personal tasks to get `tid` markers, Personal must be checked in Task Sync's own GUI
   (its exclusion list is separate). Until then Personal tasks show with `line-…` IDs, which work but change when lines move.
 
-Before step 3, check the server env file does not set the variable (it would override the new default):
+Before step 3, check what the server env file sets (it overrides the default):
 
 ```bash
 ssh plex@172.16.5.250 "grep '^EXCLUDED_NOTEBOOKS=' /home/plex/media/configs/joplin-dashboard.env || echo not-set"
 ```
 
-Expect `not-set`. If it prints a line with `Personal`, remove that line (or set it to `Trash`) before the `docker run`.
+Expect `EXCLUDED_NOTEBOOKS=Trash` (set on purpose since 2026-12-10, same as the default) or `not-set`. If it lists
+`Personal` or any other notebook, that notebook is hidden in code again: remove it from the line before the `docker run`.
 
 Extra smoke checks (after section 4):
 
 - [ ] Settings > Notebook colors: roots keep their colors; sub-notebooks are indented under their root with a switch
       and no color picker; Personal / Health and Personal / Finance (and their children) are off.
-- [ ] `ssh plex@172.16.5.250 "jq '.subnotebooks | length' /home/plex/media/configs/joplin-dashboard/settings.json"`
-      prints a number above 0; `jq '.notebooks'` still shows the same colors as the backup from step 0.
+- [ ] The server has no `jq`; use python3. This prints the sub-notebook count (above 0) and `True` when the root
+      colors and switches equal the step 0 backup (replace `<stamp>`):
+
+      ```bash
+      ssh plex@172.16.5.250 "python3 -c \"import json; d='/home/plex/media/configs/joplin-dashboard'; n=json.load(open(d+'/settings.json')); o=json.load(open(d+'.bak-<stamp>/settings.json')); print(len(n['subnotebooks']), n['notebooks']==o['notebooks'])\""
+      ```
 - [ ] Turn one ZZ Test sub-notebook off (create one under ZZ Test if there is none): its tasks leave Today, Board and
       Tasks after Done; turn it back on and they return.
 - [ ] No task from Personal / Health or Personal / Finance on any tab, and none of their owners in Settings > People.

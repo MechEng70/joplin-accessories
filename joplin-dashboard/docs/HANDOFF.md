@@ -62,7 +62,44 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
-## v2.3.6 (2026-12-10): notebook visibility from the GUI only (built, awaiting review, not deployed)
+## Deploy record (v2.3.6, 2026-12-10)
+
+Live at `https://dash.glithero.icu`. Dashboard only. `notebook-visibility` fast-forwarded into `main`; tag `v2.3.6`
+(annotated, pushed) is commit `438ce86`. `./check.sh` green on the tag (318 Python, 199 node, Semgrep). rsync dry run
+listed `Dockerfile`, `README.md`, `check.sh`, `joplin_dashboard.py`, `notebook_visibility.py`, `task_parser.py`,
+`test_dashboard.py`, `test_notebook_visibility.py`, `static/` (`app.css`, `app.js`, `index.html`, `logic.js`); Jason
+reviewed it before the real run. Built with `APP_VERSION=v2.3.6 APP_COMMIT=438ce86`; import (incl.
+`notebook_visibility`) and `version.json` checked before the swap. Swapped 21:03:16, healthy after about a minute; no
+traceback, no `/login?key=` line.
+
+- **Env file:** Jason re-created the container at about 20:51 (before this deploy) to add `EXCLUDED_NOTEBOOKS=Trash` to
+  `/home/plex/media/configs/joplin-dashboard.env`, on purpose. It equals the new default; leave it. From 20:51 until
+  the swap, v2.3.5 showed all of Personal, Health and Finance included.
+- **Code check:** while deploying, another session was editing this working tree (moving `task_edit.py` /
+  `task_parser.py` into `joplin_common/`, uncommitted). Checked after the swap: all 39 rsynced files in
+  `/home/plex/apps/JoplinDashboard` and the 14 key files in the running container have the same sha256 as tag `v2.3.6`.
+  None of that work is deployed.
+- **Smoke (read-only, no key):** `/api/version` = `v2.3.6 · 438ce86 · built 2026-12-10 21:02`; `/api/status`
+  `calendar_configured: true`; `/api/data` 0.50 s and 0.55 s; 286 tasks, 3 events today; 0 tasks from Personal / Health
+  or Personal / Finance; Personal shows only House (3) and HomeLab (2); PapEasy (root off) 0. `POST /api/task/revert`
+  and `POST /api/settings` without the cookie 403. `/api/summary` has the same six keys.
+- **Settings migration (server):** `subnotebooks` added (83 entries); `notebooks` (root colors and switches) identical to
+  the backup; no key removed. At 21:04:25 someone with the key saved Settings > Notebook colors from the GUI: it added
+  one Teaching calendar keyword and turned off fractional MedTech / 99 Past Engagements (and its 8 children) and three
+  BeeKeeping sub-notebooks (Classes, Henry County BeeKeepers, Inspections). Personal / Health and Personal / Finance are
+  off (default). The sub-notebook save path works end to end.
+- **Done today 23:** 17 are untagged lines in one fractional MedTech note and 6 tagged Georgia Tech OTL tasks; none from
+  Personal. Not caused by this release (untagged `line-` IDs not in the midnight snapshot count as done today).
+- **Images (server):** running `joplin-dashboard:local` = `bb91a2ad7d9c` (v2.3.6). Rollback `joplin-dashboard:prev` =
+  `8b3aa9307905` (v2.3.5). The v2.3.4 image `6fbe7e39796a` lost its tag.
+- **Backups and cleanup (server):** settings backup `/home/plex/media/configs/joplin-dashboard.bak-20261210-205837`:
+  remove on or after **2026-12-24**.
+- **Still to do:** phone checks (list in the chat of 2026-12-10); in Task Sync's GUI re-check Personal so Personal tasks
+  get `tid` markers.
+- Rollback: `docs/DEPLOY.md` section 5 with `joplin-dashboard:prev`. The old image ignores `subnotebooks`, but with the
+  env file's `Trash` it would show all of Personal, Health and Finance included.
+
+## v2.3.6 (2026-12-10): notebook visibility from the GUI only (deployed 2026-12-10)
 
 - Hard exclusion is `Trash` only (`EXCLUDED_NOTEBOOKS`, default changed from `Personal,Trash`). Env override still works,
   now documented in `.env.example` and the env table at the top of `docs/DEPLOY.md`.
