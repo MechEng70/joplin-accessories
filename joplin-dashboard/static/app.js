@@ -1559,6 +1559,7 @@
     if (o) s.style.setProperty('--set-top', Math.round($('gear').getBoundingClientRect().bottom + 8) + 'px');
     s.style.display = o ? 'block' : 'none';
     $('gear').setAttribute('aria-expanded', o);
+    if (o) refreshTlLine();
   };
   $('refresh').onclick = () => load(true);
 
@@ -1758,6 +1759,72 @@
     const status = kv.status;
     closeKanban();
     note(L.kanbanPassLines(status, Date.now(), fmtClock).saved);
+  };
+
+  // ── Settings > Task lists: when Task Sync rebuilds the 00 notes ────────────
+  let tl = null;   // { settings, bounds } while the sheet is open
+  async function loadTaskLists() {
+    const r = await fetch('/api/task-sync/lists', { cache: 'no-store' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    return d;
+  }
+  const paintTlLine = (d) => { $('tlLine').textContent = d ? L.taskListsLine(d.last, fmtClockSec) : 'Update timing for 00 Task List, Weekly Board and Kanban'; };
+  async function refreshTlLine() {
+    if (!canWrite()) return paintTlLine(null);
+    try { paintTlLine(await loadTaskLists()); } catch (_) { paintTlLine(null); }
+  }
+  function tlForm() {
+    return { interval_minutes: $('tlint').value, nudge_enabled: $('tlnudge').checked, min_gap_seconds: $('tlgap').value };
+  }
+  function tlButtons() {
+    $('tlsave').disabled = !tl || !canWrite() || !tl.shared;
+    $('tlnow').disabled = !tl || !canWrite() || !tl.shared;
+    $('tlgap').disabled = !$('tlnudge').checked;
+  }
+  async function openTaskLists() {
+    $('set').style.display = 'none';
+    $('gear').setAttribute('aria-expanded', 'false');
+    tl = null;
+    $('tlstat').textContent = 'Checking…';
+    $('tlmsg').textContent = '';
+    $('tlsheet').hidden = false;
+    $('tlcancel').focus();
+    tlButtons();
+    if (!canWrite()) { $('tlstat').textContent = ''; $('tlmsg').textContent = 'Open your key link on this device to see or change these.'; return; }
+    let d;
+    try { d = await loadTaskLists(); } catch (e) { $('tlstat').textContent = ''; $('tlmsg').textContent = 'Could not load: ' + e.message; return; }
+    tl = d;
+    $('tlstat').textContent = L.taskListsLine(d.last, fmtClockSec);
+    $('tlint').value = d.settings.interval_minutes;
+    $('tlnudge').checked = d.settings.nudge_enabled;
+    $('tlgap').value = d.settings.min_gap_seconds;
+    $('tlinth').textContent = `${d.bounds.interval_minutes[0]} to ${d.bounds.interval_minutes[1]}`;
+    $('tlgaph').textContent = `${d.bounds.min_gap_seconds[0]} to ${d.bounds.min_gap_seconds[1]}`;
+    $('tlmsg').textContent = d.shared ? (d.problems.length ? 'Some saved values were not valid; Task Sync is using the defaults for them: ' + d.problems.join('; ') : '')
+      : 'The shared folder is not set up on this server, so nothing can be saved.';
+    tlButtons();
+  }
+  const closeTaskLists = () => { $('tlsheet').hidden = true; tl = null; };
+  $('tlEdit').onclick = openTaskLists;
+  $('tlcancel').onclick = closeTaskLists;
+  $('tlsheet').addEventListener('click', (e) => { if (e.target === $('tlsheet')) closeTaskLists(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('tlsheet').hidden) closeTaskLists(); });
+  $('tlnudge').addEventListener('change', tlButtons);
+  $('tlsave').onclick = async () => {
+    if (!tl) return;
+    const c = L.taskListsCheck(tlForm(), tl.bounds);
+    if (!c.ok) { $('tlmsg').textContent = c.error; return; }
+    $('tlsave').disabled = true;
+    try { await postJson('/api/task-sync/lists', c.settings); } catch (e) { $('tlmsg').textContent = 'Could not save. ' + e.message; tlButtons(); return; }
+    closeTaskLists();
+    note('Saved. Task Sync uses it within seconds.');
+    refreshTlLine();
+  };
+  $('tlnow').onclick = async () => {
+    $('tlnow').disabled = true;
+    try { await postJson('/api/task-sync/update-now', {}); $('tlmsg').textContent = 'Asked Task Sync to update the lists. It runs within about a minute.'; } catch (e) { $('tlmsg').textContent = 'Could not ask: ' + e.message; }
+    tlButtons();
   };
 
   // ── Settings > Calendar (the link is write-only: the server never sends it back) ──

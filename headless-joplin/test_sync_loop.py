@@ -49,12 +49,13 @@ class LoopCase(unittest.TestCase):
             echo "start $n $*" >> "$calls"
             [ -n "${{FAKE_TOUCH_DURING:-}}" ] && [ "$n" = "${{FAKE_TOUCH_AT:-1}}" ] && touch "$FAKE_TOUCH_DURING"
             if [ -n "${{FAKE_FAIL:-}}" ]; then echo "Error: Could not connect to https://jason:pw@nc/x?token=abc"; echo "end $n" >> "$calls"; exit 1; fi
-            printf '%s' "{SYNC_OUTPUT}"
+            if [ -n "${{FAKE_NOTHING_FETCHED:-}}" ]; then printf '%s\n' "Starting synchronisation to target 5..." "Created remote items: 1. Completed: 09/12/2026 18:38 (1s)"; else
+            printf '%s' "{SYNC_OUTPUT}"; fi
             echo "end $n" >> "$calls"
         ''')
         write_exe(d / "etag", f'''
             n=$(( $(cat "{self.etag_n}" 2>/dev/null || echo 0) + 1 )); echo $n > "{self.etag_n}"
-            [ -n "${{FAKE_TRIGGER_AT_ETAG:-}}" ] && [ "$n" = "$FAKE_TRIGGER_AT_ETAG" ] && touch "{self.shared}/sync-now"
+            [ -n "${{FAKE_TRIGGER_AT_ETAG:-}}" ] && [ "$n" = "$FAKE_TRIGGER_AT_ETAG" ] && printf '%s' "${{FAKE_TRIGGER_TEXT:-}}" > "{self.shared}/sync-now"
             total=$(wc -l < "{self.etags}")
             [ "$n" -gt "$total" ] && n=$total
             sed -n "${{n}}p" "{self.etags}"
@@ -121,6 +122,56 @@ class TriggerTests(LoopCase):
         self.run_loop([""], ticks=10)
         self.assertEqual(self.reasons(), ["startup"])
         self.assertEqual(self.out.count("cannot read the sync folder ETag"), 1)
+
+
+class TaskSyncNudgeTests(LoopCase):
+    """/shared/tasksync-now: asks Task Sync to refresh the 00 lists, without ping-pong."""
+
+    def nudge(self):
+        return (self.shared / "tasksync-now").exists()
+
+    def test_sync_that_fetched_items_nudges(self):
+        self.run_loop(["A"], ticks=1)   # the startup sync fetched 2 items
+        self.assertTrue(self.nudge())
+        self.assertIn("asked Task Sync for a pass", self.out)
+
+    def test_change_sync_with_nothing_fetched_does_not_nudge(self):
+        self.run_loop(["A", "A", "A", "B"], ticks=10, extra_env={"FAKE_NOTHING_FETCHED": "1"})
+        self.assertEqual(self.reasons(), ["startup", "change"])
+        self.assertFalse(self.nudge())
+
+    def test_task_sync_request_is_its_own_reason_and_does_not_nudge(self):
+        """Task Sync wrote notes and asked for a sync: that sync uploads and fetches nothing."""
+        self.run_loop(["A"], ticks=10, extra_env={"FAKE_NOTHING_FETCHED": "1", "FAKE_TRIGGER_AT_ETAG": "3",
+                                                  "FAKE_TRIGGER_TEXT": "tasksync"})
+        self.assertEqual(self.reasons(), ["startup", "tasksync"])
+        self.assertEqual(self.status()["reason"], "tasksync")
+        self.assertFalse((self.shared / "sync-now").exists())
+        self.assertFalse(self.nudge())
+
+    def test_task_sync_request_that_fetched_items_does_nudge(self):
+        self.run_loop(["A"], ticks=10, extra_env={"FAKE_TRIGGER_AT_ETAG": "3", "FAKE_TRIGGER_TEXT": "tasksync"})
+        self.assertEqual(self.reasons(), ["startup", "tasksync"])   # fetched 2: new items for Task Sync
+        self.assertTrue(self.nudge())
+
+    def test_sync_now_button_nudges_even_when_nothing_was_fetched(self):
+        self.run_loop(["A"], ticks=10, extra_env={"FAKE_TRIGGER_AT_ETAG": "3", "FAKE_NOTHING_FETCHED": "1"})
+        self.assertEqual(self.reasons(), ["startup", "manual"])
+        self.assertTrue(self.nudge())
+
+    def test_timer_sync_with_nothing_fetched_does_not_nudge(self):
+        self.run_loop(["A"], ticks=7, safety=3, extra_env={"FAKE_NOTHING_FETCHED": "1"})
+        self.assertEqual(self.reasons(), ["startup", "timer", "timer"])
+        self.assertFalse(self.nudge())
+
+    def test_failed_sync_does_not_nudge(self):
+        self.run_loop(["A"], ticks=1, extra_env={"FAKE_FAIL": "1"})
+        self.assertFalse(self.nudge())
+
+    def test_unwritable_shared_folder_is_logged_not_fatal(self):
+        self.shared.rmdir()
+        self.run_loop(["A"], ticks=1)
+        self.assertEqual(self.reasons(), ["startup"])
 
 
 class ConfigTests(LoopCase):

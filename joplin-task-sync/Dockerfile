@@ -32,13 +32,17 @@ ENV TZ=America/New_York \
     TASK_SYNC_DATA=/data \
     TASK_SYNC_VIEWS_FILE=/shared/task-sync-views.json \
     TASK_SYNC_STATUS_FILE=/shared/task-sync-status.json \
-    TASK_SYNC_INTERVAL=900
+    TASK_SYNC_SETTINGS_FILE=/shared/tasksync-settings.json \
+    TASK_SYNC_TRIGGER_FILE=/shared/tasksync-now \
+    TASK_SYNC_LAST_FILE=/shared/last-tasksync.json \
+    TASK_SYNC_SYNC_TRIGGER_FILE=/shared/sync-now
 VOLUME /data
 
 # Healthy while passes keep finishing: the status file is younger than two intervals
-# plus 10 minutes. The first pass after the upgrade sweeps every note, hence the start period.
+# (interval_seconds in the status file itself, at most 60 minutes) plus 10 minutes.
+# The first pass after the upgrade sweeps every note, hence the start period.
 HEALTHCHECK --interval=5m --timeout=10s --start-period=30m \
-  CMD python -c "import os,sys,time; p=os.environ['TASK_SYNC_STATUS_FILE']; sys.exit(0 if time.time()-os.path.getmtime(p) < 2*int(os.environ['TASK_SYNC_INTERVAL'])+600 else 1)"
+  CMD python -c "import json,os,sys,time; p=os.environ['TASK_SYNC_STATUS_FILE']; i=json.load(open(p)).get('interval_seconds'); i=i if isinstance(i,int) and 60<=i<=3600 else 3600; sys.exit(0 if time.time()-os.path.getmtime(p) < 2*i+600 else 1)"
 
 # docker stop sends SIGTERM: the current pass finishes first (run with --stop-timeout 120).
 CMD ["python", "joplin_task_sync.py", "--loop"]

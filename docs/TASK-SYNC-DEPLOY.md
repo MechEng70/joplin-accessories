@@ -29,7 +29,11 @@ The image sets every default; the env file only holds the token. Nothing else is
 | `TASK_SYNC_DATA` | `/data` | `state.json`, `config.json`, `sync.log`, `conflicts.log`, `backups/`. |
 | `TASK_SYNC_VIEWS_FILE` | `/shared/task-sync-views.json` | Which notebooks get the 00 notes. Written by the dashboard panel; built from `config.json` on the first real pass if missing. |
 | `TASK_SYNC_STATUS_FILE` | `/shared/task-sync-status.json` | Last pass: times, ok, error, counts. The dashboard panel shows it. |
-| `TASK_SYNC_INTERVAL` | `900` | Seconds between passes (at least 60). |
+| `TASK_SYNC_SETTINGS_FILE` | `/shared/tasksync-settings.json` | Timing, re-read every 5 s (v2.5.0): `interval_minutes` (1 to 60, default 5), `nudge_enabled` (default true), `min_gap_seconds` (10 to 600, default 30). Written by Settings > Task lists. Missing or invalid values use the defaults and are logged. |
+| `TASK_SYNC_TRIGGER_FILE` | `/shared/tasksync-now` | Existence = run a pass now (after `min_gap_seconds`). The dashboard writes it after every task write; the headless sync loop writes it after a sync that fetched remote items or a Sync now. |
+| `TASK_SYNC_LAST_FILE` | `/shared/last-tasksync.json` | After every pass: `finished_at`, `reason` (timer, nudge, manual), `notes_written`, `ok`, `error`. |
+| `TASK_SYNC_SYNC_TRIGGER_FILE` | `/shared/sync-now` | Task Sync writes `tasksync` here after a pass that wrote notes, so headless Joplin uploads them. |
+| `TASK_SYNC_INTERVAL` | (removed in v2.5.0) | Ignored; a warning is logged if it is set. Use `interval_minutes`. |
 | `TZ` | `America/New_York` | Log times and "today" on the boards. |
 
 ## What changes for Jason

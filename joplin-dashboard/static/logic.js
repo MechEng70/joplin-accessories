@@ -432,7 +432,7 @@
   const SYNC_POLL_MS = 15 * 1000;
   const SYNC_NOW_POLL_MS = 2000;
   const SYNC_NOW_TIMEOUT_MS = 60 * 1000;
-  const SYNC_REASONS = { change: 'a change in Joplin', timer: 'the 5-minute timer', manual: 'Sync now', startup: 'a server restart' };
+  const SYNC_REASONS = { change: 'a change in Joplin', timer: 'the 5-minute timer', manual: 'Sync now', startup: 'a server restart', tasksync: 'a Task Sync update' };
   const ms = (isoStr) => { const t = Date.parse(isoStr || ''); return Number.isNaN(t) ? null : t; };
 
   // "12 s ago" under a minute, then "3 min ago", "2 h ago", "1 d ago". A server clock slightly ahead reads 0 s.
@@ -1318,7 +1318,28 @@
     };
   }
 
-  const api = { calendarSheetModel, kanbanPassLines, KV_STALE_MS, notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS };
+  // Settings > Task lists. "Lists updated 12:27:25 · nudge · 3 notes written" from last-tasksync.json
+  // (fmtSec: ISO time to HH:MM:SS), or the failure with its error. null last: nothing reported yet.
+  const TL_REASONS = { timer: 'timer', nudge: 'nudge', manual: 'manual' };
+  function taskListsLine(last, fmtSec) {
+    if (!last || !last.finished_at) return 'Lists: no update reported yet.';
+    const at = fmtSec(last.finished_at), why = TL_REASONS[last.reason] || 'timer';
+    if (!last.ok) return `Lists update failed ${at} \u00b7 ${why}${last.error ? ' \u00b7 ' + last.error : ''}`;
+    const n = last.notes_written || 0;
+    return `Lists updated ${at} \u00b7 ${why} \u00b7 ${n} ${n === 1 ? 'note' : 'notes'} written`;
+  }
+
+  // Check the form before it is sent: { ok, settings } or { ok: false, error }. The server checks again.
+  function taskListsCheck(form, bounds) {
+    const num = (v) => (typeof v === 'string' ? (/^\s*\d+\s*$/.test(v) ? Number(v) : NaN) : v);
+    const iv = num(form.interval_minutes), gap = num(form.min_gap_seconds);
+    const [i0, i1] = bounds.interval_minutes, [g0, g1] = bounds.min_gap_seconds;
+    if (!Number.isInteger(iv) || iv < i0 || iv > i1) return { ok: false, error: `Interval must be a whole number of minutes, ${i0} to ${i1}.` };
+    if (!Number.isInteger(gap) || gap < g0 || gap > g1) return { ok: false, error: `Minimum gap must be a whole number of seconds, ${g0} to ${g1}.` };
+    return { ok: true, settings: { interval_minutes: iv, nudge_enabled: form.nudge_enabled === true, min_gap_seconds: gap } };
+  }
+
+  const api = { taskListsLine, taskListsCheck, calendarSheetModel, kanbanPassLines, KV_STALE_MS, notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

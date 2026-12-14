@@ -100,6 +100,7 @@
   <div class="row"><span>People<small>Merge names, hide people from the chips</small></span><button class="chip" id="pplEdit">Edit</button></div>
   <div class="row"><span>Dashboard: notebooks and colors<small>Which notebooks show on the dashboard, their colors, calendar matching</small></span><button class="chip" id="nbedit">Edit</button></div>
   <div class="row"><span>Joplin: 00 notes (Kanban)<small>Which notebooks get 00 Task List, Kanban and Weekly notes in Joplin</small></span><button class="chip" id="kvEdit">Edit</button></div>
+  <div class="row"><span>Task lists<small id="tlLine">Update timing for 00 Task List, Weekly Board and Kanban</small></span><button class="chip" id="tlEdit">Edit</button></div>
   <p class="verfoot" id="verfoot"></p>
 </section>
 
@@ -127,6 +128,22 @@
     <div class="kvhead" aria-hidden="true"><span>Notebook</span><span>Task List</span><span>Kanban</span><span>Weekly</span><span>Include sub-notebooks</span></div>
     <div id="kvlist"></div>
     <p class="sample kvwarn" id="kvwarn"></p>
+  </section>
+</div>
+
+<div class="sheetwrap" id="tlsheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="tlh">
+    <header>
+      <h2 id="tlh">Task lists</h2>
+      <span class="sheetbtns"><button class="chip" id="tlcancel">Cancel</button><button class="chip primary" id="tlsave" disabled>Save</button></span>
+    </header>
+    <p class="sample" id="tlstat" role="status"></p>
+    <div class="calbtns"><button class="chip" id="tlnow" disabled>Update lists now</button></div>
+    <p class="sample">Task Sync rebuilds 00 - Task List, 00 - Weekly Board and 00 - Kanban Board on a timer. After a change here it also updates them within about a minute, then Joplin syncs them to Nextcloud.</p>
+    <label class="fld">Update at least every (minutes)<input type="text" id="tlint" inputmode="numeric" autocomplete="off" maxlength="2"><small id="tlinth"></small></label>
+    <label class="fld tlcheck"><input type="checkbox" id="tlnudge"> Update after a change</label>
+    <label class="fld">Minimum gap between change updates (seconds)<input type="text" id="tlgap" inputmode="numeric" autocomplete="off" maxlength="3"><small id="tlgaph"></small></label>
+    <p class="sample kvwarn" id="tlmsg" role="status"></p>
   </section>
 </div>
 

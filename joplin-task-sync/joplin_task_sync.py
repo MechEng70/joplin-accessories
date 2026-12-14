@@ -67,7 +67,7 @@ Backups       : ~/.local/share/joplin-task-sync/backups/ (before each real run)
 
 Usage:
   python3 joplin_task_sync.py                    # one pass (timer default)
-  python3 joplin_task_sync.py --loop             # a pass every TASK_SYNC_INTERVAL s (Docker)
+  python3 joplin_task_sync.py --loop             # timed passes plus nudges, settings from a file (Docker)
   python3 joplin_task_sync.py --once --dry-run   # print planned writes only
   python3 joplin_task_sync.py --reset            # clear last_run, rescan everything
   python3 joplin_task_sync.py --note-id X        # targeted sync for one note
@@ -78,7 +78,12 @@ Environment:
   TASK_SYNC_DATA         state, config, logs, backups (default ~/.local/share/joplin-task-sync)
   TASK_SYNC_VIEWS_FILE   views config (default TASK_SYNC_DATA/task-sync-views.json)
   TASK_SYNC_STATUS_FILE  last-run status (default TASK_SYNC_DATA/task-sync-status.json)
-  TASK_SYNC_INTERVAL     --loop: seconds between passes (default 900)
+  TASK_SYNC_SETTINGS_FILE   --loop timing: interval_minutes, nudge_enabled, min_gap_seconds
+                            (default TASK_SYNC_DATA/tasksync-settings.json; server /shared/...)
+  TASK_SYNC_TRIGGER_FILE    --loop nudge: a pass now when this file exists (default TASK_SYNC_DATA/tasksync-now)
+  TASK_SYNC_LAST_FILE       --loop: what the last pass was and why (default TASK_SYNC_DATA/last-tasksync.json)
+  TASK_SYNC_SYNC_TRIGGER_FILE  --loop: asks headless Joplin to sync after a pass that wrote notes
+                            (default TASK_SYNC_DATA/sync-now; server /shared/sync-now)
 """
 
 import argparse
@@ -107,6 +112,7 @@ import requests
 
 from joplin_common import task_edit as te
 from joplin_common import task_parser as tp
+from joplin_common import tasksync_settings as tss
 from joplin_common import views as vc
 
 # ---------------------------------------------------------------------------
@@ -153,8 +159,29 @@ VIEWS_FILE: Optional[Path] = (Path(os.environ["TASK_SYNC_VIEWS_FILE"])
 STATUS_FILE: Optional[Path] = (Path(os.environ["TASK_SYNC_STATUS_FILE"])
                                if os.environ.get("TASK_SYNC_STATUS_FILE") else None)
 
-# --loop: seconds between the start of one pass and the next (TASK_SYNC_INTERVAL).
-DEFAULT_INTERVAL = 900
+# --loop: timing comes from the settings file (joplin_common/tasksync_settings.py), re-read
+# every tick. LOOP_TICK: seconds between checks of the settings and the trigger file.
+LOOP_TICK = 5
+
+
+def _shared_file(env: str, name: str) -> Path:
+    return Path(os.environ[env]) if os.environ.get(env) else STATE_DIR / name
+
+
+def settings_path() -> Path:
+    return _shared_file("TASK_SYNC_SETTINGS_FILE", "tasksync-settings.json")
+
+
+def trigger_path() -> Path:
+    return _shared_file("TASK_SYNC_TRIGGER_FILE", "tasksync-now")
+
+
+def last_path() -> Path:
+    return _shared_file("TASK_SYNC_LAST_FILE", "last-tasksync.json")
+
+
+def sync_trigger_path() -> Path:
+    return _shared_file("TASK_SYNC_SYNC_TRIGGER_FILE", "sync-now")
 
 # Joplin answers SQLITE_BUSY while a sync holds its database (headless Joplin on the
 # server syncs often): retry after these pauses, like the dashboard.
@@ -2241,16 +2268,22 @@ def status_from(summary: Optional[dict], started: datetime, ok: bool, error: Opt
     return out
 
 
-def run_once(args, token: str, interval: Optional[int] = None) -> bool:
+def run_once(args, token: str, interval: Optional[int] = None, report: Optional[dict] = None) -> bool:
     """One pass, exactly as the timer ran it: connect, lock, back up, load state,
-    run, save state; then the status file (not on a dry run). True when it worked."""
+    run, save state; then the status file (not on a dry run). True when it worked.
+    report (optional): filled with that status (ok, error, notes_written) for the loop."""
     started = datetime.now().astimezone()
     summary, error = None, None
+
+    def finish_status(status: dict) -> None:
+        write_status(status)
+        if report is not None:
+            report.update(status)
 
     client = connect_joplin(token, JOPLIN_BASE_URL)
     if client is None:
         if not args.dry_run:
-            write_status(status_from(None, started, False, "cannot reach Joplin", interval))
+            finish_status(status_from(None, started, False, "cannot reach Joplin", interval))
         return False
 
     # One run at a time: the timer and the GUI's manual sync could overlap and
@@ -2260,13 +2293,15 @@ def run_once(args, token: str, interval: Optional[int] = None) -> bool:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             log.warning("Another sync is running. Skipping this run.")
+            if report is not None:
+                report.update(ok=False, error="another sync is running", notes_written=0)
             return False
 
         if not args.dry_run:
             bdir = backup_state_files()
             if bdir is None:
                 log.error("Could not back up state.json and config.json. Not running.")
-                write_status(status_from(None, started, False, "backup failed", interval))
+                finish_status(status_from(None, started, False, "backup failed", interval))
                 return False
             log.info(f"Backed up state.json and config.json to {bdir}")
 
@@ -2328,13 +2363,79 @@ def run_once(args, token: str, interval: Optional[int] = None) -> bool:
 
     ok = error is None and not (summary or {}).get("failed")
     if not args.dry_run:
-        write_status(status_from(summary, started, ok, error, interval))
+        finish_status(status_from(summary, started, ok, error, interval))
     return ok
 
 
-def run_loop(args, token: str, interval: int, stop: Optional[threading.Event] = None) -> None:
-    """--loop: run_once, then wait until `interval` seconds after that pass started.
-    SIGTERM/SIGINT (docker stop) let the running pass finish, then exit."""
+def write_last_pass(reason: str, report: dict, started: datetime) -> None:
+    """/shared/last-tasksync.json after each pass: when, why (timer, nudge, manual), notes written,
+    ok or error. The dashboard shows it. Never raises."""
+    path = last_path()
+    out = {
+        "started_at":    started.isoformat(timespec="seconds"),
+        "finished_at":   datetime.now().astimezone().isoformat(timespec="seconds"),
+        "reason":        reason,
+        "ok":            report.get("ok") is True,
+        "notes_written": report.get("notes_written", 0) or 0,
+        "error":         report.get("error"),
+    }
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        with os.fdopen(fd, "w") as f:
+            json.dump(out, f, indent=2)
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+    except OSError as e:
+        log.warning(f"Could not write {path}: {e}")
+
+
+class LoopTimer:
+    """The loop's decisions, with no clock, files or sleeping of its own (the loop feeds it `now`
+    in seconds), so they can be tested. One pass at a time: the loop runs a pass to its end
+    before it asks again.
+
+    - timer: a pass once interval_minutes have passed since the last pass started.
+    - nudge: a trigger taken while nudging is on makes one pass pending. It runs when
+      min_gap_seconds have passed since the last pass ended. Triggers that arrive during a pass are
+      taken at the next tick, after it, and collapse into one more pass.
+    - manual: the dashboard's "Update lists now" writes "manual" in the trigger. It works with
+      nudging off (a person asked), and waits for the same gap.
+    - A pass that starts for any reason answers the pending request: it began after the trigger.
+    """
+
+    def __init__(self):
+        self.pending: Optional[str] = None   # None, "nudge" or "manual"
+        self.last_start: Optional[float] = None
+        self.last_end: Optional[float] = None
+
+    def trigger(self, text: str = "") -> None:
+        self.pending = "manual" if text == "manual" or self.pending == "manual" else "nudge"
+
+    def due(self, now: float, settings: dict) -> Optional[str]:
+        """'timer', 'nudge', 'manual' or None. Nudges are ignored (and forgotten) while switched off."""
+        if self.pending == "nudge" and not settings["nudge_enabled"]:
+            self.pending = None
+        if self.last_start is None or now - self.last_start >= settings["interval_minutes"] * 60:
+            return "timer"
+        if self.pending and now - (self.last_end if self.last_end is not None else self.last_start) \
+                >= settings["min_gap_seconds"]:
+            return self.pending
+        return None
+
+    def started(self, now: float) -> None:
+        self.pending = None
+        self.last_start = now
+
+    def ended(self, now: float) -> None:
+        self.last_end = now
+
+
+def run_loop(args, token: str, stop: Optional[threading.Event] = None, tick: float = LOOP_TICK,
+             clock=time.monotonic) -> None:
+    """--loop: timed passes plus nudges. Every `tick` seconds: re-read the settings file, take the
+    trigger file, and run a pass when LoopTimer says so. After a pass that wrote notes, ask headless
+    Joplin to sync (sync-now) so the 00 notes reach Nextcloud; that sync fetches nothing from remote,
+    so it does not nudge back. SIGTERM/SIGINT (docker stop) let the running pass finish, then exit."""
     stop = stop or threading.Event()
     if threading.current_thread() is threading.main_thread():
         def _stop(signum, _frame):
@@ -2342,14 +2443,39 @@ def run_loop(args, token: str, interval: int, stop: Optional[threading.Event] = 
             stop.set()
         signal.signal(signal.SIGTERM, _stop)
         signal.signal(signal.SIGINT, _stop)
-    log.info(f"Loop: one pass every {interval}s. Joplin at {JOPLIN_BASE_URL}, data in {STATE_DIR}.")
+    log.info(f"Loop: settings {settings_path()}, trigger {trigger_path()}, checked every {tick:g}s. "
+             f"Joplin at {JOPLIN_BASE_URL}, data in {STATE_DIR}.")
+    timer, shown = LoopTimer(), None
     while not stop.is_set():
-        t0 = time.monotonic()
-        try:
-            run_once(args, token, interval)
-        except Exception as e:   # never let one bad pass end the loop
-            log.exception(f"Pass failed: {e}")
-        stop.wait(max(0.0, interval - (time.monotonic() - t0)))
+        settings, problems = tss.load_settings(settings_path())
+        if problems != shown:   # log a problem once, and again if it changes
+            for pr in problems:
+                log.warning(f"Task Sync settings: {pr}")
+            shown = problems
+        got = tss.take_trigger_text(trigger_path())
+        if got is not None and (settings["nudge_enabled"] or got == "manual"):
+            timer.trigger(got)
+        reason = timer.due(clock(), settings)
+        if reason:
+            interval = settings["interval_minutes"] * 60
+            started_at = datetime.now().astimezone()
+            timer.started(clock())
+            report: dict = {}
+            log.info(f"Pass ({reason}).")
+            try:
+                run_once(args, token, interval, report)
+            except Exception as e:   # never let one bad pass end the loop
+                log.exception(f"Pass failed: {e}")
+                report = {"ok": False, "error": f"{e.__class__.__name__}", "notes_written": 0}
+            timer.ended(clock())
+            write_last_pass(reason, report, started_at)
+            if (report.get("notes_written") or 0) > 0:
+                if tss.write_trigger(sync_trigger_path(), "tasksync\n", keep_existing=True):
+                    log.info(f"Wrote {report['notes_written']} note(s): asked Joplin to sync.")
+                else:
+                    log.warning(f"Could not write {sync_trigger_path()}; Joplin syncs on its own timer.")
+            continue   # look at the trigger file again at once: one that came during the pass runs next
+        stop.wait(tick)
     log.info("Loop stopped.")
 
 
@@ -2370,7 +2496,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     p.add_argument("--once", action="store_true",
                    help="run one pass and exit (the default)")
     p.add_argument("--loop", action="store_true",
-                   help="run a pass every TASK_SYNC_INTERVAL seconds (default 900) until stopped")
+                   help="run timed passes and nudges (settings file, trigger file) until stopped")
     p.add_argument("--dry-run", action="store_true",
                    help="print the planned writes; write nothing (notes, state, logs of conflicts)")
     args = p.parse_args(argv)
@@ -2385,13 +2511,9 @@ def main(argv: Optional[list[str]] = None) -> None:
         sys.exit(1)
 
     if args.loop:
-        try:
-            interval = int(os.environ.get("TASK_SYNC_INTERVAL") or DEFAULT_INTERVAL)
-        except ValueError:
-            p.error("TASK_SYNC_INTERVAL must be a whole number of seconds")
-        if interval < 60:
-            p.error("TASK_SYNC_INTERVAL must be at least 60 seconds")
-        run_loop(args, token, interval)
+        if os.environ.get("TASK_SYNC_INTERVAL"):
+            log.warning("TASK_SYNC_INTERVAL is no longer used: set interval_minutes in the settings file.")
+        run_loop(args, token)
         return
 
     if not run_once(args, token):

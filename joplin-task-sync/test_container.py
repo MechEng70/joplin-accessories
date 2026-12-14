@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -178,40 +179,270 @@ class StatusTests(PassCase):
         self.assertNotIn("secret123", self.status()["error"])
 
 
-class LoopTests(PassCase):
-    def test_loop_runs_passes_until_stopped(self):
-        stop = threading.Event()
-        calls = []
-        real = jts.run_once
+SETTINGS = {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 30}
 
-        def counted(args, token, interval=None):
-            calls.append(interval)
-            ok = real(args, token, interval)
-            if len(calls) == 2:
-                stop.set()
-            return ok
 
-        with mock.patch("joplin_task_sync.run_once", side_effect=counted), \
-                mock.patch.object(stop, "wait", side_effect=lambda t: stop.is_set()):
-            jts.run_loop(self.args, "tok", 900, stop)
-        self.assertEqual(calls, [900, 900])
-        self.assertTrue(self.status()["ok"])
+class FakeClock:
+    """A clock the loop's stop.wait advances, so a test runs minutes of loop in no time."""
 
-    def test_a_failing_pass_does_not_end_the_loop(self):
-        stop = threading.Event()
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class LoopCase(PassCase):
+    def setUp(self):
+        super().setUp()
+        d = jts.STATE_DIR
+        self.env = mock.patch.dict(os.environ, {
+            "TASK_SYNC_SETTINGS_FILE": str(d / "tasksync-settings.json"),
+            "TASK_SYNC_TRIGGER_FILE": str(d / "tasksync-now"),
+            "TASK_SYNC_LAST_FILE": str(d / "last-tasksync.json"),
+            "TASK_SYNC_SYNC_TRIGGER_FILE": str(d / "sync-now")})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.settings, self.trigger = d / "tasksync-settings.json", d / "tasksync-now"
+        self.last, self.sync_trigger = d / "last-tasksync.json", d / "sync-now"
+        self.clock, self.stop, self.passes = FakeClock(), threading.Event(), []
+
+    def put_settings(self, **kw):
+        self.settings.write_text(json.dumps({**SETTINGS, **kw}))
+
+    def loop(self, ticks, on_tick=None, tick=5, notes=0, ok=True):
+        """Run the loop for `ticks` ticks of fake time. on_tick(i, loop_now) may touch files."""
         n = {"i": 0}
 
-        def flaky(args, token, interval=None):
+        def fake_wait(t):
+            n["i"] += 1
+            self.clock.now += t
+            if on_tick:
+                on_tick(n["i"], self.clock.now)
+            if n["i"] >= ticks:
+                self.stop.set()
+            return self.stop.is_set()
+
+        def fake_once(args, token, interval=None, report=None):
+            self.passes.append((self.clock.now, interval))
+            self.clock.now += 1   # a pass takes about a second
+            if report is not None:
+                report.update(ok=ok, error=None if ok else "boom", notes_written=notes)
+            return ok
+
+        with mock.patch("joplin_task_sync.run_once", side_effect=fake_once), \
+                mock.patch.object(self.stop, "wait", side_effect=fake_wait):
+            jts.run_loop(self.args, "tok", self.stop, tick=tick, clock=self.clock)
+
+    def times(self):
+        return [round(t - 1000) for t, _ in self.passes]
+
+
+class LoopTests(LoopCase):
+    def test_first_pass_runs_at_once_then_every_interval_minutes(self):
+        self.put_settings(interval_minutes=1)
+        self.loop(ticks=30)   # 150 s
+        self.assertEqual(self.times(), [0, 61, 122])
+        self.assertEqual({i for _, i in self.passes}, {60})
+
+    def test_missing_settings_file_uses_defaults(self):
+        self.loop(ticks=65)   # 325 s, default 5 min
+        self.assertEqual(self.times(), [0, 301])
+
+    def test_settings_are_re_read_every_loop(self):
+        self.put_settings(interval_minutes=10)
+
+        def change(i, now):
+            if i == 10:   # 50 s in
+                self.put_settings(interval_minutes=1)
+        self.loop(ticks=20, on_tick=change)
+        self.assertEqual(self.times(), [0, 61])
+        self.assertEqual([i for _, i in self.passes], [600, 60])
+
+    def test_invalid_settings_fall_back_and_are_logged_once(self):
+        self.settings.write_text(json.dumps({"interval_minutes": 0, "nudge_enabled": "yes", "min_gap_seconds": 5}))
+        with self.assertLogs("joplin_task_sync", "WARNING") as cm:
+            logging.disable(logging.NOTSET)
+            try:
+                self.loop(ticks=10)
+            finally:
+                logging.disable(logging.CRITICAL)
+        warned = [m for m in cm.output if "Task Sync settings" in m]
+        self.assertEqual(len(warned), 3)   # three bad keys, once each over ten ticks
+        self.assertEqual(self.passes[0][1], 300)
+
+    def test_a_failing_pass_does_not_end_the_loop(self):
+        n = {"i": 0}
+
+        def flaky(args, token, interval=None, report=None):
             n["i"] += 1
             if n["i"] == 1:
                 raise RuntimeError("boom")
-            stop.set()
+            self.stop.set()
             return True
 
+        self.put_settings(interval_minutes=1)
         with mock.patch("joplin_task_sync.run_once", side_effect=flaky), \
-                mock.patch.object(stop, "wait", return_value=False):
-            jts.run_loop(self.args, "tok", 900, stop)
+                mock.patch.object(self.stop, "wait", side_effect=lambda t: setattr(self.clock, "now", self.clock.now + 61)):
+            jts.run_loop(self.args, "tok", self.stop, clock=self.clock)
         self.assertEqual(n["i"], 2)
+
+
+class NudgeTests(LoopCase):
+    def test_trigger_runs_a_pass_within_a_tick_and_is_deleted(self):
+        self.put_settings(min_gap_seconds=10)
+
+        def drop(i, now):
+            if i == 4:   # 20 s in; the first pass ended at 1 s
+                self.trigger.write_text("")
+        self.loop(ticks=8, on_tick=drop)
+        self.assertEqual(self.times(), [0, 21])
+        self.assertFalse(self.trigger.exists())
+
+    def test_nudge_waits_for_the_min_gap_after_the_last_pass(self):
+        self.put_settings(min_gap_seconds=60)
+
+        def drop(i, now):
+            if i == 2:
+                self.trigger.write_text("")
+        self.loop(ticks=20, on_tick=drop)
+        # pass 1 ends at 1 s; the trigger is taken at 11 s; the gap ends at 61 s: one pass, no earlier
+        self.assertEqual(self.times(), [0, 61])
+
+    def test_nudge_off_ignores_and_removes_the_trigger(self):
+        self.put_settings(nudge_enabled=False)
+
+        def drop(i, now):
+            if i == 2:
+                self.trigger.write_text("")
+        self.loop(ticks=20, on_tick=drop)
+        self.assertEqual(self.times(), [0])
+        self.assertFalse(self.trigger.exists())
+
+    def test_update_lists_now_works_with_nudge_off_and_is_recorded_as_manual(self):
+        self.put_settings(nudge_enabled=False, min_gap_seconds=10)
+
+        def drop(i, now):
+            if i == 4:
+                self.trigger.write_text("manual\n")
+        self.loop(ticks=8, on_tick=drop)
+        self.assertEqual(self.times(), [0, 21])
+        self.assertEqual(json.loads(self.last.read_text())["reason"], "manual")
+        self.assertFalse(self.trigger.exists())
+
+    def test_manual_request_is_not_downgraded_by_a_nudge(self):
+        t = jts.LoopTimer(); t.started(0); t.ended(1)
+        t.trigger("manual"); t.trigger("")
+        self.assertEqual(t.due(100, SETTINGS), "manual")
+
+    def test_nudge_switched_off_while_waiting_cancels_it(self):
+        self.put_settings(min_gap_seconds=60)
+
+        def go(i, now):
+            if i == 2:
+                self.trigger.write_text("")
+            if i == 5:
+                self.put_settings(min_gap_seconds=60, nudge_enabled=False)
+        self.loop(ticks=20, on_tick=go)
+        self.assertEqual(self.times(), [0])
+
+    def test_triggers_during_a_pass_collapse_into_one_more_pass(self):
+        self.put_settings(min_gap_seconds=10)
+        n = {"once": 0}
+        real_loop_pass = self.loop
+
+        def drop(i, now):
+            if i == 4:
+                self.trigger.write_text("")
+
+        # three triggers land while the nudged pass runs: written from inside the fake pass
+        def fake_once(args, token, interval=None, report=None):
+            self.passes.append((self.clock.now, interval))
+            n["once"] += 1
+            if n["once"] == 2:
+                for _ in range(3):
+                    self.trigger.write_text("")
+            self.clock.now += 1
+            report.update(ok=True, error=None, notes_written=0)
+            return True
+
+        def fake_wait(t):
+            self.clock.now += t
+            drop_i = int((self.clock.now - 1000) // 5)
+            drop(drop_i, self.clock.now)
+            if self.clock.now - 1000 >= 100:
+                self.stop.set()
+            return self.stop.is_set()
+
+        with mock.patch("joplin_task_sync.run_once", side_effect=fake_once), \
+                mock.patch.object(self.stop, "wait", side_effect=fake_wait):
+            jts.run_loop(self.args, "tok", self.stop, tick=5, clock=self.clock)
+        self.assertEqual(len(self.passes), 3)   # first, the nudge, one follow-up for the three triggers
+        self.assertFalse(self.trigger.exists())
+
+    def test_a_timer_pass_answers_a_pending_nudge(self):
+        self.put_settings(interval_minutes=1, min_gap_seconds=600)
+
+        def drop(i, now):
+            if i == 2:
+                self.trigger.write_text("")
+        self.loop(ticks=40, on_tick=drop)   # the 600 s gap would outlast the run; the 60 s timer pass takes it
+        self.assertEqual(self.times(), [0, 61, 122, 183])
+
+    def test_pass_that_wrote_notes_asks_headless_joplin_to_sync(self):
+        self.put_settings(interval_minutes=1)
+        self.loop(ticks=2, notes=3)
+        self.assertTrue(self.sync_trigger.exists())
+        self.assertEqual(self.sync_trigger.read_text(), "tasksync\n")
+
+    def test_pass_that_wrote_nothing_does_not_ask_for_a_sync(self):
+        self.loop(ticks=2, notes=0)
+        self.assertFalse(self.sync_trigger.exists())
+
+    def test_no_ping_pong(self):
+        """Task Sync's own sync request never comes back as a nudge: the loop never writes
+        its own trigger, and a sync that fetched nothing does not write it (headless test)."""
+        self.put_settings(interval_minutes=1, min_gap_seconds=10)
+        self.loop(ticks=60, notes=2)   # every pass writes notes and asks for a sync
+        self.assertEqual(self.times(), [0, 61, 122, 183, 244])   # only the timer, no extra passes
+        self.assertFalse(self.trigger.exists())
+
+    def test_last_pass_file_has_reason_notes_and_result(self):
+        self.put_settings(min_gap_seconds=10)
+
+        def drop(i, now):
+            if i == 4:
+                self.trigger.write_text("")
+        self.loop(ticks=8, on_tick=drop, notes=2)
+        d = json.loads(self.last.read_text())
+        self.assertEqual((d["reason"], d["ok"], d["notes_written"], d["error"]), ("nudge", True, 2, None))
+        self.assertTrue(d["finished_at"])
+
+    def test_failed_pass_is_recorded(self):
+        self.loop(ticks=1, ok=False)
+        d = json.loads(self.last.read_text())
+        self.assertEqual((d["reason"], d["ok"], d["error"]), ("timer", False, "boom"))
+
+
+class LoopTimerTests(unittest.TestCase):
+    def test_first_check_is_a_timer_pass(self):
+        self.assertEqual(jts.LoopTimer().due(0, SETTINGS), "timer")
+
+    def test_idle_until_the_interval(self):
+        t = jts.LoopTimer(); t.started(0); t.ended(1)
+        self.assertIsNone(t.due(299, SETTINGS))
+        self.assertEqual(t.due(300, SETTINGS), "timer")
+
+    def test_nudge_gap_counts_from_the_end_of_the_last_pass(self):
+        t = jts.LoopTimer(); t.started(0); t.ended(10); t.trigger()
+        self.assertIsNone(t.due(39, SETTINGS))
+        self.assertEqual(t.due(40, SETTINGS), "nudge")
+
+
+class LastPassWriteTests(LoopCase):
+    def test_unwritable_last_file_does_not_raise(self):
+        with mock.patch.dict(os.environ, {"TASK_SYNC_LAST_FILE": "/nonexistent-dir/x.json"}):
+            jts.write_last_pass("timer", {"ok": True}, datetime.now().astimezone())
 
 
 class DockerfileTests(unittest.TestCase):

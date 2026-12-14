@@ -254,6 +254,46 @@ Extra smoke checks (after section 4), laptop browser, hard refresh:
       `ssh plex@172.16.5.250 'docker exec joplin-dashboard ls -ln /data/secrets'` shows `-rw------- 1 10001` for
       `calendar.json` (`plex` cannot list the folder itself; that is the point).
 
+## v2.5.0 notes: 00 lists follow a change within about a minute (Task Sync, dashboard and headless sync loop change)
+
+Three containers: `joplin-task-sync` (rebuilt), `joplin-dashboard` (rebuilt), `joplin` (headless: new `joplin-sync-run`,
+container restarted). `joplin_common/tasksync_settings.py` is new (both images copy `joplin_common/*.py`).
+
+- **Task Sync timing is a file.** `/shared/tasksync-settings.json` (`interval_minutes` default 5, 1 to 60;
+  `nudge_enabled` default true; `min_gap_seconds` default 30, 10 to 600), re-read every 5 s, so a change needs no
+  restart. A missing file or a bad value uses the default for that value and logs `Task Sync settings: ...` once.
+  `TASK_SYNC_INTERVAL` is gone (ignored, warned about); the image HEALTHCHECK now uses `interval_seconds` from the status
+  file.
+- **Nudge.** Every 5 s Task Sync looks for `/shared/tasksync-now`; if there and nudging is on it deletes it and runs
+  one pass, never sooner than `min_gap_seconds` after the last pass ended (it waits, then runs once). One pass at a
+  time; triggers during a pass collapse into one more pass after it. A pass that starts for any reason (timer too)
+  answers a waiting nudge. With nudging off the file is deleted and ignored.
+- **Who writes the trigger.** The dashboard after every task write that reached Joplin (done, defer, date, reassign,
+  undo, bulk assign, merge, merge undo). The browser holds a write for the 4 s undo window before sending it, so the
+  trigger comes after that window; an undo is a write and nudges again. The headless loop after a successful sync
+  that fetched remote items (a desktop edit arrived) and after every Sync now. Settings > Task lists > Update lists now
+  writes `manual` in it: that pass runs even with nudging off (a person asked), after the same minimum gap.
+- **No ping-pong.** After a pass that wrote notes Task Sync writes `/shared/sync-now` with the text `tasksync` (not
+  if a Sync now is already waiting). The loop reports that sync as reason `tasksync`; it uploads and fetches nothing,
+  so it does not nudge back. If it did fetch items it does nudge (those items are new to Task Sync).
+- **Settings > Task lists** (logged-in): "Lists updated HH:MM:SS . reason . N notes written" from
+  `/shared/last-tasksync.json`, Update lists now, interval, nudge on/off, minimum gap. `GET/POST /api/task-sync/lists`,
+  `POST /api/task-sync/update-now`.
+- **Cost.** A pass takes about a second and only writes notes that changed; at 5 minutes it runs 288 times a day (was 96).
+- **Rollback:** the old Task Sync image ignores the new files and runs every 15 minutes (it needs `TASK_SYNC_INTERVAL=900`,
+  which the old image sets itself). The old headless script ignores `tasksync-now` and treats a `tasksync` trigger as a
+  Sync now. The old dashboard never writes the trigger.
+
+Extra smoke checks:
+
+- [ ] Settings > Task lists shows "Lists updated ..." with a time from the last few minutes; Save with interval 3 and
+      the log shows the loop using it within a minute (`docker logs joplin-task-sync`: passes about 3 minutes apart).
+- [ ] Mark a task done in the dashboard on the ZZ test note, wait out the 4 s: within about 40 s the 00 - Task List
+      shows it done and Settings > Task lists says `nudge`. No second pass follows.
+- [ ] Update lists now: a pass with reason `manual` within the minimum gap.
+- [ ] `docker logs --since 10m joplin` shows `asked Task Sync for a pass` only after a sync that fetched items or
+      Sync now, and a `tasksync` sync after a pass that wrote notes, with no further `asked Task Sync` after it.
+
 ## Server sync: change-triggered sync and Sync now (next deploy, not run yet)
 
 Built 2026-12-09, waits for Jason's OK. Two containers change: `joplin` (headless Joplin) gets the new sync loop and a

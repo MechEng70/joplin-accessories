@@ -31,6 +31,7 @@ import calendar_feed as cf
 from joplin_common import task_edit as te
 import themes
 from joplin_common import task_parser as tp
+from joplin_common import tasksync_settings as tss
 from joplin_common import views as tsv
 
 try:
@@ -1327,7 +1328,7 @@ def read_sync_status():
         available=True,
         finished_at=finished,
         started_at=when("started_at"),
-        reason=raw.get("reason") if raw.get("reason") in ("change", "timer", "manual", "startup") else "unknown",
+        reason=raw.get("reason") if raw.get("reason") in ("change", "timer", "manual", "startup", "tasksync") else "unknown",
         ok=raw.get("ok") is True,
         fetched=count("fetched"),
         updated=count("updated"),
@@ -1542,6 +1543,78 @@ def read_task_sync_status():
     return out
 
 
+# ── Settings > Task lists: when Task Sync rebuilds the 00 notes ─────────────
+# Task Sync reads tasksync-settings.json every loop and takes tasksync-now (a trigger file) to run a pass
+# at once. The dashboard writes the trigger after every successful task write, so the 00 notes follow a
+# change in seconds instead of waiting for the timer. Task Sync writes last-tasksync.json after each pass.
+TASKSYNC_SETTINGS_NAME = "tasksync-settings.json"
+TASKSYNC_TRIGGER_NAME = "tasksync-now"
+TASKSYNC_LAST_NAME = "last-tasksync.json"
+
+
+def nudge_task_sync():
+    """Ask Task Sync for a pass: after a task write that reached Joplin (the browser held it for the undo
+    window first; an undo is a write too and nudges again). Skipped when nudging is off. A trigger already
+    waiting (a person's "manual") is kept. Never raises: the write that called it has already succeeded."""
+    try:
+        settings, _ = tss.load_settings(SHARED_DIR / TASKSYNC_SETTINGS_NAME)
+        if settings["nudge_enabled"]:
+            tss.write_trigger(SHARED_DIR / TASKSYNC_TRIGGER_NAME, keep_existing=True)
+    except Exception as e:   # a nudge is a courtesy
+        log.warning("cannot nudge Task Sync: %s", e.__class__.__name__)
+
+
+def read_task_sync_last():
+    """Task Sync's last-tasksync.json, cleaned, or None."""
+    try:
+        path = SHARED_DIR / TASKSYNC_LAST_NAME
+        if path.stat().st_size > SYNC_STATUS_MAX_BYTES:
+            return None
+        return tss.clean_last(json.loads(path.read_text()))
+    except (OSError, ValueError):
+        return None
+
+
+@app.route("/api/task-sync/lists", methods=["GET"])
+def get_task_sync_lists():
+    """Settings > Task lists: the timing settings, the last pass and whether a request is waiting."""
+    if DASHBOARD_KEY and not can_write():
+        return jsonify({"ok": False, "error": "Open your key link on this device first"}), 403
+    settings, problems = tss.load_settings(SHARED_DIR / TASKSYNC_SETTINGS_NAME)
+    return _no_cache(jsonify({
+        "ok": True, "shared": SHARED_DIR.is_dir(), "settings": settings, "problems": problems,
+        "bounds": {k: list(v) for k, v in tss.BOUNDS.items()}, "last": read_task_sync_last(),
+        "pending": (SHARED_DIR / TASKSYNC_TRIGGER_NAME).exists()}))
+
+
+@app.route("/api/task-sync/lists", methods=["POST"])
+@require_write_auth
+def post_task_sync_lists():
+    """Save the timing settings (atomic). Task Sync re-reads the file every loop: no restart."""
+    if not SHARED_DIR.is_dir():
+        return jsonify({"ok": False, "error": "The shared folder is not set up on this server"}), 503
+    data = request.get_json(silent=True)
+    try:
+        clean = tss.save_settings(SHARED_DIR / TASKSYNC_SETTINGS_NAME, data)
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    except OSError as e:
+        log.warning("cannot write the task lists settings: %s", e.strerror)
+        return jsonify({"ok": False, "error": "Cannot save (shared folder not writable)"}), 503
+    log.info("task lists settings saved: %s", clean)
+    return jsonify({"ok": True, "settings": clean})
+
+
+@app.route("/api/task-sync/update-now", methods=["POST"])
+@require_write_auth
+def post_task_sync_update_now():
+    """Update lists now: write the trigger Task Sync checks every 5 s. "manual" in it makes the pass run
+    even with nudging off (the person asked); it still waits out the minimum gap."""
+    if not tss.write_trigger(SHARED_DIR / TASKSYNC_TRIGGER_NAME, "manual\n"):
+        return jsonify({"ok": False, "error": "Cannot ask Task Sync (shared folder not set up or not writable)"}), 503
+    return jsonify({"ok": True, "requested_at": datetime.now(TZ).replace(microsecond=0).isoformat()})
+
+
 def notebook_tree(folders):
     """Notebooks in tree order (each root, then its children depth-first, by title), without Trash.
     Each: id, title, parent_id, depth (0 = root), path ("Root / Child")."""
@@ -1753,6 +1826,7 @@ def _task_write_locked(op):
         except Exception as e:
             return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
         invalidate_snapshot()
+        nudge_task_sync()
         _log_task_change({"change_id": change_id, "kind": "change", "op": op, "note_id": note_id, "tid": tid,
                           "old_fields": {k: note.get(k) for k in fields}, "new_fields": fields})
         return jsonify({"ok": True, "text": text or "", "due": iso, "change_id": change_id})
@@ -1776,6 +1850,7 @@ def _task_write_locked(op):
         except Exception as e:
             return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
         snapshot_set_body(note_id, new_body)
+        nudge_task_sync()
         if op.startswith("owner"):
             _log_owner_changes(f"single-{secrets.token_hex(4)}", note_id,
                                [(body.splitlines()[idx], new_body.splitlines()[idx])], force_kind=None if op == "owner" else "reassign")
@@ -1863,6 +1938,7 @@ def api_task_revert():
             except Exception as e:
                 return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
             invalidate_snapshot()
+            nudge_task_sync()
             _log_task_change({"change_id": cid, "kind": "revert", "op": rec.get("op"), "note_id": note_id,
                               "tid": rec.get("tid"), "old_fields": rec["new_fields"], "new_fields": rec["old_fields"]})
             return jsonify({"ok": True})
@@ -1880,6 +1956,7 @@ def api_task_revert():
             except Exception as e:
                 return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
             snapshot_set_body(note_id, new_body)
+            nudge_task_sync()
         _log_task_change({"change_id": cid, "kind": "revert", "op": rec.get("op"), "note_id": note_id,
                           "tid": rec.get("tid"), "old_line": rec["new_line"], "new_line": rec["old_line"]})
     return jsonify({"ok": True, **_line_view(rec["old_line"])})
@@ -2022,6 +2099,7 @@ def api_owners_apply():
             except Exception as e:
                 return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
             snapshot_set_body(note_id, cur)
+            nudge_task_sync()
             _log_owner_changes(data["plan_id"], note_id, pairs)
         plan["applied"].add(note_id)
     return jsonify({"ok": True, "changed": len(pairs), "skipped": skipped})
@@ -2121,6 +2199,7 @@ def _apply_merge_note(plan_id, plan, note_id):
             except Exception as e:
                 return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
             snapshot_set_body(note_id, new_body)
+            nudge_task_sync()
             _log_owner_changes(plan_id, note_id, pairs, force_kind="merge",
                                extra={"label": " & ".join(plan["froms"]) + " -> " + plan["to"]})
         plan["applied"].add(note_id)
@@ -2186,6 +2265,7 @@ def api_owners_undo():
             except Exception as e:
                 return jsonify({"ok": False, "error": f"Joplin update failed: {safe_err(e)}"}), 502
             snapshot_set_body(note_id, new_body)
+            nudge_task_sync()
         uid = f"undo-{secrets.token_hex(4)}"
         skipped_set = set(skipped)
         restored = [r for r in reversed(recs) if r["new_line"] not in skipped_set] if skipped else list(reversed(recs))

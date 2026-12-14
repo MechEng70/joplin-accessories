@@ -5,7 +5,8 @@
 # the image's "sync, sleep sync.interval, exit" service. s6 restarts it if it
 # ever exits.
 #
-#   every 5 s   look for the trigger file /shared/sync-now (Sync now button)
+#   every 5 s   look for the trigger file /shared/sync-now (Sync now button; Task Sync
+#               writes it too, with the text "tasksync", after a pass that wrote notes)
 #   every 15 s  one WebDAV PROPFIND (Depth: 0) on the sync folder; Nextcloud
 #               changes the folder ETag when anything inside it changes
 #   300 s       safety net: sync anyway if nothing else did (sync.interval)
@@ -15,6 +16,11 @@
 # this server's own uploads from someone else's change, so a sync whose ETag
 # moved between start and end gets one follow-up (at most 3 in a row); a
 # download-only sync leaves the ETag alone and never chains.
+#
+# Task Sync nudge: after a sync that fetched remote items (a desktop edit arrived), or a Sync now
+# request (reason manual), this loop creates /shared/tasksync-now so the 00 lists catch up. A sync
+# asked for by Task Sync itself (reason tasksync) uploads its notes and fetches nothing, so it does
+# not nudge back; one that did fetch items nudges, because those items are new to Task Sync.
 #
 # After every sync: /shared/last-sync.json (finished_at, reason, ok, fetched,
 # updated, counts, summary, error). Credentials come from the same config
@@ -35,6 +41,7 @@ ETAG_CMD=${SYNC_ETAG_CMD:-}            # tests only: command that prints an ETag
 
 ERROR_WORDS='(^|[^a-z])(error|failed)([^a-z]|$)'   # a sync output line that reports a failure
 TRIGGER="$SHARED/sync-now"
+NUDGE="$SHARED/tasksync-now"
 STATUS="$SHARED/last-sync.json"
 
 log() { printf '%s joplin sync: %s\n' "$(date +%T)" "$*"; }
@@ -137,10 +144,29 @@ run_sync() {  # reason
   [ "$ok" = false ] && [ -z "$err" ] && err="joplin sync exited with code $rc"
   write_status "$reason" "$ok" "$started" "$finished" "$out" "$err"
   log "finished ($reason, ok=$ok)"
+  nudge_task_sync "$reason" "$ok" "$out"
 }
 
-take_trigger() {  # true if a Sync now request was waiting (and is now consumed)
+# Ask Task Sync for a pass: after a successful sync that fetched remote items, or a Sync now request.
+nudge_task_sync() {  # reason ok out
+  local reason=$1 ok=$2 out=$3 fetched
+  [ "$ok" = true ] || return 0
+  fetched=$(grep -oE 'Fetched items: [0-9]+' <<<"$out" | tail -n1 | grep -oE '[0-9]+$')
+  if [ "${fetched:-0}" -gt 0 ] || [ "$reason" = manual ]; then
+    if [ -d "$SHARED" ] && [ -w "$SHARED" ] && : > "$NUDGE" 2>/dev/null; then
+      log "asked Task Sync for a pass ($reason, fetched ${fetched:-0})"
+    else
+      log "cannot write $NUDGE; the 00 lists update on Task Sync's timer"
+    fi
+  fi
+}
+
+TRIGGER_REASON=manual
+take_trigger() {  # true if a Sync now request was waiting (and is now consumed); sets TRIGGER_REASON
   [ -e "$TRIGGER" ] || return 1
+  # Task Sync's own request says so in the file; anything else is a person pressing Sync now.
+  TRIGGER_REASON=manual
+  if [ "$(head -c 16 "$TRIGGER" 2>/dev/null | head -n1)" = tasksync ]; then TRIGGER_REASON=tasksync; fi
   if ! rm -f "$TRIGGER" 2>/dev/null || [ -e "$TRIGGER" ]; then
     log "cannot remove $TRIGGER; ignoring it"
     return 1
@@ -160,7 +186,7 @@ sync_cycle() {  # reason: one sync plus any follow-ups for what arrived meanwhil
     [ -n "$after" ] && LAST_ETAG=$after
     SINCE=0
     if take_trigger; then
-      reason=manual
+      reason=$TRIGGER_REASON
       continue
     fi
     if [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ] && [ "$follow" -lt "$MAX_FOLLOWUPS" ]; then
@@ -186,7 +212,7 @@ while :; do
     exit 0
   fi
   if take_trigger; then
-    sync_cycle manual
+    sync_cycle "$TRIGGER_REASON"
     continue
   fi
   if [ "$SINCE" -ge "$SAFETY_TICKS" ]; then

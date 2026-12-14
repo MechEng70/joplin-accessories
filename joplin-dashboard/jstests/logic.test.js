@@ -2190,3 +2190,29 @@ test('kanban next pass: normal, missing, stale, failed run', () => {
   assert.equal(failed.last, 'Task Sync last ran 14:52 (failed: Joplin API timed out).');
   assert.equal(failed.fresh, true);
 });
+
+test('task lists line: updated, failed, nothing yet', () => {
+  const fmt = (iso) => iso.slice(11, 19);
+  assert.equal(L.taskListsLine(null, fmt), 'Lists: no update reported yet.');
+  const ok = { finished_at: '2026-12-14T12:27:25-05:00', reason: 'nudge', ok: true, notes_written: 3, error: null };
+  assert.equal(L.taskListsLine(ok, fmt), 'Lists updated 12:27:25 · nudge · 3 notes written');
+  assert.equal(L.taskListsLine({ ...ok, notes_written: 1, reason: 'manual' }, fmt), 'Lists updated 12:27:25 · manual · 1 note written');
+  assert.equal(L.taskListsLine({ ...ok, reason: 'weird' }, fmt), 'Lists updated 12:27:25 · timer · 3 notes written');
+  assert.equal(L.taskListsLine({ ...ok, ok: false, error: 'cannot reach Joplin' }, fmt), 'Lists update failed 12:27:25 · nudge · cannot reach Joplin');
+});
+
+test('task lists form check: bounds, whole numbers, trimmed text', () => {
+  const b = { interval_minutes: [1, 60], min_gap_seconds: [10, 600] };
+  const form = (o) => ({ interval_minutes: '5', nudge_enabled: true, min_gap_seconds: '30', ...o });
+  assert.deepEqual(L.taskListsCheck(form({}), b), { ok: true, settings: { interval_minutes: 5, nudge_enabled: true, min_gap_seconds: 30 } });
+  assert.deepEqual(L.taskListsCheck(form({ interval_minutes: ' 60 ', min_gap_seconds: '10', nudge_enabled: false }), b).settings,
+    { interval_minutes: 60, nudge_enabled: false, min_gap_seconds: 10 });
+  for (const bad of [{ interval_minutes: '0' }, { interval_minutes: '61' }, { interval_minutes: '' }, { interval_minutes: '2.5' }, { interval_minutes: 'abc' }, { interval_minutes: '-1' }]) {
+    const r = L.taskListsCheck(form(bad), b);
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    assert.match(r.error, /Interval/);
+  }
+  for (const bad of [{ min_gap_seconds: '9' }, { min_gap_seconds: '601' }, { min_gap_seconds: '' }]) {
+    assert.match(L.taskListsCheck(form(bad), b).error, /Minimum gap/);
+  }
+});

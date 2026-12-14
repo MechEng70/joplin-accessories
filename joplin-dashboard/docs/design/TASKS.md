@@ -31,3 +31,9 @@ Read `TECH-DESIGN.md` section J first. One commit per task (`T<n>: ...`), `./che
 | T26 | Settings > Calendar row and sheet | Status, test, save, remove work against the stub; phone header test passes |
 | T27 | Kanban sheet next-pass line and the Save note (`Logic.kanbanPassLines`) | Tests: normal, missing, stale |
 | T28 | Docs (README, DEPLOY v2.4.2 notes, `.env.example`, ROADMAP), Dockerfile copies `calendar_feed.py`, ignore rules for `secrets/`, root `./check.sh`, tag `v2.4.2` | Check green; deploy prepared to the rsync stop |
+
+# Tasks, v2.5.0
+
+| ID | Task | Done when |
+|---|---|---|
+| T29 | Task lists follow a change: Task Sync timing from `/shared/tasksync-settings.json` (re-read every loop), nudge trigger `/shared/tasksync-now` with minimum gap, dashboard writes the trigger after task writes, headless loop nudges after fetched items and Sync now, no ping-pong, `last-tasksync.json`, Settings > Task lists with Update lists now | Tests: settings bounds and live re-read, nudge with gap, collapse, no ping-pong, settings round trip; root `./check.sh` green; deployed |
