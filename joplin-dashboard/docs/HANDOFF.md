@@ -62,6 +62,39 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.6.0, 2026-12-14)
+
+T30, commit `d2cc185`, annotated tag `v2.6.0` (pushed with `main`). Root `./check.sh` green before the tag (dashboard 484
+Python + 226 node tests incl. Chrome, Task Sync 250, headless 25, Semgrep, Snyk 0 high in both requirement files, Snyk Code
+gate passed). Dashboard only; Task Sync and headless untouched.
+
+- **Live:** `joplin-dashboard:local` = `75bc9f84b9cb`, v2.6.0 `d2cc185`, built 15:00 -05:00. Healthy within seconds. PyJWT
+  2.15.1, cryptography 51.0.1 in the image.
+- **Rollback image:** `joplin-dashboard:prev` = `a0b14683b854` (v2.5.0). The older `:prev` `275efcd10a07` (v2.4.2) lost its
+  tag and is no longer a rollback target (`docker image prune` can take it). Rollback:
+  `docker tag joplin-dashboard:prev joplin-dashboard:local && /srv/appdata/deploy/run-joplin-dashboard.sh` (the old image
+  ignores the new variables; Access visitors are then read-only).
+- **Env file:** appended `CF_ACCESS_ENABLED=true`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` to
+  `/srv/appdata/deploy/joplin-dashboard.env` (still 600 plex); only names were listed. The run script already passes it
+  with `--env-file`.
+- **Backups:** `/srv/appdata/joplin-dashboard.bak-20261214-200031-pre-v2.6.0` (data folder; no `secrets/` there, the calendar
+  comes from the env file) and `/srv/appdata/deploy/joplin-dashboard.env.bak-20261214-200031` (600). Remove both on or
+  after 2026-12-28, with the v2.5.0 leftovers and `joplin-dashboard:prev`.
+- **Checked by Claude:** `/api/version` v2.6.0 `d2cc185` on the LAN and dash.glithero.icu; `/api/summary` same six fields;
+  spoofed `Cf-Access-Jwt-Assertion` (garbage, and an `alg: none` token claiming jason@medtechcto.com) gives
+  `can_write: false`, `access: null`, logged as `Cloudflare Access login rejected: malformed token` / `wrong algorithm`;
+  `POST /api/settings` with a spoofed header 403; in the container the verifier is on (issuer
+  `https://glithero.cloudflareaccess.com`, AUD `29c37b48...`) and loads 2 keys from the certs URL; no traceback, no `key=` in
+  the log; dashboard.medtechcto.com without a login redirects to the Access login.
+- **Still to do (Jason, Firefox on dashboard.medtechcto.com):** no READ-ONLY badge; Settings > Edit access "Logged in" with
+  "Signed in as jason@medtechcto.com (Google via Cloudflare Access)" and Sign out; a ZZ test task done + Undo saves (this also
+  proves the tunnel keeps the Host header, which the same-origin check needs); Sign out ends the Access session;
+  dash.glithero.icu and the LAN unchanged (key login, no Sign out).
+- **Found, not changed:** `/srv/appdata/joplin-dashboard.env` (an older copy outside `deploy/`, dated Dec 11) and its
+  `.bak-20261210` are mode 777/775, so any user on the server can read the secrets in them; the data folders
+  `/srv/appdata/joplin-dashboard*` are 777. Not used by the run script. Jason to decide: delete the stray env files or
+  `chmod 600` them.
+
 ## v2.6.0 (2026-12-14): Cloudflare Access login (T30)
 
 - dashboard.medtechcto.com (Cloudflare Tunnel + Access, Google) counts as logged in: `cf_access.py` checks the
