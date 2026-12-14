@@ -1,6 +1,6 @@
 # Deploy Task Sync to the media server
 
-Phase 1 of `docs/ROADMAP.md`. **Deployed 2026-12-11** (record: `joplin-dashboard/docs/HANDOFF.md`, "Deploy record
+Phase 1 of `docs/ROADMAP.md`. **Server layout changed in December 2026: see "Server layout" at the top of `joplin-dashboard/docs/DEPLOY.md` (paths under `/srv/appdata`, run scripts in `/srv/appdata/deploy/`, network `joplin_default`); the paths and `docker run` lines below are the original ones.** **Deployed 2026-12-11** (record: `joplin-dashboard/docs/HANDOFF.md`, "Deploy record
 (v2.4.0 + Task Sync on the server, then v2.4.1)"). Jason runs each step after review; Claude Code may run them with
 Jason watching and stops before section 7 (starting the loop). Design: `docs/design/TASK-SYNC-SERVER.md`.
 
@@ -13,9 +13,9 @@ gets a new Settings panel, Kanban configuration, that decides which notebooks ge
 | Source of truth | Laptop: `~/Documents/git/joplin-accessories` (`joplin-task-sync/`, `joplin_common/`) |
 | Code on the server | `/home/plex/apps/joplin-accessories/` on 172.16.5.250 (user `plex`), the same mirror the dashboard builds from |
 | Container | `joplin-task-sync`, image `joplin-task-sync:local`, Docker network `joplin`, no ports |
-| Secrets (env file) | `/home/plex/media/configs/joplin-task-sync.env` (server only): `JOPLIN_TOKEN`, the headless Joplin token |
-| State, config, logs (`/data`) | `/home/plex/media/configs/joplin-task-sync/` (owner uid 10001, mode 700) |
-| Shared folder (`/shared`) | `/home/plex/media/configs/joplin-shared` (already there for Sync now): `task-sync-views.json`, `task-sync-status.json` |
+| Secrets (env file) | `/srv/appdata/deploy/joplin-task-sync.env` (server only): `JOPLIN_TOKEN`, the headless Joplin token |
+| State, config, logs (`/data`) | `/srv/appdata/joplin-task-sync/` (owner uid 10001, mode 700) |
+| Shared folder (`/shared`) | `/srv/appdata/joplin-shared` (already there for Sync now): `task-sync-views.json`, `task-sync-status.json` |
 | Laptop copy (rollback) | `~/Applications/MeetingGui/joplin_task_sync.py`, data in `~/.local/share/joplin-task-sync/` |
 
 ## Environment variables
@@ -73,9 +73,9 @@ Stop the container first so the SQLite copy is consistent. The dashboard shows "
 ```bash
 ssh plex@172.16.5.250
 docker stop joplin
-cp -a /home/plex/media/configs/joplin-headless/data /home/plex/media/configs/joplin-headless/data.bak-$(date +%Y%m%d-%H%M%S)
+cp -a /srv/appdata/joplin-headless/data /srv/appdata/joplin-headless/data.bak-$(date +%Y%m%d-%H%M%S)
 docker start joplin
-ls -la /home/plex/media/configs/joplin-headless/ | grep data.bak
+ls -la /srv/appdata/joplin-headless/ | grep data.bak
 ```
 
 ## 2. Stop the laptop timer (cutover; laptop)
@@ -96,17 +96,17 @@ The container runs as uid 10001 (like the dashboard), so its data folder belongs
 them.
 
 ```bash
-sudo install -d -m 700 -o 10001 -g 10001 /home/plex/media/configs/joplin-task-sync
-ls -ld /home/plex/media/configs/joplin-shared        # drwxrws--- plex 10001 (from the Sync now deploy)
+sudo install -d -m 700 -o 10001 -g 10001 /srv/appdata/joplin-task-sync
+ls -ld /srv/appdata/joplin-shared        # drwxrws--- plex 10001 (from the Sync now deploy)
 ```
 
 Env file: copy the token line from the dashboard's env file without printing it.
 
 ```bash
 umask 077
-grep '^JOPLIN_TOKEN=' /home/plex/media/configs/joplin-dashboard.env > /home/plex/media/configs/joplin-task-sync.env
-chmod 600 /home/plex/media/configs/joplin-task-sync.env
-grep -c '^JOPLIN_TOKEN=.' /home/plex/media/configs/joplin-task-sync.env      # 1
+grep '^JOPLIN_TOKEN=' /srv/appdata/deploy/joplin-dashboard.env > /srv/appdata/deploy/joplin-task-sync.env
+chmod 600 /srv/appdata/deploy/joplin-task-sync.env
+grep -c '^JOPLIN_TOKEN=.' /srv/appdata/deploy/joplin-task-sync.env      # 1
 ```
 
 ## 4. Copy state.json and config.json to `/data` (laptop, then server)
@@ -120,9 +120,9 @@ jq '.base_version, (.tasks | length)' ~/.local/share/joplin-task-sync/state.json
 scp ~/.local/share/joplin-task-sync/state.json ~/.local/share/joplin-task-sync/config.json \
     ~/.local/share/joplin-task-sync/conflicts.log plex@172.16.5.250:/tmp/
 # server (sudo: Jason)
-cd /tmp && sudo install -m 600 -o 10001 -g 10001 state.json config.json conflicts.log /home/plex/media/configs/joplin-task-sync/
+cd /tmp && sudo install -m 600 -o 10001 -g 10001 state.json config.json conflicts.log /srv/appdata/joplin-task-sync/
 rm /tmp/state.json /tmp/config.json /tmp/conflicts.log
-sudo ls -la /home/plex/media/configs/joplin-task-sync/
+sudo ls -la /srv/appdata/joplin-task-sync/
 ```
 
 `state.json` holds note ids and task text, no secrets. Do not copy `backups/` or `sync.log`.
@@ -154,10 +154,10 @@ Then run it without `-n`.
 docker build -t joplin-task-sync:local -f /home/plex/apps/joplin-accessories/joplin-task-sync/Dockerfile \
   /home/plex/apps/joplin-accessories
 docker run --rm --entrypoint python joplin-task-sync:local -c "import joplin_task_sync, joplin_common.views" && echo import-ok
-docker run --rm --network joplin \
-  --env-file /home/plex/media/configs/joplin-task-sync.env \
-  -v /home/plex/media/configs/joplin-task-sync:/data \
-  -v /home/plex/media/configs/joplin-shared:/shared \
+docker run --rm --network joplin_default \
+  --env-file /srv/appdata/deploy/joplin-task-sync.env \
+  -v /srv/appdata/joplin-task-sync:/data \
+  -v /srv/appdata/joplin-shared:/shared \
   joplin-task-sync:local python joplin_task_sync.py --once --dry-run > ~/task-sync-dryrun-$(date +%Y%m%d-%H%M).txt 2>&1
 less ~/task-sync-dryrun-*.txt
 ```
@@ -181,11 +181,11 @@ Stop and ask if anything else shows up.
 ```bash
 docker run -d --name joplin-task-sync \
   --restart unless-stopped \
-  --network joplin \
+  --network joplin_default \
   --stop-timeout 120 \
-  --env-file /home/plex/media/configs/joplin-task-sync.env \
-  -v /home/plex/media/configs/joplin-task-sync:/data \
-  -v /home/plex/media/configs/joplin-shared:/shared \
+  --env-file /srv/appdata/deploy/joplin-task-sync.env \
+  -v /srv/appdata/joplin-task-sync:/data \
+  -v /srv/appdata/joplin-shared:/shared \
   joplin-task-sync:local
 docker logs -f joplin-task-sync        # Ctrl+C after "Sync complete." and "State saved."
 ```
@@ -238,8 +238,8 @@ cp joplin_common/*.py ~/Applications/MeetingGui/joplin_common/
 Bring the server's state and views back so bases and routing are current (sudo on the server: Jason):
 
 ```bash
-ssh plex@172.16.5.250 'sudo cat /home/plex/media/configs/joplin-task-sync/state.json' > ~/.local/share/joplin-task-sync/state.json
-ssh plex@172.16.5.250 'sudo cat /home/plex/media/configs/joplin-shared/task-sync-views.json' > ~/.local/share/joplin-task-sync/task-sync-views.json
+ssh plex@172.16.5.250 'sudo cat /srv/appdata/joplin-task-sync/state.json' > ~/.local/share/joplin-task-sync/state.json
+ssh plex@172.16.5.250 'sudo cat /srv/appdata/joplin-shared/task-sync-views.json' > ~/.local/share/joplin-task-sync/task-sync-views.json
 chmod 600 ~/.local/share/joplin-task-sync/state.json ~/.local/share/joplin-task-sync/task-sync-views.json
 python3 ~/Applications/MeetingGui/joplin_task_sync.py --once --dry-run | less      # read it
 systemctl --user enable --now joplin-task-sync.timer

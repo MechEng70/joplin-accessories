@@ -7,9 +7,29 @@ after review. The live site is `https://dash.glithero.icu` (container `joplin-da
 |---|---|
 | Source of truth | Laptop: `~/Documents/git/joplin-accessories/joplin-dashboard` (branch `redesign`, merged to `main` first) |
 | Code on the server | `/home/plex/apps/joplin-accessories/` on 172.16.5.250 (user `plex`): a copy of the repo's `joplin-dashboard/`, `joplin-task-sync/`, `joplin_common/` and `.dockerignore`. The build context is that folder (since v2.4.0; before, `/home/plex/apps/JoplinDashboard`, now unused) |
-| Secrets (env file) | `/home/plex/media/configs/joplin-dashboard.env` (server only, never in the repo or the rsync) |
-| Settings and data (`/data`) | `/home/plex/media/configs/joplin-dashboard/` |
+| Secrets (env file) | `/srv/appdata/deploy/joplin-dashboard.env` (server only, never in the repo or the rsync) |
+| Settings and data (`/data`) | `/srv/appdata/joplin-dashboard/` |
 | Depends on the dashboard | Home Assistant `sensor.joplin_dashboard_summary` reads `/api/summary` |
+
+## Server layout (since the December 2026 move to the new Proxmox host)
+
+Applies to every section below. Older notes that mention `/home/plex/media/configs/...` mean the paths here.
+
+| What | Where (server `media-server`, 172.16.5.250, user `plex`) |
+|---|---|
+| Code mirror (build context) | `/home/plex/apps/joplin-accessories/` (rsync, step 1; needs `rsync` installed on the server) |
+| App data | `/srv/appdata/joplin-dashboard` (dashboard `/data`), `/srv/appdata/joplin-task-sync` (Task Sync `/data`, owner uid 10001, mode 700, needs sudo to read), `/srv/appdata/joplin-headless` (database, `joplin-config.json`, `joplin-sync-run`), `/srv/appdata/joplin-shared` (`/shared`: owner `plex`, group 10001, mode 2770) |
+| Run scripts and env files | `/srv/appdata/deploy/run-joplin-dashboard.sh`, `run-joplin-task-sync.sh`, `run-joplin-headless.sh` (mode 700) and `<name>.env` (mode 600, names only: dashboard `DASHBOARD_KEY GCAL_ICAL_URL JOPLIN_TOKEN JOPLIN_URL`, Task Sync `JOPLIN_TOKEN`, headless `TZ`). Rebuilt from `docker inspect` on 2026-12-14. Never print an env file |
+| Docker network | `joplin_default` (not `joplin`; the container names `joplin`, `joplin-dashboard`, `joplin-task-sync` still resolve) |
+| Backups | `~/Backups/joplin-<date>-pre-<tag>.tgz`, made with sudo by Jason: `docker stop joplin-task-sync joplin`, `sudo tar -czf ... -C /srv/appdata joplin-shared joplin-dashboard joplin-task-sync joplin-headless deploy`, `docker start joplin joplin-task-sync`, `chown`/`chmod 600` to `plex` |
+
+Deploy order for a release that touches all three: tag every running image as `:prev`
+(`docker tag $(docker image inspect X:local --format '{{.Id}}') X:prev`), back up, rsync (step 1), then one container at a time
+with a health and log check between them: dashboard, Task Sync, headless last. To swap a container: build, then run its script
+(`/srv/appdata/deploy/run-<name>.sh` removes and recreates it from the same image tag). For Task Sync run
+`docker stop -t 120 joplin-task-sync` first so a running pass finishes (the script's `docker rm -f` would kill it). Headless:
+copy `headless-joplin/joplin-sync-run` over `/srv/appdata/joplin-headless/joplin-sync-run` (keep a `.bak-<date>`), `docker stop -t 60 joplin`,
+run the script; no image rebuild. Rollback of a container: edit nothing, `docker tag X:prev X:local`, run its script.
 
 ## Environment variables (server env file)
 
@@ -70,7 +90,7 @@ hidden in code or in the env file alone. The template is `.env.example`.
 Before step 3, check what the server env file sets (it overrides the default):
 
 ```bash
-ssh plex@172.16.5.250 "grep '^EXCLUDED_NOTEBOOKS=' /home/plex/media/configs/joplin-dashboard.env || echo not-set"
+ssh plex@172.16.5.250 "grep '^EXCLUDED_NOTEBOOKS=' /srv/appdata/deploy/joplin-dashboard.env || echo not-set"
 ```
 
 Expect `EXCLUDED_NOTEBOOKS=Trash` (set on purpose since 2026-12-10, same as the default) or `not-set`. If it lists
@@ -84,7 +104,7 @@ Extra smoke checks (after section 4):
       colors and switches equal the step 0 backup (replace `<stamp>`):
 
       ```bash
-      ssh plex@172.16.5.250 "python3 -c \"import json; d='/home/plex/media/configs/joplin-dashboard'; n=json.load(open(d+'/settings.json')); o=json.load(open(d+'.bak-<stamp>/settings.json')); print(len(n['subnotebooks']), n['notebooks']==o['notebooks'])\""
+      ssh plex@172.16.5.250 "python3 -c \"import json; d='/srv/appdata/joplin-dashboard'; n=json.load(open(d+'/settings.json')); o=json.load(open(d+'.bak-<stamp>/settings.json')); print(len(n['subnotebooks']), n['notebooks']==o['notebooks'])\""
       ```
 - [ ] Turn one ZZ Test sub-notebook off (create one under ZZ Test if there is none): its tasks leave Today, Board and
       Tasks after Done; turn it back on and they return.
@@ -122,7 +142,7 @@ Extra smoke checks (after section 4):
       entry, it has a sub entry, and the calendar keywords are unchanged:
 
       ```bash
-      ssh plex@172.16.5.250 "python3 -c \"import json; d='/home/plex/media/configs/joplin-dashboard'; n=json.load(open(d+'/settings.json')); o=json.load(open(d+'.bak-<stamp>/settings.json')); p='dc84066f7d0843298044e3b9727a7c10'; print(p in n['notebooks'], p in n.get('subnotebooks', {}), n.get('calendar_keywords')==o.get('calendar_keywords'))\""
+      ssh plex@172.16.5.250 "python3 -c \"import json; d='/srv/appdata/joplin-dashboard'; n=json.load(open(d+'/settings.json')); o=json.load(open(d+'.bak-<stamp>/settings.json')); p='dc84066f7d0843298044e3b9727a7c10'; print(p in n['notebooks'], p in n.get('subnotebooks', {}), n.get('calendar_keywords')==o.get('calendar_keywords'))\""
       ```
 - [ ] Every root with sub-notebooks starts collapsed with an arrow and a line like "12 sub-notebooks, 7 off" that
       matches the switches when opened. Roots with none have no arrow.
@@ -210,7 +230,7 @@ Dashboard only. Task Sync and `joplin_common/` are not changed (the Task Sync co
   run as `plex` cannot read it. Once a link has been saved, step 0 prints `cp: cannot open .../secrets/calendar.json
   for reading: Permission denied` (or cannot access the folder) and exits non-zero; every other file is still copied.
   That is expected: the link is not in the backup (paste it again from Google Calendar if ever needed). Check the
-  rest of the backup with `ls -la` as usual. Note: `/home/plex/media/configs/joplin-dashboard` itself is mode 777
+  rest of the backup with `ls -la` as usual. Note: `/srv/appdata/joplin-dashboard` itself is mode 777
   (since before v2.4.2); `secrets/` is the only part that is private.
 - **Guards on Test link and Save:** https only, host `calendar.google.com` only (`calendar_feed.ALLOWED_HOSTS`),
   10 s, 20 MB, no redirect to another host, 5 tests a minute. The main feed download now has the same 20 MB cap and
@@ -302,10 +322,10 @@ to 4 below plus the one extra `-v` line, then part C.
 
 | What | Where |
 |---|---|
-| Sync loop script | Repo `headless-joplin/joplin-sync-run`; server `/home/plex/media/configs/joplin-headless/joplin-sync-run` |
-| Shared folder | Server `/home/plex/media/configs/joplin-shared`, mounted at `/shared` in both containers |
+| Sync loop script | Repo `headless-joplin/joplin-sync-run`; server `/srv/appdata/joplin-headless/joplin-sync-run` |
+| Shared folder | Server `/srv/appdata/joplin-shared`, mounted at `/shared` in both containers |
 | Files in it | `sync-now` (the dashboard writes it, the loop deletes it), `last-sync.json` (the loop writes it after every sync) |
-| Headless DB | `/home/plex/media/configs/joplin-headless/data/database.sqlite` (back it up first, A3) |
+| Headless DB | `/srv/appdata/joplin-headless/data/database.sqlite` (back it up first, A3) |
 
 How it works: the loop replaces the image's `joplin-sync` service by a read-only bind mount over
 `/etc/s6-overlay/s6-rc.d/joplin-sync/run`, so the upstream repo and `build.sh` stay untouched and an image rebuild keeps
@@ -328,11 +348,11 @@ joplin container) with group 10001 (the dashboard's `app` user), mode 2770, so b
 nobody else can.
 
 ```bash
-scp ~/Documents/git/joplin-accessories/headless-joplin/joplin-sync-run plex@172.16.5.250:/home/plex/media/configs/joplin-headless/joplin-sync-run
+scp ~/Documents/git/joplin-accessories/headless-joplin/joplin-sync-run plex@172.16.5.250:/srv/appdata/joplin-headless/joplin-sync-run
 ssh plex@172.16.5.250
-chmod 755 /home/plex/media/configs/joplin-headless/joplin-sync-run
-sudo install -d -m 2770 -o plex -g 10001 /home/plex/media/configs/joplin-shared
-ls -ld /home/plex/media/configs/joplin-shared        # drwxrws--- plex 10001
+chmod 755 /srv/appdata/joplin-headless/joplin-sync-run
+sudo install -d -m 2770 -o plex -g 10001 /srv/appdata/joplin-shared
+ls -ld /srv/appdata/joplin-shared        # drwxrws--- plex 10001
 ```
 
 A3. Record the current container and back up the DB. Stop the container first so the SQLite copy is consistent.
@@ -340,8 +360,8 @@ A3. Record the current container and back up the DB. Stop the container first so
 ```bash
 docker inspect joplin > ~/joplin-inspect-$(date +%Y%m%d).json && chmod 600 ~/joplin-inspect-$(date +%Y%m%d).json
 docker stop joplin
-cp -a /home/plex/media/configs/joplin-headless/data /home/plex/media/configs/joplin-headless/data.bak-$(date +%Y%m%d-%H%M%S)
-ls -la /home/plex/media/configs/joplin-headless/ | grep data.bak
+cp -a /srv/appdata/joplin-headless/data /srv/appdata/joplin-headless/data.bak-$(date +%Y%m%d-%H%M%S)
+ls -la /srv/appdata/joplin-headless/ | grep data.bak
 ```
 
 A4. Keep the old container for rollback and start the new one with the same settings plus two mounts. The name must stay
@@ -352,12 +372,12 @@ docker rename joplin joplin-old
 docker update --restart no joplin-old
 docker run -d --name joplin \
   --restart unless-stopped \
-  --network joplin \
+  --network joplin_default \
   -e TZ=America/New_York \
-  -v /home/plex/media/configs/joplin-headless/data:/home/node/.config/joplin \
-  -v /home/plex/media/configs/joplin-headless/joplin-config.json:/run/secrets/joplin-config.json:ro \
-  -v /home/plex/media/configs/joplin-headless/joplin-sync-run:/etc/s6-overlay/s6-rc.d/joplin-sync/run:ro \
-  -v /home/plex/media/configs/joplin-shared:/shared \
+  -v /srv/appdata/joplin-headless/data:/home/node/.config/joplin \
+  -v /srv/appdata/joplin-headless/joplin-config.json:/run/secrets/joplin-config.json:ro \
+  -v /srv/appdata/joplin-headless/joplin-sync-run:/etc/s6-overlay/s6-rc.d/joplin-sync/run:ro \
+  -v /srv/appdata/joplin-shared:/shared \
   headless-joplin:local
 ```
 
@@ -368,7 +388,7 @@ diff <(docker inspect joplin-old --format '{{json .Config.Env}} {{.HostConfig.Re
      <(docker inspect joplin     --format '{{json .Config.Env}} {{.HostConfig.RestartPolicy.Name}} {{json .HostConfig.NetworkMode}} {{json .Config.Entrypoint}} {{json .Config.Cmd}}') && echo same-settings
 docker inspect joplin --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} ({{if .RW}}rw{{else}}ro{{end}}){{"\n"}}{{end}}'
 sleep 20; docker logs --tail 20 joplin 2>&1 | grep -av 'Request:'
-cat /home/plex/media/configs/joplin-shared/last-sync.json
+cat /srv/appdata/joplin-shared/last-sync.json
 ```
 
 Expect `same-settings`, four mounts, a log line `joplin sync: change-triggered sync: trigger every 5s, ETag every 3x5s,
@@ -406,7 +426,7 @@ No new environment variables (`SHARED_DIR` defaults to `/shared`).
 - [ ] `curl -s https://dash.glithero.icu/api/sync-status` returns `available: true` and the same time as the header.
 - [ ] Optional amber check: `docker stop joplin`, wait 11 minutes, the header text turns amber with a dot; `docker start joplin`
       and it turns normal after the startup sync (within about 30 s).
-- [ ] No credentials in the logs: `P=$(jq -r '."sync.5.password"' /home/plex/media/configs/joplin-headless/joplin-config.json); docker logs joplin 2>&1 | grep -acF "$P"; unset P` prints 0.
+- [ ] No credentials in the logs: `P=$(jq -r '."sync.5.password"' /srv/appdata/joplin-headless/joplin-config.json); docker logs joplin 2>&1 | grep -acF "$P"; unset P` prints 0.
 
 ### D. Rollback
 
@@ -418,7 +438,7 @@ docker rename joplin-old joplin
 docker update --restart unless-stopped joplin
 docker start joplin
 # Only if the DB is damaged (replace <stamp> with the A3 backup's name):
-#   cd /home/plex/media/configs/joplin-headless && docker stop joplin && mv data data.broken && cp -a data.bak-<stamp> data && docker start joplin
+#   cd /srv/appdata/joplin-headless && docker stop joplin && mv data data.broken && cp -a data.bak-<stamp> data && docker start joplin
 ```
 
 Dashboard: section 5 as usual. The old image ignores `/shared`, and the new image without the shared folder simply
@@ -443,7 +463,7 @@ bakes both into the image; the server copy has no git. Without a tag the page wo
 Back up the live settings first (server):
 
 ```bash
-ssh plex@172.16.5.250 'cp -a /home/plex/media/configs/joplin-dashboard /home/plex/media/configs/joplin-dashboard.bak-$(date +%Y%m%d)'
+ssh plex@172.16.5.250 'cp -a /srv/appdata/joplin-dashboard /srv/appdata/joplin-dashboard.bak-$(date +%Y%m%d)'
 ```
 
 ## 1. Copy the code (laptop)
@@ -502,15 +522,7 @@ docker build -t joplin-dashboard:local -f /home/plex/apps/joplin-accessories/jop
   /home/plex/apps/joplin-accessories
 docker run --rm --entrypoint python joplin-dashboard:local -c "import joplin_dashboard, joplin_common.task_parser, joplin_common.views" && echo import-ok   # stop here if this fails
 docker run --rm --entrypoint cat joplin-dashboard:local version.json; echo   # must show <TAG> and <COMMIT>
-docker rm -f joplin-dashboard
-docker run -d --name joplin-dashboard \
-  --restart unless-stopped \
-  --network joplin \
-  --env-file /home/plex/media/configs/joplin-dashboard.env \
-  -v /home/plex/media/configs/joplin-dashboard:/data \
-  -v /home/plex/media/configs/joplin-shared:/shared \
-  -p 5050:5050 \
-  joplin-dashboard:local
+/srv/appdata/deploy/run-joplin-dashboard.sh      # removes and recreates the container from joplin-dashboard:local
 docker logs --tail 30 joplin-dashboard
 docker ps --filter name=joplin-dashboard --format '{{.Status}}'     # "healthy" after about a minute
 ```
@@ -558,16 +570,13 @@ Phone over Tailscale (Android Chrome), after closing the old tab or clearing sit
 ## 5. Rollback (server), if anything is wrong
 
 ```bash
-docker rm -f joplin-dashboard
-docker run -d --name joplin-dashboard --restart unless-stopped --network joplin \
-  --env-file /home/plex/media/configs/joplin-dashboard.env \
-  -v /home/plex/media/configs/joplin-dashboard:/data -v /home/plex/media/configs/joplin-shared:/shared -p 5050:5050 \
-  joplin-dashboard:prev
+docker tag joplin-dashboard:prev joplin-dashboard:local
+/srv/appdata/deploy/run-joplin-dashboard.sh
 docker logs --tail 30 joplin-dashboard
 ```
 
 Data: the new version only adds files to `/data` and never rewrites old keys in `settings.json`, so the old image reads it fine.
-If you need to undo a settings change anyway, restore `/home/plex/media/configs/joplin-dashboard.bak-<date>`.
+If you need to undo a settings change anyway, restore `/srv/appdata/joplin-dashboard.bak-<date>`.
 Browsers keep their own prefs; the old version ignores the new ones.
 
 ## 6. After the swap

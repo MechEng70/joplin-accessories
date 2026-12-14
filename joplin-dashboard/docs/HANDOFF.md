@@ -62,6 +62,46 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.5.0, 2026-12-14)
+
+T29, commit `2c7f886`, annotated tag `v2.5.0` (pushed with `main`). Root `./check.sh` green before the tag (Semgrep, Snyk 0 open
+high, all unit and Chrome tests). Run with Jason watching; he ran the sudo backup. Server layout is now `/srv/appdata`
+(see the "Server layout" section of `docs/DEPLOY.md`): the old paths in earlier records no longer exist.
+
+- **Live, in order (each checked healthy, logs read, before the next):**
+  1. `joplin-dashboard:local` = `a0b14683b854`, v2.5.0 `2c7f886` (built 13:35 -05:00). Healthy in under a minute.
+  2. `joplin-task-sync:local` = `7477aa1ca1fb`. Stopped with `docker stop -t 120` first. First pass (timer) 13:36:49, then
+     nudge passes 30 s apart while Jason was editing tasks (they match his dashboard writes). Healthy.
+  3. `joplin` (headless) container recreated with the new `joplin-sync-run`; image unchanged `headless-joplin:local` =
+     `78d9d64c61c2`. Startup sync ok 13:38:33, healthy.
+- **Rollback images (`:prev`, tagged before any rebuild):** `joplin-dashboard:prev` = `275efcd10a07`,
+  `joplin-task-sync:prev` = `bff0e3de411b`, `headless-joplin:prev` = `78d9d64c61c2` (same as local; the headless change is the
+  script). Old script: `/srv/appdata/joplin-headless/joplin-sync-run.bak-20261214`. To roll back one container:
+  `docker tag X:prev X:local` and run `/srv/appdata/deploy/run-<name>.sh` (headless: copy the `.bak` script back first).
+  The old Task Sync image runs every 15 min and ignores the new files.
+- **Backup:** `~/Backups/joplin-20261214-pre-v2.5.0.tgz` on the server, mode 600, 99,977,331 bytes, holds `joplin-shared`,
+  `joplin-dashboard`, `joplin-task-sync`, `joplin-headless` and `deploy`. Remove on or after 2026-12-28 together with the
+  `:prev` images once v2.5.0 has been used for a while, and `joplin-sync-run.bak-20261214`.
+- **Run scripts:** rebuilt read-only from `docker inspect` into `/srv/appdata/deploy/run-*.sh` (700) and `*.env` (600); only
+  variable names were shown. Differences from the old docs: network `joplin_default`; Task Sync has no `--stop-timeout`
+  (use `docker stop -t 120` before the script); headless also mounts the named volume `joplin_sync` at `/sync`.
+- **Checked by Claude:** `/api/version` v2.5.0 `2c7f886`; `/api/summary` intact; `GET /api/task-sync/lists` and
+  `POST /api/task-sync/update-now` without the key 403; `/shared` holds `last-tasksync.json` (reason nudge, ok);
+  no traceback or `login?key=` in the dashboard log; no stuck `tasksync-now` or `sync-now`; no ping-pong seen (passes
+  followed real edits only). Not yet seen: a headless sync that fetched items causing a nudge (needs a desktop edit).
+- **Still to do (Jason, browser):** Settings > Task lists shows "Lists updated HH:MM:SS . reason . N notes written";
+  Update lists now gives a `manual` pass within a minute; save interval 3 and see passes 3 minutes apart; mark a ZZ test
+  task done and see the 00 - Task List follow in about 40 s; edit a task in desktop Joplin and see the lists follow after
+  the headless sync (`docker logs joplin | grep "asked Task Sync"`); phone check of the new sheet.
+- **Known:** the first Task Sync pass after the restart re-matched a few tasks and rewrote 3 notes; Jason was editing at the
+  time, so that is not a loop. If passes ever repeat with nobody editing, look at `docker logs joplin-task-sync` for `Pass (nudge)`.
+
+## v2.5.0 (2026-12-14): task lists follow a change (deployed 2026-12-14)
+
+- Task Sync timing from `/shared/tasksync-settings.json` (interval 5 min default, nudge on, 30 s gap), re-read every 5 s;
+  nudge trigger `/shared/tasksync-now`; dashboard and headless loop write it; `last-tasksync.json`; Settings > Task lists.
+  Details: `docs/DEPLOY.md` "v2.5.0 notes".
+
 ## Deploy record (v2.4.2, 2026-12-11)
 
 - **Live:** `joplin-dashboard:local` = `fd3bf21f799f`, v2.4.2 `f3d3286` (built 2026-12-11 11:24 -05:00), started
