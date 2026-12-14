@@ -19,7 +19,7 @@ Applies to every section below. Older notes that mention `/home/plex/media/confi
 |---|---|
 | Code mirror (build context) | `/home/plex/apps/joplin-accessories/` (rsync, step 1; needs `rsync` installed on the server) |
 | App data | `/srv/appdata/joplin-dashboard` (dashboard `/data`), `/srv/appdata/joplin-task-sync` (Task Sync `/data`, owner uid 10001, mode 700, needs sudo to read), `/srv/appdata/joplin-headless` (database, `joplin-config.json`, `joplin-sync-run`), `/srv/appdata/joplin-shared` (`/shared`: owner `plex`, group 10001, mode 2770) |
-| Run scripts and env files | `/srv/appdata/deploy/run-joplin-dashboard.sh`, `run-joplin-task-sync.sh`, `run-joplin-headless.sh` (mode 700) and `<name>.env` (mode 600, names only: dashboard `DASHBOARD_KEY GCAL_ICAL_URL JOPLIN_TOKEN JOPLIN_URL`, Task Sync `JOPLIN_TOKEN`, headless `TZ`). Rebuilt from `docker inspect` on 2026-12-14. Never print an env file |
+| Run scripts and env files | `/srv/appdata/deploy/run-joplin-dashboard.sh`, `run-joplin-task-sync.sh`, `run-joplin-headless.sh` (mode 700) and `<name>.env` (mode 600, names only: dashboard `DASHBOARD_KEY GCAL_ICAL_URL JOPLIN_TOKEN JOPLIN_URL CF_ACCESS_ENABLED CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD` (the last three since v2.6.0), Task Sync `JOPLIN_TOKEN`, headless `TZ`). Rebuilt from `docker inspect` on 2026-12-14. Never print an env file |
 | Docker network | `joplin_default` (not `joplin`; the container names `joplin`, `joplin-dashboard`, `joplin-task-sync` still resolve) |
 | Backups | `~/Backups/joplin-<date>-pre-<tag>.tgz`, made with sudo by Jason: `docker stop joplin-task-sync joplin`, `sudo tar -czf ... -C /srv/appdata joplin-shared joplin-dashboard joplin-task-sync joplin-headless deploy`, `docker start joplin joplin-task-sync`, `chown`/`chmod 600` to `plex` |
 
@@ -47,6 +47,9 @@ hidden in code or in the env file alone. The template is `.env.example`.
 | `TZ` | `America/New_York` | Time zone for due dates and the calendar. |
 | `BIND_HOST`, `PORT` | `127.0.0.1`, `5050` | Where the server listens. |
 | `DASHBOARD_KEY` | empty | Key for `/login?key=`; without it every write is open. Secret. |
+| `CF_ACCESS_ENABLED` | `false` | `true` turns on the Cloudflare Access login (v2.6.0, README "Single sign-on"). Needs both values below, or it stays off with a warning in the log. |
+| `CF_ACCESS_TEAM_DOMAIN` | empty | Access team domain, `https://glithero.cloudflareaccess.com`. The token issuer; keys come from `<it>/cdn-cgi/access/certs`. Not a secret. |
+| `CF_ACCESS_AUD` | empty | Application Audience (AUD) tag of the dashboard's Access application. Not a secret. |
 | `EXCLUDED_NOTEBOOKS` | `Trash` | Root notebook titles, comma-separated, whose notes are never read. **Leave it unset.** Which notebooks and sub-notebooks show is set in Settings > Dashboard: notebooks and colors. Set but empty hides nothing, not even Trash. Does not affect Task Sync, which has its own list. |
 | `SETTINGS_FILE`, `OWNER_LOG`, `TASK_LOG`, `BRANDING_DIR`, `THEMES_DIR`, `SHARED_DIR`, `VERSION_FILE` | see `joplin_dashboard.py` | File locations. The image sets `SETTINGS_FILE=/data/settings.json`; the logs, branding and themes default to the same folder, `SHARED_DIR` to `/shared`. |
 
@@ -273,6 +276,35 @@ Extra smoke checks (after section 4), laptop browser, hard refresh:
       saved), Save link (Link "Set here", Today's schedule follows), Remove link (back to "Set in the server env file").
       `ssh plex@172.16.5.250 'docker exec joplin-dashboard ls -ln /data/secrets'` shows `-rw------- 1 10001` for
       `calendar.json` (`plex` cannot list the folder itself; that is the point).
+
+## v2.6.0 notes: Cloudflare Access login (dashboard only)
+
+`https://dashboard.medtechcto.com` goes through the Cloudflare Tunnel (cloudflared LXC 101 on pve, origin
+`http://172.16.5.250:5050`) behind Cloudflare Access (Google, policy: only `jason@medtechcto.com`). v2.6.0 makes a valid
+Access login count as logged in. One container: `joplin-dashboard` (rebuilt: new `cf_access.py`, PyJWT and cryptography).
+
+- **Env file, before the run script.** Append the three non-secret lines to `/srv/appdata/deploy/joplin-dashboard.env`
+  without printing the file (check names only with `grep -c '^CF_ACCESS_' ...`):
+  `CF_ACCESS_ENABLED=true`, `CF_ACCESS_TEAM_DOMAIN=https://glithero.cloudflareaccess.com`,
+  `CF_ACCESS_AUD=29c37b48429fff1d20df019c23216424c84bd6ecfcda1ce899945fec6cab077d`. The run script passes the file with
+  `--env-file`, so no script change.
+- **Allowlist:** `access_allowed_emails` in `/data/settings.json`; missing = `["jason@medtechcto.com"]`. README
+  "Allow another email" has the command. The page never shows or saves it.
+- **Outbound:** the container fetches `https://glithero.cloudflareaccess.com/cdn-cgi/access/certs` the first time a token
+  arrives and then about hourly. If that fails the log says `Cloudflare Access: could not load keys` and Access logins
+  are read-only until it works (key login unaffected).
+- **Rollback:** `docker tag joplin-dashboard:prev joplin-dashboard:local` and run the script. The old image ignores the
+  three variables and the settings key; Access visitors are then read-only until they open the key link.
+
+Extra smoke checks:
+
+- [ ] `docker logs joplin-dashboard` has no `CF_ACCESS_ENABLED is set but` warning.
+- [ ] `curl -s -H 'Cf-Access-Jwt-Assertion: x.y.z' http://172.16.5.250:5050/api/status` shows `"can_write": false` and
+      `"access": null` (spoofed header ignored); the log has one `Cloudflare Access login rejected: malformed token` line.
+- [ ] dashboard.medtechcto.com (Firefox, signed in): no READ-ONLY badge; Settings > Edit access reads "Logged in",
+      "Signed in as jason@medtechcto.com (Google via Cloudflare Access)", Sign out link. A ZZ test task done + Undo works.
+- [ ] Sign out goes to Cloudflare's logged-out page; opening the dashboard again asks for Google.
+- [ ] dash.glithero.icu and the LAN address: key login as before, no Sign out link.
 
 ## v2.5.0 notes: 00 lists follow a change within about a minute (Task Sync, dashboard and headless sync loop change)
 

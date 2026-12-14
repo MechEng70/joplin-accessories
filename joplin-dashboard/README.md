@@ -43,6 +43,9 @@ Real environment variables win over `.env`. Names and purpose only; never paste 
 | `JOPLIN_TOKEN` | *(none, required)* | Joplin API token. Full read and write access to your notes |
 | `JOPLIN_URL` | `http://localhost:41184` | Joplin Data API address, as seen from the server |
 | `DASHBOARD_KEY` | *(none)* | Turns on login for writes (see below). Unset means anyone who can reach the page can edit |
+| `CF_ACCESS_ENABLED` | `false` | Turns on the Cloudflare Access login (see Single sign-on below) |
+| `CF_ACCESS_TEAM_DOMAIN` | *(none)* | Access team domain, for example `https://glithero.cloudflareaccess.com`. Not a secret |
+| `CF_ACCESS_AUD` | *(none)* | The Access application's Application Audience (AUD) tag. Not a secret |
 | `GCAL_ICAL_URL` | *(none)* | Fallback Google Calendar secret iCal address. A link saved in Settings > Calendar wins over it; with neither, the schedule is off (see Calendar link below) |
 | `CALENDAR_SECRET_FILE` | `secrets/calendar.json` next to the settings file | Where Settings > Calendar stores its link (mode 600, folder 700) |
 | `TZ` | `America/New_York` | Time zone for overdue, today and this week, and meeting times |
@@ -67,6 +70,46 @@ change dates or owners, or save settings. Others see a READ-ONLY badge and no ed
 The key is in that URL, so it stays in the browser history of that device. Use https or a network you trust.
 The server keeps its access log off so the key is not written down; keep it off.
 
+## Single sign-on (Cloudflare Access)
+
+`https://dashboard.medtechcto.com` reaches the dashboard through a Cloudflare Tunnel, behind Cloudflare Access (Google
+login). With `CF_ACCESS_ENABLED=true`, `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` set, a valid Access login counts
+as logged in, so there is no key link to open on that address.
+
+- Cloudflare adds a signed token to every request it lets through (header `Cf-Access-Jwt-Assertion`, or the
+  `CF_Authorization` cookie). The server checks it on every request: RS256 signature against the team's public keys
+  (`<team domain>/cdn-cgi/access/certs`, cached for an hour, fetched again when a token names an unknown key, at most
+  once a minute), issuer = team domain, audience = `CF_ACCESS_AUD`, not expired (30 s leeway).
+- Valid token and an email on the allowlist: full edit access, same as the key cookie. Valid token, any other
+  email: read-only. No token or a bad one: as before (key cookie or read-only). The page is also reachable on the LAN
+  and at dash.glithero.icu, so a header without a valid signature counts for nothing.
+- The `DASHBOARD_KEY` login works exactly as before, on every address. `/api/summary` needs no login.
+- Settings > Edit access shows "Signed in as <email> (Google via Cloudflare Access)" and a Sign out link
+  (`/cdn-cgi/access/logout`, which ends the Access session) when the login came from Access.
+- Writes still need a same-host `Origin`, as with the key.
+
+### Allow another email
+
+The allowlist is `access_allowed_emails` in `settings.json` (a list; case does not matter). Without the key the
+default is `["jason@medtechcto.com"]`; an empty list lets no Access login edit. The page never shows or saves it, so it
+is edited on the server. Two steps:
+
+1. Cloudflare Zero Trust > Access > Applications > the dashboard app > Policies: add the email to the Allow policy,
+   or Access will not let that person reach the page at all.
+2. On the server, write the full list (it replaces the old one; takes effect on the next request, no restart):
+
+   ```bash
+   docker exec -i joplin-dashboard python - <<'EOF'
+   import json
+   p = "/data/settings.json"
+   s = json.load(open(p))
+   s["access_allowed_emails"] = ["jason@medtechcto.com", "someone@example.com"]
+   json.dump(s, open(p, "w"), indent=2)
+   EOF
+   ```
+
+Someone allowed through by the Access policy but not on this list can look but not edit.
+
 ## Calendar link
 
 Settings > Calendar shows whether a calendar is connected, its name (from the feed), the last good download, how many
@@ -87,7 +130,7 @@ never shows it, and the logs replace it with `<calendar feed>`.
 | What | Where | Per |
 |---|---|---|
 | Theme, glass level, accent, background, text size, density, navigation, Hide completed, Board toggles (Overdue, Expand week, Show weekend, Later), name list sort | Browser `localStorage`, key `dashPrefs` (theme cache in `dashThemeCache`) | Device. A phone and a laptop can look different |
-| Notebook colors and visibility, branding (title, subtitle, logo), hidden people, name aliases, calendar keyword and domain mapping, `refresh_seconds` (auto-refresh, default 300, 0 = off, 30 to 3600) | `settings.json` on the server (path from `SETTINGS_FILE`) | Whole dashboard. Every device sees the same |
+| Notebook colors and visibility, branding (title, subtitle, logo), hidden people, name aliases, calendar keyword and domain mapping, `refresh_seconds` (auto-refresh, default 300, 0 = off, 30 to 3600), `access_allowed_emails` (Single sign-on, edited on the server only) | `settings.json` on the server (path from `SETTINGS_FILE`) | Whole dashboard. Every device sees the same |
 | Calendar link saved from Settings > Calendar | `secrets/calendar.json` next to `settings.json` (a secret, mode 600) | Whole dashboard |
 | Which notebooks get Task Sync's 00 notes (Settings > Joplin: 00 notes (Kanban)) | `/shared/task-sync-views.json` (Task Sync's file) | Task Sync |
 
@@ -161,7 +204,7 @@ docker run -d --name joplin-dashboard --restart unless-stopped -p 5050:5050 \
   `due_week` counts tasks after today through Sunday. `meetings_today` is `null`, and `calendar_error`
   is added, when the calendar feed fails.
 - `GET /api/calendar` (status, never the link), `POST /api/calendar/test`, `POST /api/calendar/link` and `DELETE /api/calendar/link` back Settings > Calendar. All need the key cookie.
-- `POST /api/task/complete`, `POST /api/task/due` and `POST /api/settings` are the write endpoints, guarded by `DASHBOARD_KEY`. The task endpoints re-read the note and return 409 if the line changed in Joplin.
+- `POST /api/task/complete`, `POST /api/task/due` and `POST /api/settings` are the write endpoints, guarded by `DASHBOARD_KEY` (key cookie, or an allowed Cloudflare Access login). The task endpoints re-read the note and return 409 if the line changed in Joplin.
 - `GET /api/data` is what the page loads (`?refresh=1` bypasses the notes cache).
 - `done_snapshot.json` (next to `settings.json`) remembers which tasks were checked at the first read of each day, to count "Done today".
 
@@ -170,6 +213,7 @@ docker run -d --name joplin-dashboard --restart unless-stopped -p 5050:5050 \
 - `joplin_dashboard.py`: the server
 - `static/`: the page (`index.html`, `app.js`, `app.css`, `logic.js`, `theme.js`), themes, vendored SortableJS and fonts, no CDN
 - `themes.py`, `branding.py`, `owner_merge.py`, `owner_bulk.py`: theme validation, logo upload, People merge and bulk assign
+- `cf_access.py`: Cloudflare Access token check (signature, issuer, audience, expiry, key cache), pure
 - `calendar_feed.py`: calendar link storage, precedence, allow-list, guarded download, calendar name, redaction (pure)
 - `task_edit.py`: parse and rewrite one task line, board buckets (pure functions)
 - `done_snapshot.py`: the daily done-today snapshot

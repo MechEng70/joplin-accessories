@@ -379,9 +379,14 @@
       : loaded ? { value: 'Refresh failed', note: `${o.error} Last good ${o.fmtClock(d.fetched_at)}.` }
         : o.error ? { value: 'Not connected', note: o.error }
           : { value: 'Checking…', note: host };
+    // A Cloudflare Access login (s.access: {email, allowed, logout}) names the account and offers Sign out.
+    const sso = s && s.access && s.access.email ? s.access : null;
+    const who = sso ? `Signed in as ${sso.email} (Google via Cloudflare Access)` : '';
     const access = o.access == null ? { value: 'Checking…', note: '' }
-      : o.access ? { value: 'Logged in', note: s && s.auth_required === false ? 'This server needs no key' : 'Log in once per device with your key link' }
-        : { value: 'Read-only', note: 'Open your key link on this device to edit' };
+      : sso && sso.allowed && o.access ? { value: 'Logged in', note: who, signout: sso.logout }
+        : o.access ? { value: 'Logged in', note: s && s.auth_required === false ? 'This server needs no key' : 'Log in once per device with your key link' }
+          : sso ? { value: 'Read-only', note: `${who}. This account cannot edit.`, signout: sso.logout }
+            : { value: 'Read-only', note: 'Open your key link on this device to edit' };
     const cal = (d && d.calendar) || {};
     const src = (s && s.calendar_source) || 'iCal feed';
     let calendar;

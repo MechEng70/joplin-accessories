@@ -37,3 +37,9 @@ Read `TECH-DESIGN.md` section J first. One commit per task (`T<n>: ...`), `./che
 | ID | Task | Done when |
 |---|---|---|
 | T29 | Task lists follow a change: Task Sync timing from `/shared/tasksync-settings.json` (re-read every loop), nudge trigger `/shared/tasksync-now` with minimum gap, dashboard writes the trigger after task writes, headless loop nudges after fetched items and Sync now, no ping-pong, `last-tasksync.json`, Settings > Task lists with Update lists now | Tests: settings bounds and live re-read, nudge with gap, collapse, no ping-pong, settings round trip; root `./check.sh` green; deployed |
+
+# Tasks, v2.6.0
+
+| ID | Task | Done when |
+|---|---|---|
+| T30 | Cloudflare Access login (dashboard.medtechcto.com): `cf_access.py` checks `Cf-Access-Jwt-Assertion` (fallback `CF_Authorization` cookie): RS256 against the cached JWKS (refetch on unknown kid, at most once a minute), iss, aud, exp/nbf with 30 s leeway. Allowed email (`access_allowed_emails` in `settings.json`, default `jason@medtechcto.com`) = edit access like the key cookie; other email = read-only; key login and `/api/summary` unchanged. Settings > Edit access names the Access account with Sign out. `CF_ACCESS_ENABLED`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`; PyJWT and cryptography pinned | Tests with local keys: valid, wrong aud, wrong iss, expired, bad signature, unknown kid then refresh, not allowed, spoofed header, key cookie; root `./check.sh` green; deployed |

@@ -62,6 +62,20 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## v2.6.0 (2026-12-14): Cloudflare Access login (T30)
+
+- dashboard.medtechcto.com (Cloudflare Tunnel + Access, Google) counts as logged in: `cf_access.py` checks the
+  `Cf-Access-Jwt-Assertion` header (fallback `CF_Authorization` cookie) on every request: RS256 against the team JWKS
+  (cached an hour, refetched on an unknown kid at most once a minute), iss, aud, exp/nbf (30 s leeway). `access_identity()`
+  in `joplin_dashboard.py` caches the result per request; `can_write()` = no key set, or key cookie, or allowed Access email.
+- Allowlist `access_allowed_emails` in `settings.json` (default `jason@medtechcto.com`), not served by `GET /api/settings`
+  and kept as is by `POST /api/settings`. Other emails: read-only. Key login, same-origin check and `/api/summary` unchanged.
+- `/api/status` and `/api/data` carry `access: {email, allowed, logout}` or null; Settings > Edit access shows
+  "Signed in as ... (Google via Cloudflare Access)" and Sign out (`/cdn-cgi/access/logout`).
+- Env: `CF_ACCESS_ENABLED` (off by default), `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`. PyJWT 2.15.1 and cryptography
+  51.0.1 pinned in `requirements.txt`. Tests: `test_cf_access.py` (local RSA keys), one JS test for the Settings row.
+- A device with the key cookie stays able to edit even if its Access email is not allowed (the key login is unchanged).
+
 ## Deploy record (v2.5.0, 2026-12-14)
 
 T29, commit `2c7f886`, annotated tag `v2.5.0` (pushed with `main`). Root `./check.sh` green before the tag (Semgrep, Snyk 0 open

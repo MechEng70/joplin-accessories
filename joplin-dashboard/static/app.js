@@ -776,6 +776,7 @@
     $('sJoplinV').textContent = rows.joplin.value;
     $('sAccess').textContent = rows.access.note;
     $('sAccessV').textContent = rows.access.value;
+    $('sAccessOut').hidden = !rows.access.signout;
     $('sCal').textContent = rows.calendar.note;
     $('sCalV').textContent = rows.calendar.value;
     fitHeader();

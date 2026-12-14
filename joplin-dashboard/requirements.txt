@@ -4,3 +4,6 @@ requests
 icalendar
 recurring_ical_events
 tzdata
+# Cloudflare Access login (cf_access.py): pinned, the token check depends on them
+PyJWT==2.15.1
+cryptography==51.0.1

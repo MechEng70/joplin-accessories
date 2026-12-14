@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, Response, jsonify, redirect, request, send_from_directory
+from flask import Flask, Response, g, jsonify, redirect, request, send_from_directory
 
 import done_snapshot
 import notebook_visibility as nv
@@ -28,6 +28,7 @@ import owner_bulk
 import owner_merge
 import branding
 import calendar_feed as cf
+import cf_access as cfa
 from joplin_common import task_edit as te
 import themes
 from joplin_common import task_parser as tp
@@ -76,6 +77,15 @@ EXCLUDED_NOTEBOOKS = nv.parse_excluded(os.getenv("EXCLUDED_NOTEBOOKS"))
 DASHBOARD_KEY = os.getenv("DASHBOARD_KEY", "")
 AUTH_COOKIE = "dashboard_auth"
 AUTH_COOKIE_MAX_AGE = 400 * 24 * 3600  # browsers cap cookie lifetime at 400 days
+
+# Optional second way to log in: a Cloudflare Access login (dashboard.medtechcto.com). See cf_access.py.
+# A valid token whose email is in settings.json "access_allowed_emails" may write, like the key cookie;
+# any other email is read-only. Off unless CF_ACCESS_ENABLED is true and both values are set. Not secrets.
+CF_ACCESS_ENABLED = cfa.parse_enabled(os.getenv("CF_ACCESS_ENABLED"))
+CF_ACCESS_TEAM_DOMAIN = os.getenv("CF_ACCESS_TEAM_DOMAIN", "")
+CF_ACCESS_AUD = os.getenv("CF_ACCESS_AUD", "")
+ACCESS_EMAILS_KEY = "access_allowed_emails"
+DEFAULT_ACCESS_EMAILS = ["jason@medtechcto.com"]
 
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE") or Path(__file__).parent / "settings.json")
 # Custom themes and uploaded backgrounds live next to settings.json (/data/themes in Docker).
@@ -183,11 +193,58 @@ def _auth_cookie_value():
     return hmac.new(DASHBOARD_KEY.encode(), b"joplin-dashboard-auth-v1", hashlib.sha256).hexdigest()
 
 
+def _make_access_verifier():
+    if not CF_ACCESS_ENABLED:
+        return None
+    try:
+        return cfa.AccessVerifier(CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD)
+    except ValueError:
+        log.warning("CF_ACCESS_ENABLED is set but CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_AUD is missing: Access login off")
+        return None
+
+
+access_verifier = _make_access_verifier()
+_access_log_at = {}
+
+
+def _log_access_reject(reason):
+    # At most one line per reason per minute: a spoofed header on the LAN must not flood the log.
+    now = time.monotonic()
+    if now - _access_log_at.get(reason, -60) >= 60:
+        _access_log_at[reason] = now
+        log.info("Cloudflare Access login rejected: %s", reason)
+
+
+def access_identity():
+    """{"email", "allowed"} for a request with a valid Cloudflare Access token, else None. Once per request."""
+    if "access_identity" in g:
+        return g.access_identity
+    ident = None
+    token = cfa.token_from(request.headers, request.cookies) if access_verifier else ""
+    if token:
+        try:
+            claims = access_verifier.verify(token)
+        except cfa.AccessError as e:
+            _log_access_reject(str(e))
+        else:
+            email = cfa.email_of(claims)
+            allow = cfa.allowed_emails(load_settings().get(ACCESS_EMAILS_KEY), DEFAULT_ACCESS_EMAILS)
+            ident = {"email": email, "allowed": email is not None and email in allow}
+    g.access_identity = ident
+    return ident
+
+
+def has_key_cookie():
+    return bool(DASHBOARD_KEY) and hmac.compare_digest(request.cookies.get(AUTH_COOKIE, ""), _auth_cookie_value())
+
+
 def can_write():
-    """True if this request may change data. Always true when DASHBOARD_KEY is unset."""
-    if not DASHBOARD_KEY:
+    """True if this request may change data. Always true when DASHBOARD_KEY is unset.
+    Otherwise: the key cookie, or a valid Cloudflare Access login with an allowed email."""
+    if not DASHBOARD_KEY or has_key_cookie():
         return True
-    return hmac.compare_digest(request.cookies.get(AUTH_COOKIE, ""), _auth_cookie_value())
+    ident = access_identity()
+    return bool(ident and ident["allowed"])
 
 
 def _same_origin():
@@ -1110,6 +1167,7 @@ def get_settings():
     else:
         get_notebooks(settings, folders)  # saves any healing
         live = nv.live_ids(folder_chains(folders))
+    settings.pop(ACCESS_EMAILS_KEY, None)  # who may log in is not for every reader
     return jsonify({**settings, "_live": live})
 
 
@@ -1120,6 +1178,12 @@ def post_settings():
     if not isinstance(data, dict):
         return jsonify({"ok": False, "error": "Invalid JSON"}), 400
     data.pop("_live", None)  # read-only, from GET
+    # The Access allowlist is edited in settings.json only (README: Single sign-on), never from the page.
+    allow = load_settings().get(ACCESS_EMAILS_KEY)
+    if allow is None:
+        data.pop(ACCESS_EMAILS_KEY, None)
+    else:
+        data[ACCESS_EMAILS_KEY] = allow
     # Branding has its own endpoints; a stale copy of settings must not wipe it.
     keep = load_settings().get("branding")
     if keep is None:
@@ -1284,7 +1348,9 @@ def api_data():
 
 def session_facts():
     """Facts that need no Joplin call: write access for this request, the Joplin address, the calendar source."""
-    return {"can_write": can_write(), "auth_required": bool(DASHBOARD_KEY),
+    ident = access_identity()
+    access = ident and {"email": ident["email"], "allowed": ident["allowed"], "logout": cfa.LOGOUT_PATH}
+    return {"can_write": can_write(), "auth_required": bool(DASHBOARD_KEY), "access": access or None,
             "joplin_host": urlsplit(JOPLIN_BASE).netloc,
             "calendar_configured": bool(calendar_link()[0]), "calendar_source": calendar_source()}
 

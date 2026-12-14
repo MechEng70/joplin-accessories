@@ -1865,6 +1865,24 @@ test('settings rows: unknown reads Checking…, never Not connected / Read-only 
   assert.equal(L.settingsRows({ data: null, error: null, access: false, session: sess, fmtClock: clock }).access.value, 'Read-only');
 });
 
+test('settings rows: a Cloudflare Access login names the account and offers Sign out', () => {
+  const clock = (iso) => iso;
+  const base = { auth_required: true, joplin_host: 'joplin:80', calendar_configured: true };
+  const sso = (allowed) => ({ ...base, access: { email: 'jason@medtechcto.com', allowed, logout: '/cdn-cgi/access/logout' } });
+  const row = (access, session) => L.settingsRows({ data: null, error: null, access, session, fmtClock: clock }).access;
+  assert.deepEqual(row(true, sso(true)), { value: 'Logged in', note: 'Signed in as jason@medtechcto.com (Google via Cloudflare Access)', signout: '/cdn-cgi/access/logout' });
+  const ro = row(false, sso(false));
+  assert.equal(ro.value, 'Read-only');
+  assert.equal(ro.note, 'Signed in as jason@medtechcto.com (Google via Cloudflare Access). This account cannot edit.');
+  assert.equal(ro.signout, '/cdn-cgi/access/logout');
+  // Key cookie on a device whose Access account is not allowed: the key login decides, no Access note.
+  assert.deepEqual([row(true, sso(false)).value, row(true, sso(false)).signout], ['Logged in', undefined]);
+  // Key login, no Access (LAN, dash.glithero.icu): exactly as before, no Sign out.
+  assert.deepEqual(row(true, { ...base, access: null }), { value: 'Logged in', note: 'Log in once per device with your key link' });
+  assert.deepEqual(row(false, { ...base, access: null }), { value: 'Read-only', note: 'Open your key link on this device to edit' });
+  assert.equal(row(null, sso(true)).value, 'Checking…');
+});
+
 test('tap guard: the opening touch and anything that started before +300 ms never reaches the popup', () => {
   const t0 = 1000;
   assert.equal(L.tapAllowed({ openedAt: t0, downAt: t0 - 5 }), false);        // the touch that opened it
