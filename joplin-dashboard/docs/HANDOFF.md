@@ -96,6 +96,21 @@ high, all unit and Chrome tests). Run with Jason watching; he ran the sudo backu
 - **Known:** the first Task Sync pass after the restart re-matched a few tasks and rewrote 3 notes; Jason was editing at the
   time, so that is not a loop. If passes ever repeat with nobody editing, look at `docker logs joplin-task-sync` for `Pass (nudge)`.
 
+## Deploy record (run scripts stop gracefully, 2026-12-14)
+
+No code or image change; server scripts only. v2.5.0 smoke test passed first (Settings > Task lists status, desktop note nudged
+Task Sync at 13:45:03 before the 13:48 timer pass, dashboard writes update the 00 lists).
+
+- `/srv/appdata/deploy/run-joplin-task-sync.sh` now runs `docker stop -t 120` then `docker rm` (was `docker rm -f`, which killed a
+  running pass). `run-joplin-headless.sh` the same with `-t 60`. Both ignore "no such container" so a first run still works; if a
+  stop fails the plain `rm` fails and `set -e` aborts before anything is recreated. Originals kept as
+  `run-joplin-*.sh.bak-20261214` in the same folder (remove with the other v2.5.0 leftovers on or after 2026-12-28).
+- **Tested on the server (Task Sync):** touched `/shared/tasksync-now`, a nudge pass started 13:47:33, the script ran while it was
+  mid-pass. Log: `Signal 15: stopping after the current pass`, the pass kept going (re-matches, rebuild views of all lists), then
+  `Sync complete`, `State saved`, `Loop stopped`. New container up and healthy. Not tested: the headless script mid-sync (same
+  pattern, would restart the live sync loop; first real use is the next headless change).
+- `docs/DEPLOY.md`: manual "docker stop first" step removed.
+
 ## v2.5.0 (2026-12-14): task lists follow a change (deployed 2026-12-14)
 
 - Task Sync timing from `/shared/tasksync-settings.json` (interval 5 min default, nudge on, 30 s gap), re-read every 5 s;

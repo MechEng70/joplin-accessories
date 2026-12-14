@@ -26,9 +26,9 @@ Applies to every section below. Older notes that mention `/home/plex/media/confi
 Deploy order for a release that touches all three: tag every running image as `:prev`
 (`docker tag $(docker image inspect X:local --format '{{.Id}}') X:prev`), back up, rsync (step 1), then one container at a time
 with a health and log check between them: dashboard, Task Sync, headless last. To swap a container: build, then run its script
-(`/srv/appdata/deploy/run-<name>.sh` removes and recreates it from the same image tag). For Task Sync run
-`docker stop -t 120 joplin-task-sync` first so a running pass finishes (the script's `docker rm -f` would kill it). Headless:
-copy `headless-joplin/joplin-sync-run` over `/srv/appdata/joplin-headless/joplin-sync-run` (keep a `.bak-<date>`), `docker stop -t 60 joplin`,
+(`/srv/appdata/deploy/run-<name>.sh` stops the old container gracefully, removes it and recreates it from the same image tag:
+Task Sync `docker stop -t 120`, headless `docker stop -t 60`, so a running pass or sync finishes; no manual stop step).
+Headless: copy `headless-joplin/joplin-sync-run` over `/srv/appdata/joplin-headless/joplin-sync-run` (keep a `.bak-<date>`),
 run the script; no image rebuild. Rollback of a container: edit nothing, `docker tag X:prev X:local`, run its script.
 
 ## Environment variables (server env file)
