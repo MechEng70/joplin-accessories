@@ -32,6 +32,9 @@ class FakeJoplin:
             {"id": "nb1", "title": "Clients", "parent_id": ""},
             {"id": "nb2", "title": "Acme", "parent_id": "nb1"},
             {"id": "nb3", "title": "Inbox", "parent_id": ""},
+            {"id": "nb4", "title": "BeeKeeping", "parent_id": ""},
+            {"id": "nb5", "title": "Hive notes", "parent_id": "nb4"},
+            {"id": "nb6", "title": "Personal", "parent_id": ""},
         ]
         self.notes = {}
         self.writes = []          # (method, note id or None, json)
@@ -90,11 +93,13 @@ def model(monkeypatch):
         calls = []
         reply = staticmethod(lambda body, date: f"{date} - Acme - Test topic")
 
-    def propose(body, date):
+    def propose(body, date, parts=(), generics=()):
         M.calls.append(date)
+        M.parts.append(list(parts))
         return M.reply(body, date)
 
     M.calls = []
+    M.parts = []
     monkeypatch.setattr(summarize, "propose_title", propose)
     return M
 
@@ -364,3 +369,127 @@ def test_note_meeting_date():
     assert summarize.note_meeting_date("no date", "Meeting Notes - 2026-12-01 10:00") == "2026-12-01"
     assert summarize.note_meeting_date("**Date:** 2026-13-45", "Meeting Notes - 2026-12-01 10:00") == "2026-12-01"
     assert summarize.note_meeting_date("no date", "Quarterly plan") is None
+
+
+# exclusions
+def add_excluded(jop):
+    jop.add("e1", "Meeting Notes - 2026-11-09 08:00", 9, parent="nb4")
+    jop.add("e2", "Meeting Notes - 2026-11-10 08:00", 10, parent="nb5")      # sub-notebook of BeeKeeping
+    jop.add("e3", "Meeting Notes - 2026-11-11 08:00", 11, parent="nb6")
+
+
+def test_notes_in_excluded_notebooks_and_their_sub_notebooks_are_never_proposed(jop, model):
+    add_excluded(jop)
+    code, text = run(["reprocess", "--retitle"])
+    assert "Skipped 3 note(s) in excluded notebooks (beekeeping, personal)" in text
+    assert "2026-11-09 08:00" not in text.split("\n\n", 1)[1] and "2026-11-10 08:00" not in text.split("\n\n", 1)[1]
+    assert len(model.calls) == 3          # n1, n2, n4 (n7 has no usable date); none of the excluded notes
+    (f,) = list(cli.retitle_dir().glob("proposal-*.json"))
+    assert not {"e1", "e2", "e3"} & {e["id"] for e in json.loads(f.read_text(encoding="utf-8"))}
+
+
+def test_excluded_notes_do_not_count_toward_the_limit(jop, model):
+    add_excluded(jop)
+    _, text = run(["reprocess", "--retitle", "--limit", "2"])
+    assert "Found 2 note(s)" in text
+
+
+def test_exclude_option_adds_to_the_list(jop, model):
+    _, text = run(["reprocess", "--retitle", "--exclude", "clients"])
+    assert "Skipped 4 note(s)" in text and "No notes with an old" in text      # every old note is under Clients
+    assert model.calls == []
+
+
+def test_settings_json_list_replaces_the_default(jop, model):
+    add_excluded(jop)
+    store.update_settings(retitle_exclude_notebooks=["Personal"])
+    _, text = run(["reprocess", "--retitle"])
+    assert "Skipped 1 note(s) in excluded notebooks (personal)" in text and "Found 6 note(s)" in text
+
+
+def test_settings_default_and_bad_values(jop):
+    assert store.get_retitle_excludes() == ["Beekeeping", "Personal"]
+    store.update_settings(retitle_exclude_notebooks="Personal")
+    assert store.get_retitle_excludes() == ["Beekeeping", "Personal"]   # not a list: default
+    store.update_settings(retitle_exclude_notebooks=[])
+    assert store.get_retitle_excludes() == []
+
+
+def test_apply_refuses_an_entry_whose_note_is_now_in_an_excluded_notebook(jop, model):
+    f = make_proposal(jop, model)
+    jop.notes["n1"]["parent_id"] = "nb5"                              # moved into BeeKeeping / Hive notes since
+    _, text = run(["reprocess", "--retitle", "--apply", str(f), "--yes"])
+    assert "refused (note is in an excluded notebook)" in text and "refused (excluded notebook) 1" in text
+    assert jop.notes["n1"]["title"] == "Meeting Notes - 2026-11-03 09:00"
+    assert all(w[1] != "n1" for w in jop.writes)
+
+
+def test_apply_refuses_a_hand_added_entry_in_an_excluded_notebook(jop, model):
+    add_excluded(jop)
+    f = make_proposal(jop, model)
+    data = json.loads(f.read_text(encoding="utf-8"))
+    data.append({"id": "e1", "old_title": "Meeting Notes - 2026-11-09 08:00", "new_title": "2026-11-09 - Acme - Hive check", "notebook": "BeeKeeping"})
+    f.write_text(json.dumps(data), encoding="utf-8")
+    run(["reprocess", "--retitle", "--apply", str(f), "--yes"])
+    assert jop.notes["e1"]["title"] == "Meeting Notes - 2026-11-09 08:00"
+
+
+# notebook path as a hint for the who
+GENERIC = ["00 - fractional MedTech", "01 Active Engagements", "Random Engagements", "Inbox"]
+
+
+def test_path_hint_names_the_most_specific_meaningful_part():
+    p = summarize.build_retitle_prompt("made up note", "2026-11-03",
+                                       ["00 - fractional MedTech", "01 Active Engagements", "OrthoPreserve"], GENERIC)
+    assert "This note is filed in OrthoPreserve." in p
+    assert "most specific meaningful part of that path as the who" in p
+    assert "Use Unknown only when neither the note nor the path names one" in p
+    assert "Never use a generic container name" in p and "'01 Active Engagements'" in p
+    assert "Never put the user, Jason Glithero, in <who>" in p           # the guard stays
+
+
+def test_path_hint_drops_generic_containers_and_is_omitted_when_nothing_is_left():
+    p = summarize.build_retitle_prompt("n", "2026-11-03", ["Inbox"], GENERIC)
+    assert "This note is filed in" not in p
+    p = summarize.build_retitle_prompt("n", "2026-11-03", ["random engagements", "Acme", "Phase 2"], GENERIC)
+    assert "filed in Acme / Phase 2." in p
+
+
+def test_a_generic_container_as_the_who_is_rejected(monkeypatch):
+    class Client:
+        reply = "TITLE: 2026-11-03 - 01 Active Engagements - Weekly sync"
+
+        def __init__(self, api_key):
+            self.messages = types.SimpleNamespace(create=lambda **kw: types.SimpleNamespace(
+                content=[types.SimpleNamespace(text=Client.reply)]))
+
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=Client))
+    assert summarize.propose_title("n", "2026-11-03", ["01 Active Engagements"], GENERIC) is None
+    Client.reply = "TITLE: 2026-11-03 - Jason - Weekly sync"
+    assert summarize.propose_title("n", "2026-11-03", ["Acme"], GENERIC) is None
+
+
+def test_who_comes_from_the_path_for_a_note_that_names_nobody(jop, monkeypatch):
+    """Whole path: fake Joplin, stub model that follows the hint the way the prompt asks."""
+    import re
+    seen = {}
+
+    class Client:
+        def __init__(self, api_key):
+            self.messages = types.SimpleNamespace(create=self._c)
+
+        def _c(self, **kw):
+            prompt = kw["messages"][0]["content"]
+            seen["prompt"] = prompt
+            m = re.search(r"filed in (.*?)\.", prompt)
+            who = m.group(1).split(" / ")[-1] if m else "Unknown"
+            return types.SimpleNamespace(content=[types.SimpleNamespace(text=f"TITLE: 2026-11-03 - {who} - Weekly sync")])
+
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=Client))
+    jop.notebooks += [{"id": "g1", "title": "01 Active Engagements", "parent_id": ""},
+                      {"id": "g2", "title": "OrthoPreserve", "parent_id": "g1"}]
+    jop.notes.clear()
+    jop.add("p1", "Meeting Notes - 2026-11-03 09:00", 3, parent="g2")
+    _, text = run(["reprocess", "--retitle"])
+    assert "-> 2026-11-03 - OrthoPreserve - Weekly sync" in text
+    assert "filed in OrthoPreserve." in seen["prompt"] and "filed in 01 Active" not in seen["prompt"]

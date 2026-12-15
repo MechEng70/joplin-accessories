@@ -79,15 +79,20 @@ def update_note_title(note_id: str, title: str) -> None:
     resp.raise_for_status()
 
 
-def folder_path(notebooks: list[dict], folder_id: str) -> str:
-    """'Parent / Child' for a notebook id, or '' when unknown."""
+def folder_chain(notebooks: list[dict], folder_id: str) -> list[str]:
+    """Notebook titles from the top-level notebook down to this one; [] when the id is unknown."""
     by_id = {nb["id"]: nb for nb in notebooks}
     parts, seen = [], set()
     while folder_id in by_id and folder_id not in seen:
         seen.add(folder_id)
         parts.append(by_id[folder_id]["title"])
         folder_id = by_id[folder_id].get("parent_id") or ""
-    return " / ".join(reversed(parts))
+    return list(reversed(parts))
+
+
+def folder_path(notebooks: list[dict], folder_id: str) -> str:
+    """'Parent / Child' for a notebook id, or '' when unknown."""
+    return " / ".join(folder_chain(notebooks, folder_id))
 
 
 def find_notebook(notebooks: list[dict], wanted: str) -> dict | None:

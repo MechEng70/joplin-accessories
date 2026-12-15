@@ -34,7 +34,16 @@
   lists old "Meeting Notes - <timestamp>" notes with a proposed new title and the notebook, changes nothing in Joplin
   and saves an editable proposal file in the data folder. `--apply FILE` (typed confirmation, or `--yes`) updates the
   title field only, skips notes renamed since, and writes an undo file; `--undo FILE` puts the old titles back.
-- Tests: 160 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
+- `reprocess --retitle` leaves some notebooks alone: notes under a top-level notebook named in `retitle_exclude_notebooks`
+  in settings.json (default Beekeeping and Personal; case-insensitive, sub-notebooks included) are never proposed,
+  and `--apply` refuses any entry whose note is now in one. `--exclude NOTEBOOK` (repeatable) adds to the list for one
+  run. The dry run prints how many notes were skipped. The setting is read from settings.json when present; nothing
+  writes it for you.
+- `reprocess --retitle` passes the note's notebook path to the model as a hint for the title's who, minus generic
+  containers (`retitle_generic_notebooks`, default "00 - fractional MedTech", "01 Active Engagements",
+  "Random Engagements", "Inbox"). A title whose who is a generic container is rejected. Retitle only; the live
+  recording flow is unchanged.
+- Tests: 171 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
 - Fix: one corrupt line in `transcript_history.jsonl` no longer hides the whole history or loses it on the next
   transcript. Bad lines are skipped with a logged warning (line number only, never the text). A new transcript is
   normally just appended. The file is rewritten only to trim it past 50 entries or to drop a bad line; before that the

@@ -171,22 +171,52 @@ def note_meeting_date(body: str, old_title: str = "") -> str | None:
     return None
 
 
-def propose_title(note_body: str, meeting_date: str) -> str | None:
-    """
-    A title for an existing note under the current title rules, from the note's own text (the
-    transcript is not needed). Returns "YYYY-MM-DD - who - topic", or None when the reply does not
-    pass split_title (wrong shape, bad date, or it names the user).
-    """
-    import anthropic
+def meaningful_parts(notebook_parts, generic_parts=()) -> list[str]:
+    """A notebook path (top level first) without the generic container names, case-insensitive."""
+    generic = {g.strip().lower() for g in generic_parts}
+    return [p for p in notebook_parts if p.strip().lower() not in generic]
 
-    prompt = (
+
+def build_retitle_prompt(note_body: str, meeting_date: str, notebook_parts=(), generic_parts=()) -> str:
+    """The prompt for a retitle. The notebook path (minus generic containers) is a hint for the who."""
+    parts = meaningful_parts(notebook_parts, generic_parts)
+    hint = ""
+    if parts:
+        hint = (
+            f"This note is filed in {' / '.join(parts)}. If no outside person or organization is named in "
+            "the note, use the most specific meaningful part of that path as the who (for example 'Acme'). "
+            "Use Unknown only when neither the note nor the path names one. "
+        )
+    if generic_parts:
+        hint += ("Never use a generic container name such as "
+                 + ", ".join(f"'{g}'" for g in generic_parts) + " as the who. ")
+    return (
         f"{USER_CONTEXT}\n\n"
         "Below are meeting notes that already exist. Write their title. Reply with exactly one line and "
         "nothing else:\n"
         "TITLE: YYYY-MM-DD - <who> - <topic, under 8 words>\n"
-        f"Use {meeting_date} as the date. {WHO_RULE}\n\n"
+        f"Use {meeting_date} as the date. {WHO_RULE} {hint}\n\n"
         "NOTES:\n" + note_body[:RETITLE_BODY_MAX_CHARS]
     )
+
+
+def who_of_title(title: str) -> str | None:
+    """The who part of 'YYYY-MM-DD - who - topic', or None when the title is not in that shape."""
+    m = _TITLE_VALUE_RE.match(title or "")
+    return m.group(2).strip() if m else None
+
+
+def propose_title(note_body: str, meeting_date: str, notebook_parts=(), generic_parts=()) -> str | None:
+    """
+    A title for an existing note under the current title rules, from the note's own text (the
+    transcript is not needed). notebook_parts is the note's notebook path, top level first; its
+    meaningful part is a hint for the who. Returns "YYYY-MM-DD - who - topic", or None when the reply
+    does not pass split_title (wrong shape, bad date, names the user) or the who is a generic
+    container notebook name.
+    """
+    import anthropic
+
+    prompt = build_retitle_prompt(note_body, meeting_date, notebook_parts, generic_parts)
     client  = anthropic.Anthropic(api_key=CONFIG["anthropic_api_key"])
     message = client.messages.create(
         model=get_model(),
@@ -195,6 +225,8 @@ def propose_title(note_body: str, meeting_date: str) -> str | None:
         messages=[{"role": "user", "content": prompt}],
     )
     title, _ = split_title(message.content[0].text.strip())
+    if title and (who_of_title(title) or "").lower() in {g.strip().lower() for g in generic_parts}:
+        return None
     return title
 
 

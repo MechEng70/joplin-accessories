@@ -49,6 +49,17 @@ def _stamp() -> str:
     return datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
+def excluded_tops(args) -> set[str]:
+    """Lower-cased top-level notebook titles to leave alone: settings.json list plus --exclude."""
+    return {n.strip().lower() for n in store.get_retitle_excludes() + (args.exclude or []) if n.strip()}
+
+
+def is_excluded(notebooks, folder_id: str, excluded: set[str]) -> bool:
+    """True when the note's top-level notebook (any depth below it) is excluded."""
+    chain = joplin.folder_chain(notebooks, folder_id)
+    return bool(chain) and chain[0].strip().lower() in excluded
+
+
 def _title_ok(title) -> bool:
     """A proposed title must be one line in the TITLE shape and must not name the user."""
     return (isinstance(title, str) and "\n" not in title and "\r" not in title
@@ -120,7 +131,12 @@ def _section(body: str, start: str, stop: str) -> str:
 # ── reprocess --retitle ─────────────────────────────────────────────────────
 
 def _find_old_notes(args, notebooks):
-    """Notes whose title is exactly the old pattern, newest first, narrowed by --since and --notebook."""
+    """
+    Notes whose title is exactly the old pattern, newest first, narrowed by --since and --notebook.
+    Returns (found, skipped_by_exclusion); excluded notes do not count toward --limit.
+    """
+    excluded = excluded_tops(args)
+    skipped = 0
     since_ms = None
     if args.since:
         since_ms = datetime.datetime.strptime(args.since, "%Y-%m-%d").timestamp() * 1000
@@ -130,21 +146,27 @@ def _find_old_notes(args, notebooks):
             break                                       # newest first: everything after is older
         if not OLD_TITLE_RE.match(note.get("title", "")):
             continue
+        if is_excluded(notebooks, note.get("parent_id", ""), excluded):
+            skipped += 1
+            continue
         path = joplin.folder_path(notebooks, note.get("parent_id", ""))
         if args.notebook and args.notebook.lower() not in path.lower():
             continue
         found.append((note, path))
         if len(found) >= args.limit:
             break
-    return found
+    return found, skipped
 
 
 def _retitle_dry_run(args, out) -> int:
     notebooks = joplin.get_notebooks()
-    found = _find_old_notes(args, notebooks)
+    found, skipped = _find_old_notes(args, notebooks)
+    if skipped:
+        out(f"Skipped {skipped} note(s) in excluded notebooks ({', '.join(sorted(excluded_tops(args)))}).")
     if not found:
         out("No notes with an old 'Meeting Notes - <timestamp>' title were found.")
         return 0
+    generics = store.get_retitle_generics()
     out(f"Found {len(found)} note(s). Asking the model for one title each ({len(found)} API call(s)). "
         "Nothing in Joplin will change.\n")
     entries = []
@@ -157,7 +179,8 @@ def _retitle_dry_run(args, out) -> int:
             if date is None:
                 why = "no meeting date found"
             else:
-                new = summarize.propose_title(body, date)
+                chain = joplin.folder_chain(notebooks, note.get("parent_id", ""))
+                new = summarize.propose_title(body, date, chain, generics)
                 if new is None or not _title_ok(new):
                     new, why = None, "the model's title did not pass the title rules"
         except Exception as e:                            # one bad note must not stop the list
@@ -199,6 +222,8 @@ def _retitle_apply(args, out, input_fn) -> int:
     todo = [e for e in entries
             if e.get("id") and OLD_TITLE_RE.match(str(e.get("old_title", ""))) and _title_ok(e.get("new_title"))]
     skipped = len(entries) - len(todo)
+    excluded = excluded_tops(args)
+    notebooks = joplin.get_notebooks() if todo else []
     if not todo:
         out(f"Nothing to apply ({skipped} entr{'y' if skipped == 1 else 'ies'} without a valid proposal).")
         return 0
@@ -209,10 +234,14 @@ def _retitle_apply(args, out, input_fn) -> int:
         out("Cancelled. Nothing was changed.")
         return 0
     undo_path = retitle_dir() / f"undo-{_stamp()}.json"
-    done, changed_meanwhile, failed = [], 0, 0
+    done, changed_meanwhile, failed, excluded_now = [], 0, 0, 0
     for e in todo:
         try:
-            current = joplin.get_note(e["id"], fields="id,title")
+            current = joplin.get_note(e["id"], fields="id,title,parent_id")
+            if is_excluded(notebooks, current.get("parent_id", ""), excluded):
+                excluded_now += 1
+                out(f"refused (note is in an excluded notebook): {e['old_title']!r}")
+                continue
             if current.get("title") != e["old_title"]:
                 changed_meanwhile += 1
                 out(f"skipped (title changed since the dry run): {current.get('title')!r}")
@@ -223,7 +252,7 @@ def _retitle_apply(args, out, input_fn) -> int:
         except Exception as ex:
             failed += 1
             out(f"failed: {e['old_title']!r}: {type(ex).__name__}")
-    out(f"\nRetitled {len(done)}; skipped {skipped + changed_meanwhile}; failed {failed}.")
+    out(f"\nRetitled {len(done)}; skipped {skipped + changed_meanwhile}; refused (excluded notebook) {excluded_now}; failed {failed}.")
     if done:
         out(f"Undo file: {undo_path}\nTo put the old titles back:  python -m meeting_core reprocess --retitle --undo {undo_path}")
     return 0 if not failed else 1
@@ -302,6 +331,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--notebook", default=None, help="only notes whose notebook path contains this text")
     r.add_argument("--apply", default=None, metavar="FILE", help="write the titles in a proposal file (after you approve it)")
     r.add_argument("--undo", default=None, metavar="FILE", help="put back the old titles listed in an undo file")
+    r.add_argument("--exclude", action="append", metavar="NOTEBOOK",
+                   help="top-level notebook to leave alone, repeatable, added to the list in settings.json "
+                        "(retitle_exclude_notebooks; default Beekeeping and Personal)")
     r.add_argument("--yes", action="store_true", help="skip the typed confirmation")
     return ap
 

@@ -15,6 +15,10 @@ log = logging.getLogger("meeting_recorder")
 SETTINGS_FILE = Path.home() / ".local" / "share" / "meeting-recorder" / "settings.json"
 
 DEFAULT_MODEL = "claude-sonnet-4-6"
+# reprocess --retitle: notes under these top-level notebooks are never retitled, and these notebook
+# names are containers that must not become a title's "who". Both are editable in settings.json.
+DEFAULT_RETITLE_EXCLUDE = ["Beekeeping", "Personal"]
+DEFAULT_RETITLE_GENERIC = ["00 - fractional MedTech", "01 Active Engagements", "Random Engagements", "Inbox"]
 DEFAULT_SETTINGS = {"theme": "dark", "model": DEFAULT_MODEL}
 
 def load_settings() -> dict:
@@ -41,6 +45,27 @@ def update_settings(**changes) -> dict:
     settings.update(changes)
     _write_settings(settings)
     return settings
+
+
+def _read_list_setting(key: str, default: list[str]) -> list[str]:
+    """A list of non-empty strings from settings.json, read-only. The default when missing or not a list."""
+    try:
+        value = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get(key)
+    except Exception:
+        return list(default)
+    if not isinstance(value, list):
+        return list(default)
+    return [v.strip() for v in value if isinstance(v, str) and v.strip()]
+
+
+def get_retitle_excludes() -> list[str]:
+    """Top-level notebook titles that reprocess --retitle must leave alone (an empty list means none)."""
+    return _read_list_setting("retitle_exclude_notebooks", DEFAULT_RETITLE_EXCLUDE)
+
+
+def get_retitle_generics() -> list[str]:
+    """Container notebook names that never count as a title's "who"."""
+    return _read_list_setting("retitle_generic_notebooks", DEFAULT_RETITLE_GENERIC)
 
 
 def get_model() -> str:
