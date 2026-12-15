@@ -29,6 +29,7 @@ import threading
 import queue
 import datetime
 import json
+import re
 import warnings
 from pathlib import Path
 
@@ -283,7 +284,7 @@ def is_cuda_oom(exc: Exception) -> bool:
 
 
 # Version
-APP_VERSION = "2.0"
+APP_VERSION = "2.1"
 
 # Configuration
 CONFIG = {
@@ -482,11 +483,48 @@ def transcribe(audio_path: str, progress_cb=None) -> str:
 
 PROFILES_FILE = Path.home() / ".local" / "share" / "meeting-recorder" / "profiles.json"
 
+# ── Prompt pieces shared by the two built-in meeting profiles ────────────────
+# Placeholders are filled by build_prompt() at summarize time.
+USER_CONTEXT = (
+    "The user is Jason Glithero: fractional MedTech LLC (Atlanta, Georgia area) "
+    "and CPO of MedHive.ai."
+)
+
+TITLE_INSTRUCTION = (
+    "The first line of your response must be exactly:\n"
+    "TITLE: YYYY-MM-DD - <main person or org> - <topic, under 8 words>\n"
+    "Use {date} as the date. Then a blank line, then the notes."
+)
+
+ACTION_ITEM_RULES = (
+    "Write each action item exactly as: - [ ] Text (Owner: Name, due: YYYY-MM-DD)\n"
+    "Start Text with a verb and do not repeat the owner's name in it. "
+    "Add \", due: YYYY-MM-DD\" only when the speakers named one specific day, such as "
+    "\"next Friday\", \"December 9\" or \"the 9th\". Count weekdays and days of the month "
+    "forward from the current date. "
+    "For vague timing such as \"late January\", \"early next year\", \"Q1\" or \"soon\", "
+    "leave due out and keep the phrase in Text, for example: "
+    "- [ ] Define Phase 2 requirements by late January (Owner: Jason). "
+    "Never pick a date the speakers did not say. "
+    "When there is no due date, end the item with (Owner: Name). "
+    "If no owner is clear, the owner is Jason. "
+    "Do not use semicolons. Never write \"Not identified\" or \"TBD\" in an action item."
+)
+
+ATTENDEES_KNOWN = (
+    "Known attendees (use these names; do not guess locations, employers or backgrounds): {names}"
+)
+ATTENDEES_UNKNOWN = (
+    "Attendees are unknown. Do not guess them, and do not guess locations, employers "
+    "or backgrounds."
+)
+
 BUILTIN_PROFILES = [
     {
         "id":       "medical_device_meeting",
         "name":     "Medical Device Meeting",
         "builtin":  True,
+        "title_line": True,
         "system":   (
             "You are a professional meeting notes assistant for a medical device consultant "
             "specializing in FDA regulatory strategy, design controls, and R&D consulting. "
@@ -497,7 +535,11 @@ BUILTIN_PROFILES = [
         "prompt": """\
 Produce structured meeting notes in Markdown from the transcript below.
 The current date is {date}.
+{user_context}
 
+{attendees_context}
+
+{title_instruction}
 Use exactly this structure. Omit Decisions, Action Items, or Open Questions only \
 if genuinely empty. All other fields are always required.
 
@@ -505,8 +547,9 @@ if genuinely empty. All other fields are always required.
 
 **Date:** {date}
 
-**Attendees:** Extract all names mentioned or identifiable from the transcript. \
-Include organization or role where determinable. If not identifiable, write "Not identified."
+**Attendees:** List the known attendees above using those names, plus anyone else named in \
+the transcript. Give an organization or role only if the transcript or the known attendees say \
+so. If no attendees can be identified, write "Not identified."
 
 **Location:** Extract from transcript context. For virtual meetings, note the platform \
 if mentioned (e.g., "Virtual - Google Meet"). If not determinable, write "Not identified."
@@ -521,7 +564,7 @@ A concise paragraph (3-5 sentences) describing the purpose and key outcomes.
 - Bullet list of concrete decisions made, with enough context to stand alone.
 
 ## Action Items
-- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)
+{action_item_rules}
 
 ## Open Questions
 - Unresolved items, questions raised without resolution, or topics for follow-up.
@@ -539,6 +582,7 @@ TRANSCRIPT:
         "id":       "general_meeting",
         "name":     "General Meeting",
         "builtin":  True,
+        "title_line": True,
         "system":   (
             "You are a professional meeting notes assistant. "
             "Write with precision. Omit filler. Do not pad sections. "
@@ -548,13 +592,18 @@ TRANSCRIPT:
         "prompt": """\
 Produce structured meeting notes in Markdown from the transcript below.
 The current date is {date}.
+{user_context}
 
+{attendees_context}
+
+{title_instruction}
 ---
 
 **Date:** {date}
 
-**Attendees:** Extract all names mentioned or identifiable from the transcript. \
-Include organization or role where determinable. If not identifiable, write "Not identified."
+**Attendees:** List the known attendees above using those names, plus anyone else named in \
+the transcript. Give an organization or role only if the transcript or the known attendees say \
+so. If no attendees can be identified, write "Not identified."
 
 **Location:** Extract from transcript context. For virtual meetings, note the platform \
 if mentioned. If not determinable, write "Not identified."
@@ -569,7 +618,7 @@ A concise paragraph (3-5 sentences) describing the purpose and key outcomes.
 - Bullet list of concrete decisions made, with enough context to stand alone.
 
 ## Action Items
-- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)
+{action_item_rules}
 
 ## Open Questions
 - Unresolved items, questions raised without resolution, or topics for follow-up.
@@ -1083,9 +1132,84 @@ def form_to_prompts(form: dict) -> tuple[str, str]:
     return system, prompt
 
 
-def summarize(transcript: str, profile: dict | None = None) -> str:
+def attendees_context(attendees: str = "") -> str:
+    """Prompt text for the free-text Attendees field (empty means unknown)."""
+    names = " ".join((attendees or "").split())
+    return ATTENDEES_KNOWN.format(names=names) if names else ATTENDEES_UNKNOWN
+
+
+def build_prompt(profile: dict, transcript: str, date_str: str, attendees: str = "") -> str:
+    """Fill a profile's prompt template. Placeholders a template lacks are ignored."""
+    return profile.get("prompt", "{transcript}").format(
+        transcript=transcript,
+        date=date_str,
+        user_context=USER_CONTEXT,
+        attendees_context=attendees_context(attendees),
+        title_instruction=TITLE_INSTRUCTION.format(date=date_str),
+        action_item_rules=ACTION_ITEM_RULES,
+    )
+
+
+_TITLE_LINE_RE  = re.compile(r"^\s*[*#_`\s]*TITLE\s*:[*_`\s]*(.*?)[*_`\s]*$", re.IGNORECASE)
+_TITLE_VALUE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) - (\S.*?) - (\S.*)$")
+TITLE_MAX_LEN   = 150
+
+
+def split_title(text: str) -> tuple[str | None, str]:
     """
-    Summarize transcript using the given profile.
+    Parse and strip a first line "TITLE: YYYY-MM-DD - <person or org> - <topic>".
+    Returns (title, body). title is None when the line is missing or malformed,
+    so the caller falls back to "Meeting Notes - <timestamp>". A TITLE line that
+    is present but malformed is still removed from the body.
+    """
+    lines = text.lstrip().split("\n")
+    m = _TITLE_LINE_RE.match(lines[0]) if lines and lines[0].strip() else None
+    if not m:
+        return None, text.strip()
+    body = "\n".join(lines[1:]).strip()
+    value = m.group(1)
+    vm = _TITLE_VALUE_RE.match(value)
+    if not vm:
+        return None, body
+    try:
+        datetime.datetime.strptime(vm.group(1), "%Y-%m-%d")
+    except ValueError:
+        return None, body
+    return value[:TITLE_MAX_LEN], body
+
+
+_ACTION_ITEM_RE = re.compile(
+    r"^- \[ \] (?P<text>\S.*) \(Owner: (?P<owner>[^;,()]+?)(?:, due: (?P<due>\d{4}-\d{2}-\d{2}))?\)$"
+)
+
+
+def action_item_problems(line: str) -> list[str]:
+    """
+    Check one action item line against "- [ ] Text (Owner: Name, due: YYYY-MM-DD)".
+    Returns a list of problems; empty means the line is well formed.
+    """
+    problems = []
+    if ";" in line:
+        problems.append("semicolon")
+    if re.search(r"not identified", line, re.IGNORECASE):
+        problems.append("Not identified")
+    if re.search(r"\bTBD\b", line, re.IGNORECASE):
+        problems.append("TBD")
+    m = _ACTION_ITEM_RE.match(line.strip())
+    if not m:
+        problems.append("format")
+    elif m.group("due"):
+        try:
+            datetime.datetime.strptime(m.group("due"), "%Y-%m-%d")
+        except ValueError:
+            problems.append("bad date")
+    return problems
+
+
+def summarize(transcript: str, profile: dict | None = None, attendees: str = "") -> str:
+    """
+    Summarize transcript using the given profile. Returns the raw model text
+    (including any TITLE line; see summarize_note for the parsed form).
     Falls back to the Medical Device Meeting profile if none provided.
     """
     import anthropic
@@ -1096,9 +1220,7 @@ def summarize(transcript: str, profile: dict | None = None) -> str:
 
     date_str      = datetime.datetime.now().strftime("%Y-%m-%d")
     system_prompt = profile.get("system", "")
-    user_prompt   = profile.get("prompt", "{transcript}").format(
-        transcript=transcript, date=date_str,
-    )
+    user_prompt   = build_prompt(profile, transcript, date_str, attendees)
 
     client  = anthropic.Anthropic(api_key=CONFIG["anthropic_api_key"])
     message = client.messages.create(
@@ -1108,6 +1230,15 @@ def summarize(transcript: str, profile: dict | None = None) -> str:
         messages=[{"role": "user", "content": user_prompt}],
     )
     return message.content[0].text.strip()
+
+
+def summarize_note(transcript: str, profile: dict | None = None,
+                   attendees: str = "") -> tuple[str | None, str]:
+    """summarize() then split_title() for profiles flagged title_line. Returns (title, body)."""
+    raw = summarize(transcript, profile=profile, attendees=attendees)
+    if profile is None or profile.get("title_line"):
+        return split_title(raw)
+    return None, raw
 
 
 # Joplin API
@@ -1829,13 +1960,18 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
     def _worker_loop(self):
         """
         Persistent background thread that drains state.job_queue.
-        Each job is a (audio_path, profile) tuple.
+        Each job is an (audio_path, profile, attendees) tuple; shorter tuples
+        and bare paths are still accepted.
         """
         while True:
             job = state.job_queue.get()   # blocks until a job arrives
-            audio_path, profile = job if isinstance(job, tuple) else (job, None)
+            if not isinstance(job, tuple):
+                job = (job,)
+            audio_path = job[0]
+            profile    = job[1] if len(job) > 1 else None
+            attendees  = job[2] if len(job) > 2 else ""
             try:
-                self._process(audio_path, profile=profile)
+                self._process(audio_path, profile=profile, attendees=attendees)
             except Exception as e:
                 log.error("Worker loop unhandled exception: %s", e)
             finally:
@@ -1942,6 +2078,20 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         profile_row.append(btn_manage)
 
         box.append(profile_row)
+
+        # Optional free-text attendees, read when Stop is clicked. Not saved.
+        att_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        att_lbl = Gtk.Label(label="Attendees:")
+        att_lbl.set_xalign(0)
+        att_row.append(att_lbl)
+        self._attendees_entry = Gtk.Entry()
+        self._attendees_entry.set_hexpand(True)
+        self._attendees_entry.set_placeholder_text("Optional, e.g. Dana Lee (Acme), Sam Ortiz")
+        self._attendees_entry.set_tooltip_text(
+            "Names of the people in the meeting. Sent to the summary prompt so names are spelled right."
+        )
+        att_row.append(self._attendees_entry)
+        box.append(att_row)
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_row.set_homogeneous(True)
@@ -2434,7 +2584,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
         def worker():
             try:
-                summary = summarize(transcript, profile=profile)
+                title, summary = summarize_note(transcript, profile=profile)
             except Exception as e:
                 log.error("Re-summarize failed: %s", e)
                 GLib.idle_add(self._stop_pulse)
@@ -2452,7 +2602,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                 self._set_status("idle")
                 btn.set_label("🪄")
                 btn.set_sensitive(True)
-                self._pick_notebook_and_save(summary)
+                self._pick_notebook_and_save(summary, title)
                 return False
 
             GLib.idle_add(finish)
@@ -2465,10 +2615,12 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                 return
         self._stop_timer()
         profile    = self._get_selected_profile()
+        attendees  = self._attendees_entry.get_text().strip()
+        self._attendees_entry.set_text("")   # per meeting; never carried to the next one
         audio_path = stop_recording()
         if audio_path:
             queued = state.job_queue.qsize()
-            state.job_queue.put((audio_path, profile))
+            state.job_queue.put((audio_path, profile, attendees))
             if queued > 0:
                 notify(
                     "Meeting Recorder",
@@ -2479,7 +2631,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                 GLib.idle_add(self._set_status, "processing", "Transcribing...")
 
     # Processing pipeline
-    def _process(self, audio_path: str, profile: dict | None = None):
+    def _process(self, audio_path: str, profile: dict | None = None, attendees: str = ""):
         transcript_cache = None   # defined here so finally block can always reference it
         try:
             queued = state.job_queue.qsize()
@@ -2543,7 +2695,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
             while True:
                 try:
-                    summary = summarize(transcript, profile=profile)
+                    title, summary = summarize_note(transcript, profile=profile, attendees=attendees)
                     break
 
                 except Exception as e:
@@ -2603,7 +2755,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                     # ── Any other error — re-raise to outer handler ────────────
                     raise
 
-            GLib.idle_add(self._pick_notebook_and_save, summary)
+            GLib.idle_add(self._pick_notebook_and_save, summary, title)
 
         except Exception as e:
             GLib.idle_add(self._stop_pulse)
@@ -2767,11 +2919,11 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         dialog.present()
 
     # Notebook picker
-    def _pick_notebook_and_save(self, summary: str):
+    def _pick_notebook_and_save(self, summary: str, title: str | None = None):
         try:
             notebooks = get_notebooks()
         except Exception as e:
-            self._show_joplin_mid_error(summary, str(e))
+            self._show_joplin_mid_error(summary, str(e), title)
             return
 
         picker = NotebookPicker(self, build_display_tree(notebooks))
@@ -2784,7 +2936,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                 self._set_status("idle")
                 return
             timestamp  = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-            note_title = f"Meeting Notes - {timestamp}"
+            note_title = title or f"Meeting Notes - {timestamp}"
             try:
                 create_joplin_note(note_title, summary, notebook_id)
                 notify("Meeting Recorder", f'Note created: "{note_title}"')
@@ -2797,7 +2949,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         picker.present()
 
     # Mid-session Joplin error
-    def _show_joplin_mid_error(self, summary: str, error: str):
+    def _show_joplin_mid_error(self, summary: str, error: str, title: str | None = None):
         notify("Joplin Error", "Cannot reach Joplin. Open Joplin and click Retry.")
         dialog = InfoDialog(
             self, "Cannot Connect to Joplin",
@@ -2813,9 +2965,9 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             dlg.destroy()
             if response == Gtk.ResponseType.OK:
                 if joplin_is_reachable():
-                    self._pick_notebook_and_save(summary)
+                    self._pick_notebook_and_save(summary, title)
                 else:
-                    self._show_joplin_mid_error(summary, "Still unreachable.")
+                    self._show_joplin_mid_error(summary, "Still unreachable.", title)
             else:
                 notify("Meeting Recorder", "Note discarded.")
                 self._set_status("idle")
@@ -2824,7 +2976,8 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
     # ── OOM dialog (shown after saving pending) ───────────────────────────────
 
-    def _resume_from_transcript(self, audio_path: str, transcript: str, profile: dict | None = None):
+    def _resume_from_transcript(self, audio_path: str, transcript: str, profile: dict | None = None,
+                                attendees: str = ""):
         """
         Resume a pending recording using a saved transcript, skipping Whisper.
         Goes straight to summarization (or diarization if requested and VRAM available).
@@ -2835,7 +2988,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
             while True:
                 try:
-                    summary = summarize(transcript, profile=profile)
+                    title, summary = summarize_note(transcript, profile=profile, attendees=attendees)
                     break
                 except Exception as e:
                     err = str(e).lower()
@@ -2851,7 +3004,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                     else:
                         raise
 
-            GLib.idle_add(self._pick_notebook_and_save, summary)
+            GLib.idle_add(self._pick_notebook_and_save, summary, title)
 
         except Exception as e:
             log.error("Resume from transcript failed:\n%s", traceback.format_exc())
@@ -2964,6 +3117,12 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         combo.set_selected(current_idx)
         content.append(combo)
 
+        att_lbl = Gtk.Label(label="Attendees (optional):", xalign=0)
+        content.append(att_lbl)
+        att_entry = Gtk.Entry()
+        att_entry.set_placeholder_text("e.g. Dana Lee (Acme), Sam Ortiz")
+        content.append(att_entry)
+
         outer.append(content)
         outer.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
@@ -2986,8 +3145,9 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         def on_queue(b):
             idx     = combo.get_selected()
             profile = profiles[idx] if 0 <= idx < len(profiles) else profiles[0]
+            attendees = att_entry.get_text().strip()
             win.destroy()
-            self._queue_import(file_path, profile)
+            self._queue_import(file_path, profile, attendees)
 
         queue_btn.connect("clicked", on_queue)
         btn_row.append(queue_btn)
@@ -2996,7 +3156,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         win.set_child(outer)
         win.present()
 
-    def _queue_import(self, file_path: str, profile: dict):
+    def _queue_import(self, file_path: str, profile: dict, attendees: str = ""):
         """
         Copy the imported file into the pending directory, write a sidecar,
         and enqueue it for processing exactly like a normal recording.
@@ -3017,7 +3177,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             return
 
         queued = state.job_queue.qsize()
-        state.job_queue.put((str(wav_dest), profile))
+        state.job_queue.put((str(wav_dest), profile, attendees))
 
         if queued > 0:
             notify("Meeting Recorder",
