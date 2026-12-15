@@ -4,7 +4,7 @@ import datetime
 import re
 from meeting_core.config import CONFIG
 from meeting_core.store import get_model
-from meeting_core.profiles import ACTION_ITEM_RULES, ATTENDEES_KNOWN, ATTENDEES_UNKNOWN, TITLE_INSTRUCTION, USER_CONTEXT, load_profiles
+from meeting_core.profiles import ACTION_ITEM_RULES, ATTENDEES_KNOWN, ATTENDEES_UNKNOWN, TITLE_INSTRUCTION, USER_CONTEXT, USER_NAME_WORDS, load_profiles
 
 
 def _format_transcript_note(audio_path: str, transcript: str, meeting_start=None) -> str:
@@ -57,12 +57,13 @@ _TITLE_VALUE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) - (\S.*?) - (\S.*)$")
 
 TITLE_MAX_LEN   = 150
 
-def split_title(text: str) -> tuple[str | None, str]:
+def split_title(text: str, user_words: tuple = USER_NAME_WORDS) -> tuple[str | None, str]:
     """
-    Parse and strip a first line "TITLE: YYYY-MM-DD - <person or org> - <topic>".
-    Returns (title, body). title is None when the line is missing or malformed,
-    so the caller falls back to "Meeting Notes - <timestamp>". A TITLE line that
-    is present but malformed is still removed from the body.
+    Parse and strip a first line "TITLE: YYYY-MM-DD - <who> - <topic>".
+    Returns (title, body). title is None when the line is missing or malformed, or when <who>
+    names the user (user_words), so the caller falls back to "Meeting Notes - <timestamp>".
+    A TITLE line that is present but rejected is still removed from the body. A reply that opens
+    with prose instead of a TITLE line comes back untouched with no title.
     """
     lines = text.lstrip().split("\n")
     m = _TITLE_LINE_RE.match(lines[0]) if lines and lines[0].strip() else None
@@ -76,6 +77,8 @@ def split_title(text: str) -> tuple[str | None, str]:
     try:
         datetime.datetime.strptime(vm.group(1), "%Y-%m-%d")
     except ValueError:
+        return None, body
+    if user_words and re.search(r"\b(?:" + "|".join(map(re.escape, user_words)) + r")\b", vm.group(2), re.IGNORECASE):
         return None, body
     return value[:TITLE_MAX_LEN], body
 
@@ -104,6 +107,25 @@ def action_item_problems(line: str) -> list[str]:
         except ValueError:
             problems.append("bad date")
     return problems
+
+_ACTION_SECTION_RE = re.compile(r"^## Action Items[ \t]*\n(.*?)(?=^## |^---[ \t]*$|\Z)", re.M | re.S)
+
+
+def action_section_problems(body: str) -> list[str]:
+    """
+    Check the Action Items section of a finished note: either the single word None, or lines
+    that each pass action_item_problems. Returns a list of problems; empty means fine.
+    """
+    m = _ACTION_SECTION_RE.search(body)
+    if not m:
+        return ["no Action Items section"]
+    lines = [ln.strip() for ln in m.group(1).splitlines() if ln.strip()]
+    if not lines:
+        return ["empty Action Items section"]
+    if lines in (["None"], ["None."]):
+        return []
+    return [f"{p}: {ln[:60]}" for ln in lines for p in action_item_problems(ln)]
+
 
 def summarize(transcript: str, profile: dict | None = None, attendees: str = "",
               meeting_date: str | None = None) -> str:

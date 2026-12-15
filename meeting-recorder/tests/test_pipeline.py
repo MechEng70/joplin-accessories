@@ -337,3 +337,20 @@ def test_run_job_passes_the_fourth_element(job, fakes):
 def test_resummarize_passes_the_meeting_date(fakes):
     pipeline.resummarize("t", MED, "Dana", "2026-11-03")
     assert fakes.dates == ["2026-11-03"]
+
+
+def test_prose_reply_without_a_title_is_filed_with_the_meeting_time_title(job, monkeypatch):
+    """Whole path with the real summarize_note: a model reply that opens with prose, no TITLE line."""
+    import sys, types
+    prose = "The transcript contains only small talk, so I cannot produce notes."
+
+    class Client:
+        def __init__(self, api_key):
+            self.messages = types.SimpleNamespace(create=lambda **kw: types.SimpleNamespace(
+                content=[types.SimpleNamespace(text=prose)]))
+
+    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=Client))
+    monkeypatch.setattr(pipeline, "transcribe", lambda path, progress_cb=None: "made up small talk")
+    r = FakeReporter()
+    pipeline.process_job(str(job), MED, "", r)
+    assert r.of("note_ready") == [("note_ready", prose, "Meeting Notes - 2026-12-01 09:00")]

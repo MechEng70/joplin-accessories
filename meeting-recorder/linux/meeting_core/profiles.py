@@ -13,13 +13,28 @@ USER_CONTEXT = (
     "and CPO of MedHive.ai."
 )
 
+# Words that mean the user. A TITLE whose "who" contains one is rejected (see summarize.split_title).
+USER_NAME_WORDS = ("jason", "glithero")
+
 TITLE_INSTRUCTION = (
-    "The first line of your response must be exactly:\n"
-    "TITLE: YYYY-MM-DD - <main person or org> - <topic, under 8 words>\n"
-    "Use {date} as the date. Then a blank line, then the notes."
+    "The first line of your response must always be exactly:\n"
+    "TITLE: YYYY-MM-DD - <who> - <topic, under 8 words>\n"
+    "Use {date} as the date. This line is required for every transcript, including small talk, "
+    "a very short recording or content that is not a meeting. Never answer with an explanation, "
+    "a refusal or a request for a better transcript instead of it; if the content is not a meeting, "
+    "still write the TITLE line and then short notes in the structure below, and say so in the Summary. "
+    "<who> is the main outside person or organization named in the transcript: a company, client, "
+    "vendor or person. When there is no organization, use the other attendees' first names. "
+    "Never put the user, Jason Glithero, in <who>. "
+    "Write Unknown only when no outside person or organization is named at all. "
+    "When there is no clear topic, describe what was said, for example Casual conversation. "
+    "Then a blank line, then the notes."
 )
 
 ACTION_ITEM_RULES = (
+    "Add an action item only when someone said they would do something, or was asked to and agreed. "
+    "Ideas, interest and small talk are not action items. "
+    "If nobody committed to anything, write None under Action Items and nothing else.\n"
     "Write each action item exactly as: - [ ] Text (Owner: Name, due: YYYY-MM-DD)\n"
     "Start Text with a verb and do not repeat the owner's name in it. "
     "Add \", due: YYYY-MM-DD\" only when the speakers named one specific day, such as "
@@ -30,7 +45,7 @@ ACTION_ITEM_RULES = (
     "- [ ] Define Phase 2 requirements by late January (Owner: Jason). "
     "Never pick a date the speakers did not say. "
     "When there is no due date, end the item with (Owner: Name). "
-    "If no owner is clear, the owner is Jason. "
+    "When a commitment is clear but the owner is not, the owner is Jason. "
     "Do not use semicolons. Never write \"Not identified\" or \"TBD\" in an action item."
 )
 
@@ -64,8 +79,9 @@ The meeting date is {date}.
 {attendees_context}
 
 {title_instruction}
-Use exactly this structure. Omit Decisions, Action Items, or Open Questions only \
-if genuinely empty. All other fields are always required.
+Use exactly this structure. Omit Decisions or Open Questions only if genuinely empty. \
+Action Items is always present: write None when nobody committed to anything. \
+All other fields are always required.
 
 ---
 

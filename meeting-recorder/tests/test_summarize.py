@@ -108,3 +108,39 @@ def test_transcribe_only_note_uses_the_meeting_time():
     import datetime
     note = sm._format_transcript_note("/x/a.wav", "one", datetime.datetime(2026, 11, 3, 9, 5))
     assert "**Date:** 2026-11-03" in note and "**Time:** 09:05" in note
+
+
+def test_title_line_is_required_even_for_non_meetings():
+    p = sm.build_prompt(MED, "t", "2026-12-15", "")
+    for phrase in ("must always be exactly", "small talk", "Never answer with an explanation, a refusal",
+                   "Never put the user, Jason Glithero, in <who>",
+                   "Write Unknown only when no outside person or organization is named", "Casual conversation"):
+        assert phrase in p, phrase
+
+
+def test_who_rule_is_in_both_title_profiles():
+    for pid in ("medical_device_meeting", "general_meeting"):
+        prof = next(x for x in BUILTIN_PROFILES if x["id"] == pid)
+        assert "{title_instruction}" in prof["prompt"]
+        p = sm.build_prompt(prof, "t", "2026-12-15", "")
+        assert "main outside person or organization" in p and "other attendees' first names" in p
+
+
+def test_no_commitment_means_none_and_filler_owner_rule_is_gone():
+    p = sm.build_prompt(MED, "t", "2026-12-15", "")
+    assert "write None under Action Items" in p
+    assert "write None when nobody committed" in p                 # the Medical Device header sentence
+    assert "Omit Decisions, Action Items" not in p
+    assert "If no owner is clear, the owner is Jason" not in p
+    assert "When a commitment is clear but the owner is not, the owner is Jason" in p
+
+
+def test_reply_that_skips_the_title_gives_no_title(fake_api):
+    fake_api.reply = "The transcript contains only small talk.\n\nI cannot produce notes."
+    title, body = sm.summarize_note("t", profile=MED)
+    assert title is None and body.startswith("The transcript contains only small talk.")
+
+
+def test_reply_naming_the_user_in_the_title_gives_no_title(fake_api):
+    fake_api.reply = "TITLE: 2026-12-15 - Jason Glithero - Casual conversation\n\n**Date:** x"
+    assert sm.summarize_note("t", profile=MED) == (None, "**Date:** x")

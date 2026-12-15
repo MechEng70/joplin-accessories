@@ -20,7 +20,16 @@
 - Attendees now live in the sidecar (written at Stop and Import) and in new history entries, so Resume Pending and
   history re-summarize keep them. Sidecars and history entries get `v: 2`, `meeting_start`, `attendees`; old ones still
   work. Saving a failed job no longer drops these keys.
-- Tests: 112 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
+- Prompt rules (Medical Device Meeting and General Meeting):
+  - The TITLE line always comes first, even for small talk, a very short recording or a non-meeting (seen: a casual
+    conversation got a prose reply with no TITLE and the timestamp title). Nothing to name: `Unknown`; no clear topic:
+    describe what was said ("Casual conversation").
+  - The title's "who" is the main outside person or organization, or the other attendees' first names; never the
+    user. A title whose "who" names Jason or Glithero is rejected and the timestamp title is used.
+  - No commitment said, no action item: the section says `None`. The owner is Jason only when a commitment is clear and
+    its owner is not. The Medical Device header no longer says to omit an empty Action Items section.
+  - New check `action_section_problems` for a whole Action Items section (used by tests and the CLI).
+- Tests: 135 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
 - Fix: one corrupt line in `transcript_history.jsonl` no longer hides the whole history or loses it on the next
   transcript. Bad lines are skipped with a logged warning (line number only, never the text). A new transcript is
   normally just appended. The file is rewritten only to trim it past 50 entries or to drop a bad line; before that the
