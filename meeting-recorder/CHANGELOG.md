@@ -8,7 +8,11 @@
   A blank or odd value falls back to the default.
 - Fix: switching the theme rewrote `settings.json` from the theme alone; it now changes only `theme`, so other
   settings (like `model`) survive.
-- Tests: 49 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
+- Pipeline: the job logic that lived in the window (`_process`, `_resume_from_transcript`, the worker loop) moved to
+  `meeting_core/pipeline.py`, which talks to the window only through a `Reporter`. Same retries, dialogs and clean-up.
+  One difference: after "Save & Quit" on a persistent API error the transcript is now saved before the job ends
+  (before, the dialog saved it in parallel with the job's own clean-up).
+- Tests: 70 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
 - Known, unchanged in this step: one corrupt line in `transcript_history.jsonl` makes the whole history load as empty,
   and the next transcript then overwrites the file. Characterized by a test; to be fixed in a later step.
 

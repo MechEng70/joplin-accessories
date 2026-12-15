@@ -25,13 +25,11 @@ import subprocess
 import tempfile
 import threading
 import datetime
-import json
 import warnings
 from pathlib import Path
 
 # Logging — full tracebacks go to ~/.local/share/meeting-recorder/meeting_recorder.log
 import logging
-import traceback
 
 LOG_FILE = Path.home() / ".local" / "share" / "meeting-recorder" / "meeting_recorder.log"
 LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -60,17 +58,15 @@ except ImportError:
     print("ERROR: pip install requests")
     sys.exit(1)
 
-
 # Core (no GTK): everything that is not a window.
 from meeting_core.config import missing_env_vars
 from meeting_core.joplin import create_joplin_note, get_notebooks, joplin_is_reachable
 from meeting_core.notify import notify
+from meeting_core.pipeline import Reporter, process_job, resummarize, resume_job, run_job
 from meeting_core.profiles import form_to_prompts, load_profiles, save_profiles
-from meeting_core.recorder import _update_sidecar_status, discard_pending, kill_all_orphan_ffmpeg, list_pending, pending_dir, pid_file_for, save_pending, start_recording, state, stop_recording, write_sidecar
+from meeting_core.recorder import discard_pending, kill_all_orphan_ffmpeg, list_pending, pending_dir, pid_file_for, start_recording, state, stop_recording, write_sidecar
 from meeting_core.route import build_display_tree
-from meeting_core.store import HISTORY_FILE, _format_history_label, append_history_entry, load_history, load_settings, update_settings
-from meeting_core.summarize import _format_transcript_note, summarize_note
-from meeting_core.transcribe import is_cuda_oom, transcribe
+from meeting_core.store import HISTORY_FILE, _format_history_label, load_history, load_settings, update_settings
 
 # Version
 APP_VERSION = "2.1"
@@ -739,6 +735,64 @@ class NotebookPicker(Gtk.Window):
         row = self._list_box.get_selected_row()
         return row._notebook_id if row else self.selected_id
 
+class GuiReporter(Reporter):
+    """
+    Shows pipeline events in the window. The pipeline calls these from its worker thread, so
+    everything that touches GTK goes through GLib.idle_add. ask_* block the worker until the
+    user answers the dialog.
+    """
+
+    log_file = str(LOG_FILE)
+
+    def __init__(self, win):
+        self._w = win
+
+    def status(self, state, detail=""):
+        GLib.idle_add(self._w._set_status, state, detail)
+
+    def notify(self, title, body):
+        notify(title, body)
+
+    def progress_start(self):
+        GLib.idle_add(self._w._show_progress, True)
+        GLib.idle_add(self._w._start_gpu_polling)
+
+    def progress(self, fraction, seg_end, duration):
+        GLib.idle_add(self._w._update_progress, fraction, seg_end, duration)
+
+    def progress_end(self):
+        GLib.idle_add(self._w._stop_pulse)
+        GLib.idle_add(self._w._show_progress, False)
+        GLib.idle_add(self._w._stop_gpu_polling)
+
+    def history_changed(self):
+        GLib.idle_add(self._w._reload_history)
+
+    def pending_changed(self):
+        GLib.idle_add(self._w._refresh_resume_button)
+
+    def note_ready(self, body, title):
+        GLib.idle_add(self._w._pick_notebook_and_save, body, title)
+
+    def ask_funds(self, audio_path):
+        answered = threading.Event()
+        GLib.idle_add(self._w._show_funds_dialog, answered, audio_path)
+        answered.wait()
+        return not getattr(answered, "cancelled", False)
+
+    def ask_server_retry(self, audio_path, transcript_path, error):
+        answered = threading.Event()
+        GLib.idle_add(self._w._show_api_error_dialog, answered, audio_path, error)
+        answered.wait()
+        return not getattr(answered, "cancelled", False)
+
+    def error(self, title, message):
+        GLib.idle_add(self._w._show_error_dialog, title, message)
+
+    def oom(self):
+        GLib.idle_add(self._w._show_oom_dialog)
+
+
 # Main window
 class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
@@ -752,6 +806,8 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         self._apply_theme(self._theme)
         self._set_status("idle")
 
+        self._reporter = GuiReporter(self)
+
         # Start persistent worker thread that drains the job queue.
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
         self._worker.start()
@@ -764,27 +820,11 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         """
         Persistent background thread that drains state.job_queue.
         Each job is an (audio_path, profile, attendees) tuple; shorter tuples
-        and bare paths are still accepted.
+        and bare paths are still accepted (see meeting_core.pipeline.unpack_job).
         """
         while True:
             job = state.job_queue.get()   # blocks until a job arrives
-            if not isinstance(job, tuple):
-                job = (job,)
-            audio_path = job[0]
-            profile    = job[1] if len(job) > 1 else None
-            attendees  = job[2] if len(job) > 2 else ""
-            try:
-                self._process(audio_path, profile=profile, attendees=attendees)
-            except Exception as e:
-                log.error("Worker loop unhandled exception: %s", e)
-            finally:
-                state.job_queue.task_done()
-                remaining = state.job_queue.qsize()
-                if remaining > 0:
-                    GLib.idle_add(
-                        self._set_status, "processing",
-                        f"Transcribing...  [{remaining} queued]"
-                    )
+            run_job(job, self._reporter)
 
     def _setup_css(self):
         css = b"""
@@ -1387,7 +1427,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
         def worker():
             try:
-                title, summary = summarize_note(transcript, profile=profile)
+                title, summary = resummarize(transcript, profile)
             except Exception as e:
                 log.error("Re-summarize failed: %s", e)
                 GLib.idle_add(self._stop_pulse)
@@ -1435,225 +1475,16 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
     # Processing pipeline
     def _process(self, audio_path: str, profile: dict | None = None, attendees: str = ""):
-        transcript_cache = None   # defined here so finally block can always reference it
-        try:
-            queued = state.job_queue.qsize()
-            label  = f"Transcribing...  [{queued} queued]" if queued > 0 else "Transcribing..."
-            GLib.idle_add(self._show_progress, True)
-            GLib.idle_add(self._start_gpu_polling)
-            GLib.idle_add(self._set_status, "processing", label)
-            notify("Meeting Recorder", "Transcribing audio...")
-
-            # Update sidecar: recording is now in transcription.
-            _update_sidecar_status(audio_path, "transcribing")
-
-            def on_progress(fraction, seg_end, duration):
-                GLib.idle_add(self._update_progress, fraction, seg_end, duration)
-
-            transcript = transcribe(audio_path, progress_cb=on_progress)
-
-            GLib.idle_add(self._stop_pulse)
-            GLib.idle_add(self._show_progress, False)
-            GLib.idle_add(self._stop_gpu_polling)
-
-            if not transcript.strip():
-                notify("Meeting Recorder", "Transcript was empty. Check audio routing.")
-                GLib.idle_add(self._set_status, "idle")
-                return
-
-            # Persist transcript to a temp file immediately after Whisper
-            # completes. If diarization or summarization crashes the process,
-            # the transcript is recoverable from the pending directory.
-            transcript_cache = Path(audio_path).with_suffix(".transcript.txt")
-            try:
-                transcript_cache.write_text(transcript, encoding="utf-8")
-                log.info("Transcript cached to %s", transcript_cache)
-            except Exception as e:
-                log.warning("Could not cache transcript: %s", e)
-                transcript_cache = None
-
-            try:
-                append_history_entry(Path(audio_path).name, transcript)
-                GLib.idle_add(self._reload_history)
-            except Exception as e:
-                log.warning("Could not append history entry: %s", e)
-
-            # Check for transcribe-only profile — skip summarization entirely.
-            if profile and profile.get("transcribe_only"):
-                log.info("Transcribe-only profile — skipping summarization.")
-                GLib.idle_add(self._set_status, "processing", "Filing transcript...")
-                note_body = _format_transcript_note(audio_path, transcript)
-                GLib.idle_add(self._pick_notebook_and_save, note_body)
-                return
-
-            # Update sidecar: transcription done, moving to summarization.
-            _update_sidecar_status(audio_path, "summarizing", str(transcript_cache) if transcript_cache else "")
-
-            GLib.idle_add(self._set_status, "processing", "Summarizing...")
-            notify("Meeting Recorder", "Summarizing with Claude...")
-
-            import time
-            auto_retry_count = 0
-            MAX_AUTO_RETRIES = 3
-
-            while True:
-                try:
-                    title, summary = summarize_note(transcript, profile=profile, attendees=attendees)
-                    break
-
-                except Exception as e:
-                    err     = str(e).lower()
-                    err_str = str(e)
-
-                    # ── Insufficient funds ────────────────────────────────────
-                    if any(k in err for k in ("credit balance", "too low", "billing", "payment", "402")):
-                        retry_event = threading.Event()
-                        GLib.idle_add(self._show_funds_dialog, retry_event, audio_path)
-                        retry_event.wait()
-                        if getattr(retry_event, "cancelled", False):
-                            GLib.idle_add(self._set_status, "idle")
-                            return
-                        GLib.idle_add(self._set_status, "processing", "Retrying...")
-                        auto_retry_count = 0
-                        continue
-
-                    # ── Transient server error (500/502/503/529) ──────────────
-                    # These are Anthropic-side blips. Retry with backoff up to
-                    # MAX_AUTO_RETRIES times before asking the user what to do.
-                    is_server_error = any(k in err for k in (
-                        "500", "502", "503", "529",
-                        "internal server error", "overloaded",
-                        "service unavailable", "bad gateway",
-                    ))
-
-                    if is_server_error and auto_retry_count < MAX_AUTO_RETRIES:
-                        auto_retry_count += 1
-                        wait = 10 * auto_retry_count   # 10s, 20s, 30s
-                        log.warning(
-                            "Anthropic server error (attempt %d/%d), retrying in %ds: %s",
-                            auto_retry_count, MAX_AUTO_RETRIES, wait, err_str
-                        )
-                        GLib.idle_add(
-                            self._set_status, "processing",
-                            f"API error, retrying in {wait}s... ({auto_retry_count}/{MAX_AUTO_RETRIES})"
-                        )
-                        time.sleep(wait)
-                        continue
-
-                    # ── Persistent server error — ask user ────────────────────
-                    if is_server_error:
-                        retry_event = threading.Event()
-                        GLib.idle_add(
-                            self._show_api_error_dialog, retry_event,
-                            audio_path, transcript_cache, err_str
-                        )
-                        retry_event.wait()
-                        if getattr(retry_event, "cancelled", False):
-                            GLib.idle_add(self._set_status, "idle")
-                            return
-                        auto_retry_count = 0
-                        GLib.idle_add(self._set_status, "processing", "Retrying...")
-                        continue
-
-                    # ── Any other error — re-raise to outer handler ────────────
-                    raise
-
-            GLib.idle_add(self._pick_notebook_and_save, summary, title)
-
-        except Exception as e:
-            GLib.idle_add(self._stop_pulse)
-            GLib.idle_add(self._show_progress, False)
-            GLib.idle_add(self._stop_gpu_polling)
-
-            # Always log the full traceback to the log file.
-            log.error("Processing failed:\n%s", traceback.format_exc())
-
-            if is_cuda_oom(e):
-                try:
-                    # Pass transcript if we have it so summarization can
-                    # resume without re-running Whisper.
-                    cached_transcript = ""
-                    if transcript_cache and transcript_cache.exists():
-                        cached_transcript = transcript_cache.read_text(encoding="utf-8")
-                        transcript_cache.unlink(missing_ok=True)
-                    save_pending(audio_path, transcript=cached_transcript)
-                    GLib.idle_add(self._set_status, "idle")
-                    GLib.idle_add(self._show_oom_dialog)
-                    return
-                except Exception as save_err:
-                    log.error("save_pending failed: %s", save_err)
-                    GLib.idle_add(
-                        self._show_error_dialog,
-                        "Save Failed",
-                        f"GPU out of memory and recording could not be saved.\n\n"
-                        f"See log for details:\n{LOG_FILE}",
-                    )
-            else:
-                # Save transcript to pending before showing the error so
-                # nothing is lost — the user can resume from the Resume button.
-                try:
-                    cached = ""
-                    if transcript_cache and transcript_cache.exists():
-                        cached = transcript_cache.read_text(encoding="utf-8")
-                        transcript_cache.unlink(missing_ok=True)
-                    if cached:
-                        save_pending(audio_path, transcript=cached)
-                        GLib.idle_add(self._refresh_resume_button)
-                        log.info("Transcript saved to pending after error.")
-                except Exception as save_err:
-                    log.error("Could not save pending after error: %s", save_err)
-
-                short = str(e).split("\n")[0][:200]
-                GLib.idle_add(
-                    self._show_error_dialog,
-                    "Processing Error",
-                    f"{short}\n\n"
-                    "Your transcript has been saved to the pending queue.\n"
-                    "Use the Resume button when ready.\n\n"
-                    f"Full details logged to:\n{LOG_FILE}",
-                )
-
-            GLib.idle_add(self._set_status, "idle")
-        finally:
-            with state.lock:
-                state.processing = False
-            # Clean up all files for this job.
-            # The WAV and sidecar now live in the pending dir — delete them
-            # on success. On error paths, save_pending keeps them intentionally.
-            try:
-                wav = Path(audio_path)
-                sidecar = wav.with_suffix(".json")
-                # Only delete if sidecar is NOT in a failed/pending state —
-                # error handlers set status to "failed" before we get here.
-                if sidecar.exists():
-                    data = json.loads(sidecar.read_text())
-                    if data.get("status") not in ("failed",):
-                        wav.unlink(missing_ok=True)
-                        sidecar.unlink(missing_ok=True)
-                else:
-                    wav.unlink(missing_ok=True)
-            except Exception:
-                pass
-            try:
-                if transcript_cache and transcript_cache.exists():
-                    transcript_cache.unlink(missing_ok=True)
-            except Exception:
-                pass
-            # Only return to idle if no more jobs are waiting.
-            if state.job_queue.empty():
-                GLib.idle_add(self._set_status, "idle")
+        """Transcribe and summarize one job. The logic lives in meeting_core.pipeline."""
+        process_job(audio_path, profile, attendees, self._reporter)
 
     # API server error dialog (500/502/503 after retries exhausted)
     def _show_api_error_dialog(
         self,
         retry_event: threading.Event,
         audio_path: str,
-        transcript_cache,
         error: str,
     ):
-        GLib.idle_add(self._set_status, "processing", "API error")
-        notify("Meeting Recorder", "Anthropic API error. Transcript saved — you can retry later.")
-
         dialog = InfoDialog(
             self,
             "Anthropic API Error",
@@ -1674,20 +1505,9 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             if response == Gtk.ResponseType.OK:
                 retry_event.set()
             else:
-                # Save transcript to pending so it can be resumed later.
+                # The pipeline saves the transcript to pending after this returns.
                 retry_event.cancelled = True
                 retry_event.set()
-                try:
-                    cached = ""
-                    if transcript_cache and Path(transcript_cache).exists():
-                        cached = Path(transcript_cache).read_text(encoding="utf-8")
-                        Path(transcript_cache).unlink(missing_ok=True)
-                    save_pending(audio_path, transcript=cached)
-                    notify("Meeting Recorder", "Transcript saved. Use Resume when ready.")
-                    GLib.idle_add(self._refresh_resume_button)
-                except Exception as ex:
-                    log.error("save_pending after API error: %s", ex)
-                    notify("Meeting Recorder", "Could not save pending. Check log.")
 
         dialog.connect_response(on_response)
         dialog.present()
@@ -1717,7 +1537,6 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             else:
                 retry_event.cancelled = True
                 retry_event.set()
-                notify("Meeting Recorder", "Summarization cancelled.")
         dialog.connect_response(on_response)
         dialog.present()
 
@@ -1781,44 +1600,8 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
     def _resume_from_transcript(self, audio_path: str, transcript: str, profile: dict | None = None,
                                 attendees: str = ""):
-        """
-        Resume a pending recording using a saved transcript, skipping Whisper.
-        Goes straight to summarization (or diarization if requested and VRAM available).
-        """
-        try:
-            notify("Meeting Recorder", "Resuming from saved transcript...")
-            GLib.idle_add(self._set_status, "processing", "Summarizing...")
-
-            while True:
-                try:
-                    title, summary = summarize_note(transcript, profile=profile, attendees=attendees)
-                    break
-                except Exception as e:
-                    err = str(e).lower()
-                    if any(k in err for k in ("credit balance", "too low", "billing", "payment", "402")):
-                        retry_event = threading.Event()
-                        GLib.idle_add(self._show_funds_dialog, retry_event, audio_path)
-                        retry_event.wait()
-                        if getattr(retry_event, "cancelled", False):
-                            GLib.idle_add(self._set_status, "idle")
-                            return
-                        GLib.idle_add(self._set_status, "processing", "Retrying...")
-                        continue
-                    else:
-                        raise
-
-            GLib.idle_add(self._pick_notebook_and_save, summary, title)
-
-        except Exception as e:
-            log.error("Resume from transcript failed:\n%s", traceback.format_exc())
-            short = str(e).split("\n")[0][:200]
-            GLib.idle_add(self._show_error_dialog, "Resume Error",
-                          f"{short}\n\nFull details logged to:\n{LOG_FILE}")
-            GLib.idle_add(self._set_status, "idle")
-        finally:
-            with state.lock:
-                state.processing = False
-            Path(audio_path).unlink(missing_ok=True)
+        """Resume a pending recording from its saved transcript, skipping Whisper."""
+        resume_job(audio_path, transcript, profile, attendees, self._reporter)
 
     def _show_error_dialog(self, title: str, message: str):
         """Show a visible error dialog — used instead of silent notify-send."""
