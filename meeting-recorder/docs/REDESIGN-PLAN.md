@@ -1,6 +1,6 @@
 # Meeting Recorder redesign plan v2 (from v2.1)
 
-Status: draft for review. No code changed by this document.
+Status: Phase 1 in progress. Open questions answered by Jason on 2026-12-15 (section 8).
 Base: v2.1 (`meeting-recorder/linux/meeting_gui.py`, commit `58f5e62`). Line numbers below refer to that commit.
 Replaces the plan drafted from v1.11. Written so a fresh session can pick up any phase cold.
 
@@ -121,7 +121,12 @@ L over 500 (Phase 1's moved code does not count as new lines). I stop after each
 Recommended commit order, with a pause for you after 1.2 because everything after it builds on the split.
 
 1. **1.1 Extract the pure modules, no behavior change.** Move code verbatim into `recorder`, `transcribe`, `profiles`,
-   `summarize`, `joplin`, `store`. `meeting_gui.py` imports them. Replace the `ast` test hack with real imports.
+   `summarize`, `joplin`, `store`, plus `config`, `notify` and `route` (`build_display_tree`). `meeting_gui.py` imports
+   them. Replace the `ast` test hack with real imports. Add `meeting-recorder/check.sh` (compile, pytest, Semgrep) and
+   call it from the repo's `check.sh`; tests need only `requirements-dev.txt` in a local venv.
+   **1.1b Model id as a setting.** `settings.json` key `model`, default `claude-sonnet-4-6`, so behavior does not change.
+   Also: the theme save wrote the whole settings file from one key and would erase the new setting, so it now updates
+   only `theme`.
 2. **1.2 `pipeline.py` with a `Reporter`.** Move the orchestration out of the three GUI methods. Retries, funds dialog and
    OOM handling stay as they are, expressed as `Reporter` calls.
 3. **1.3 Meeting date and sidecar fields.** Add `meeting_start` and `attendees` to the sidecar (schema `v: 2`; a missing
@@ -145,7 +150,7 @@ Recommended commit order, with a pause for you after 1.2 because everything afte
      timestamp title. `action_item_problems` and a new section checker accept `None`.
 5. **1.5 `cli.py`** for summarize-from-history and dry runs.
 
-- **Files:** new `meeting_core/` (about 11 files), `meeting_gui.py` (shrinks by about 1500 lines), `profiles.json` mirror,
+- **Files:** new `meeting_core/` (about 12 files), `meeting-recorder/check.sh`, `requirements-dev.txt`, `meeting_gui.py` (shrinks by about 1500 lines), `profiles.json` mirror,
   `CHANGELOG.md`, `tests/`.
 - **Tests:** the existing 14 move over unchanged. New: sidecar round trip with and without `v`; meeting-date resolution for
   each source; `build_prompt` uses the meeting date; title guard (user named, `Jason` inside another word is fine);
@@ -163,9 +168,12 @@ Recommended commit order, with a pause for you after 1.2 because everything afte
   `GET /api/calendar/events` route, a new env var row in `docs/DEPLOY.md` and `.env.example`, and a `docs/HANDOFF.md` deploy
   record. You run the server steps; I give the exact commands (no root-container workaround).
 - **Recorder:** `context.py` gets `fetch_events(at)` (injected HTTP function), `pick_event(events, at)` (overlap, then
-  closest start, skips all-day and no-other-attendee events by default), and `store` keys for the dashboard address.
-  The token comes from the environment, the same way the other tokens reach the app. I do not read the launcher; you add
-  the variable there yourself.
+  closest start, skips all-day and no-other-attendee events unless "Show all events" is on), and `store` keys for the
+  dashboard address (a Tailscale hostname, not a LAN-only name; manual entry as the fallback; Jason decides the name
+  before this phase).
+  The bearer token lives in the GNOME keyring and is read with `secret-tool` (a new item, like the Anthropic key). It is
+  never in the launch script or any repo file. You store it yourself; I give the `secret-tool store` command and never
+  see or print the value.
 - **Tests:** dashboard: event parsing (recurring, all-day, no organizer, long description, names with commas, time zones),
   auth (no token 404 or 403, wrong token 403), and a test that no response or log line contains the feed link.
   Recorder: `pick_event` cases (back-to-back meetings, early start, no match), client with a fake fetch, timeout and
@@ -178,7 +186,8 @@ Recommended commit order, with a pause for you after 1.2 because everything afte
 ### Phase 3: Calendar step in the GUI
 
 - At Start (and at Import, using the file's meeting date) show a small panel: the event happening now with title,
-  organizer and attendees, **Use this**, **Not on calendar**, and a list if several overlap. "Not on calendar" keeps today's
+  organizer and attendees, **Use this**, **Not on calendar**, a list if several overlap, and a **Show all events** switch
+  that turns the Reclaim and no-other-attendee filter off. "Not on calendar" keeps today's
   free-text field.
 - The confirmed event fills `MeetingContext` (stored in the sidecar and history entry). Attendees go into the prompt as
   names, plus the event title and a trimmed purpose line. The existing "Known attendees" wording stays.
@@ -233,8 +242,8 @@ Recommended commit order, with a pause for you after 1.2 because everything afte
 
 ### Later, not scheduled
 
-Make the model a setting (it is hard-coded, and a newer model may do better on these prompts; compare with the CLI before
-switching); an age cap on history; a Rust or Tauri front end against `meeting_core` through the CLI.
+Switch the default model (it is a setting from Phase 1; a newer model may do better on these prompts, compare with the CLI
+before changing the default); an age cap on history; a Rust or Tauri front end against `meeting_core` through the CLI.
 
 ## 6. Cross-cutting rules
 
@@ -252,28 +261,23 @@ the install copies `meeting_gui.py` and the new `meeting_core/` folder, after ba
 and `meeting_core.v<old>.bak`). The launch script and everything else stay untouched. Each phase hands over the exact
 commands; I never run them.
 
-## 8. Open questions
+## 8. Decisions on the open questions (Jason, 2026-12-15)
 
-One line each, with my recommended answer.
-
-1. Add `store.py` and `pipeline.py` to your module list (history/settings, and the job orchestration)? **Yes.** Without
-   `pipeline.py` the logic in `_process` stays untestable, which is problem 8.
-2. Ship the core as a `meeting_core/` folder next to `meeting_gui.py`? **Yes.** The launcher needs no change; install copies one more folder.
-3. If the Joplin tag "meeting" does not exist, create it? **Yes, only that one.** Every other tag must already exist.
-4. Dashboard auth for the events route: new read-only bearer token, reuse `DASHBOARD_KEY`, or a Cloudflare service token?
-   **New read-only token.** `DASHBOARD_KEY` also allows writes; a service token adds Cloudflare setup for no gain on the LAN.
-5. Which dashboard address does the recorder use? **The LAN `dash.` hostname**, falling back to manual entry when unreachable.
-6. How to skip Reclaim habit and task blocks? **Show only events with at least one other attendee**, plus anything matching a
-   `calendar_keywords` entry, and always keep "Not on calendar". I will confirm against your real feed in Phase 2.
-7. What goes to the model from the invite? **Names, the email domains (they help name the organization) and the event
-   title; not full email addresses, links or dial-in details.**
-8. Use the invite description as the meeting purpose? **Yes, first 500 characters, with links and numbers removed.**
-9. Is the Inbox notebook named exactly "Inbox"? **Look it up by title, ignoring case; with no match, preselect nothing and say so.**
-10. Channel layout: one stereo WAV (mic left, call right) or two files? **One stereo WAV**, so sidecars, recovery and import stay simple.
-11. Accept about double GPU time for per-channel transcription? **Yes for now**; revisit after measuring.
-12. Migrate old history entries and sidecars? **No.** Readers tolerate old shapes; new fields appear only on new entries.
-13. Editable meeting date in the import dialog? **Yes**, defaulting to the file's own date.
-14. Add the meeting-recorder tests to the repo's `check.sh` in Phase 1 (currently it skips this app)? **Yes**, pytest only; I
-    need your OK because `check.sh` is outside this app's folder.
-15. If the title guard rejects a title that names you, fall back to the timestamp title or compose one from the calendar
-    event? **Timestamp title in Phase 1, calendar-composed title once Phase 3 exists.**
+| # | Question | Decision |
+|---|---|---|
+| 1 | Add `store.py` and `pipeline.py` | Yes. |
+| 2 | Core as `meeting_core/` beside `meeting_gui.py` | Yes. |
+| 3 | Create the "meeting" tag if missing | Yes, only that one. |
+| 4 | Dashboard auth for the events route | New read-only bearer token. On the laptop it lives in the GNOME keyring via `secret-tool` (like the Anthropic key), never in the launch script or a repo file. |
+| 5 | Dashboard address | Not decided; Jason answers before Phase 2. Plan for a Tailscale hostname with manual entry as the fallback, not a LAN-only name. |
+| 6 | Reclaim and solo-event filter | Accepted, plus a "Show all events" switch on the calendar step. Check against the real feed in Phase 2. |
+| 7 | What goes to the model from the invite | As recommended: names, email domains and event title; no full addresses, links or dial-in details. |
+| 8 | Invite description as purpose | As recommended: first 500 characters, links and numbers removed. |
+| 9 | Inbox notebook | As recommended: look it up by title, ignoring case; with no match preselect nothing and say so. |
+| 10 | Channel layout | As recommended: one stereo WAV, mic left and call right. |
+| 11 | Double GPU time for per-channel transcription | As recommended: accept for now, then measure. |
+| 12 | Migrate old history and sidecars | As recommended: no. |
+| 13 | Editable meeting date in the import dialog | As recommended: yes, defaulting to the file's date. |
+| 14 | Recorder tests in `check.sh` | Yes (done in Phase 1, step 1.1). |
+| 15 | Title guard fallback | As recommended: timestamp title in Phase 1, calendar-composed title once Phase 3 exists. |
+| new | Model id | A setting from Phase 1, default `claude-sonnet-4-6`, so behavior does not change. |

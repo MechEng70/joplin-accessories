@@ -8,7 +8,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 # The two server images' dependency files. Both snyk test and snyk monitor use these, resolved with the
 # dashboard's venv (it has every package both files name). `--all-projects` cannot resolve pip projects
 # without their packages installed, and the laptop-only tools (gmail-joplin-sync, meeting-recorder) have
-# no venv here.
+# no venv here. (meeting-recorder has its own tests, run by its check.sh below; it is not part of the Snyk files.)
 SNYK_REQS=(joplin-dashboard/requirements.txt joplin-task-sync/requirements-server.txt)
 SNYK_PIP=(--package-manager=pip --command=joplin-dashboard/.venv/bin/python)
 
@@ -22,7 +22,7 @@ if [ "${1:-}" = "--monitor" ]; then
   exit 0
 fi
 
-for tool in headless-joplin joplin-dashboard joplin-task-sync; do
+for tool in headless-joplin joplin-dashboard joplin-task-sync meeting-recorder; do
   echo "=== $tool"
   "./$tool/check.sh"
 done

@@ -1,0 +1,4 @@
+# Test dependencies for the pure core (meeting_core). The app itself needs the system GTK4 and the
+# packages in linux/requirements.txt; the tests need only these.
+pytest
+requests

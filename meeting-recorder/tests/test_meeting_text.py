@@ -1,48 +1,10 @@
 """
-Tests for the pure text helpers in linux/meeting_gui.py.
-
-meeting_gui.py imports GTK and configures logging at import time, so these
-tests do not import it. They parse the file with ast and exec only the named
-top-level pieces below. No GUI, logging or filesystem setup runs.
+Tests for the pure text helpers in meeting_core.summarize.
 Run: python3 -m pytest meeting-recorder/tests
 """
-import ast
-import datetime
-import re
-from pathlib import Path
-
 import pytest
 
-SOURCE = Path(__file__).resolve().parents[1] / "linux" / "meeting_gui.py"
-WANTED = {
-    "_TITLE_LINE_RE", "_TITLE_VALUE_RE", "TITLE_MAX_LEN", "split_title",
-    "_ACTION_ITEM_RE", "action_item_problems",
-}
-
-
-def _load():
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    keep = []
-    for node in tree.body:
-        names = set()
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            names = {node.name}
-        elif isinstance(node, ast.Assign):
-            names = {t.id for t in node.targets if isinstance(t, ast.Name)}
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names = {node.target.id}
-        if names & WANTED:
-            keep.append(node)
-    ns = {"re": re, "datetime": datetime}
-    exec(compile(ast.Module(body=keep, type_ignores=[]), str(SOURCE), "exec"), ns)
-    missing = WANTED - set(ns)
-    assert not missing, f"not found in meeting_gui.py: {missing}"
-    return ns
-
-
-NS = _load()
-split_title = NS["split_title"]
-action_item_problems = NS["action_item_problems"]
+from meeting_core.summarize import action_item_problems, split_title
 
 
 # split_title

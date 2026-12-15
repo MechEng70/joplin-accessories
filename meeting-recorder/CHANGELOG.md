@@ -1,5 +1,13 @@
 # Meeting Recorder changelog
 
+## Unreleased (Phase 1 of docs/REDESIGN-PLAN.md, becomes 2.2)
+- Core split: everything that is not a window moved verbatim into `linux/meeting_core/` (recorder, transcribe, summarize,
+  profiles, joplin, store, config, notify, route). `meeting_gui.py` keeps only GTK. No behavior change. Install now
+  copies the `meeting_core/` folder as well as `meeting_gui.py`.
+- Tests: 44 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
+- Known, unchanged in this step: one corrupt line in `transcript_history.jsonl` makes the whole history load as empty,
+  and the next transcript then overwrites the file. Characterized by a test; to be fixed in a later step.
+
 ## 2.1
 - Medical Device Meeting and General Meeting: the model's first line is now
   `TITLE: YYYY-MM-DD - <main person or org> - <topic>`. It is parsed, stripped
