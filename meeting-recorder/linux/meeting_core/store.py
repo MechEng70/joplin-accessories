@@ -3,6 +3,7 @@
 import datetime
 import json
 import logging
+import re
 from pathlib import Path
 
 log = logging.getLogger("meeting_recorder")
@@ -11,7 +12,8 @@ log = logging.getLogger("meeting_recorder")
 # Settings (theme, etc.)
 SETTINGS_FILE = Path.home() / ".local" / "share" / "meeting-recorder" / "settings.json"
 
-DEFAULT_SETTINGS = {"theme": "dark"}
+DEFAULT_MODEL = "claude-sonnet-4-6"
+DEFAULT_SETTINGS = {"theme": "dark", "model": DEFAULT_MODEL}
 
 def load_settings() -> dict:
     """Load app settings, filling in defaults for any missing keys."""
@@ -29,6 +31,28 @@ def load_settings() -> dict:
 
 def save_settings(settings: dict):
     _write_settings(settings)
+
+
+def update_settings(**changes) -> dict:
+    """Change some settings and keep the rest (the file may hold keys this caller does not know)."""
+    settings = load_settings()
+    settings.update(changes)
+    _write_settings(settings)
+    return settings
+
+
+def get_model() -> str:
+    """
+    The Anthropic model id for summaries: settings.json key "model", else DEFAULT_MODEL.
+    Read-only (never creates the settings file). A blank or odd value falls back to the default.
+    """
+    try:
+        value = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("model")
+    except Exception:
+        return DEFAULT_MODEL
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", value.strip()):
+        return value.strip()
+    return DEFAULT_MODEL
 
 def _write_settings(settings: dict):
     SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)

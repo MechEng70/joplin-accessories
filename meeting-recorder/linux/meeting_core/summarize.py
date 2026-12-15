@@ -3,6 +3,7 @@
 import datetime
 import re
 from meeting_core.config import CONFIG
+from meeting_core.store import get_model
 from meeting_core.profiles import ACTION_ITEM_RULES, ATTENDEES_KNOWN, ATTENDEES_UNKNOWN, TITLE_INSTRUCTION, USER_CONTEXT, load_profiles
 
 
@@ -121,7 +122,7 @@ def summarize(transcript: str, profile: dict | None = None, attendees: str = "")
 
     client  = anthropic.Anthropic(api_key=CONFIG["anthropic_api_key"])
     message = client.messages.create(
-        model="claude-sonnet-4-6",
+        model=get_model(),
         max_tokens=2048,
         system=system_prompt,
         messages=[{"role": "user", "content": user_prompt}],

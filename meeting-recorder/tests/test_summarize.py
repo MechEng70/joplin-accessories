@@ -78,3 +78,10 @@ def test_summarize_note_leaves_other_profiles_alone(fake_api):
 def test_transcribe_only_note_format():
     note = sm._format_transcript_note("/x/recording_1.wav", "one two three")
     assert "**Source:** recording_1.wav" in note and "**Words:** 3" in note and note.rstrip().endswith("one two three")
+
+
+def test_summarize_uses_the_model_setting(fake_api):
+    from meeting_core import store
+    store.save_settings({"theme": "dark", "model": "claude-test-1"})
+    sm.summarize("t", profile=MED)
+    assert fake_api.calls[0]["model"] == "claude-test-1"

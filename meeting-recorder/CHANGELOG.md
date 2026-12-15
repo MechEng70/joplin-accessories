@@ -4,7 +4,11 @@
 - Core split: everything that is not a window moved verbatim into `linux/meeting_core/` (recorder, transcribe, summarize,
   profiles, joplin, store, config, notify, route). `meeting_gui.py` keeps only GTK. No behavior change. Install now
   copies the `meeting_core/` folder as well as `meeting_gui.py`.
-- Tests: 44 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
+- The Anthropic model id is now the `model` key in `settings.json`, default `claude-sonnet-4-6` (unchanged behavior).
+  A blank or odd value falls back to the default.
+- Fix: switching the theme rewrote `settings.json` from the theme alone; it now changes only `theme`, so other
+  settings (like `model`) survive.
+- Tests: 49 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
 - Known, unchanged in this step: one corrupt line in `transcript_history.jsonl` makes the whole history load as empty,
   and the next transcript then overwrites the file. Characterized by a test; to be fixed in a later step.
 

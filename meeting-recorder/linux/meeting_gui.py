@@ -68,7 +68,7 @@ from meeting_core.notify import notify
 from meeting_core.profiles import form_to_prompts, load_profiles, save_profiles
 from meeting_core.recorder import _update_sidecar_status, discard_pending, kill_all_orphan_ffmpeg, list_pending, pending_dir, pid_file_for, save_pending, start_recording, state, stop_recording, write_sidecar
 from meeting_core.route import build_display_tree
-from meeting_core.store import HISTORY_FILE, _format_history_label, append_history_entry, load_history, load_settings, save_settings
+from meeting_core.store import HISTORY_FILE, _format_history_label, append_history_entry, load_history, load_settings, update_settings
 from meeting_core.summarize import _format_transcript_note, summarize_note
 from meeting_core.transcribe import is_cuda_oom, transcribe
 
@@ -821,7 +821,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         self._theme = "light" if self._theme == "dark" else "dark"
         self._apply_theme(self._theme)
         btn.set_label("☀" if self._theme == "dark" else "\U0001f319")
-        save_settings({"theme": self._theme})
+        update_settings(theme=self._theme)
 
     def _build_ui(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)

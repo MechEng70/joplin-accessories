@@ -78,3 +78,29 @@ def test_settings_defaults_merge_and_round_trip(tmp_path, monkeypatch):
     assert store.load_settings()["theme"] == "dark"
     store.save_settings({"theme": "light"})
     assert store.load_settings()["theme"] == "light"
+
+
+def test_model_defaults_without_creating_the_settings_file(tmp_path):
+    assert store.get_model() == "claude-sonnet-4-6"
+    assert not store.SETTINGS_FILE.exists()
+
+
+def test_model_setting_is_used_and_bad_values_fall_back(tmp_path):
+    store.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    for raw, want in [("claude-test-1", "claude-test-1"), ("  claude-test-2 ", "claude-test-2"),
+                      ("", "claude-sonnet-4-6"), ("bad model; rm", "claude-sonnet-4-6"), (5, "claude-sonnet-4-6")]:
+        store.SETTINGS_FILE.write_text(json.dumps({"model": raw}), encoding="utf-8")
+        assert store.get_model() == want
+
+
+def test_existing_settings_file_without_model_gets_the_default():
+    store.save_settings({"theme": "light"})
+    assert store.load_settings() == {"theme": "light", "model": "claude-sonnet-4-6"}
+    assert store.get_model() == "claude-sonnet-4-6"
+
+
+def test_update_settings_keeps_other_keys():
+    store.save_settings({"theme": "dark", "model": "claude-test-1", "future_key": 1})
+    store.update_settings(theme="light")
+    saved = json.loads(store.SETTINGS_FILE.read_text(encoding="utf-8"))
+    assert saved == {"theme": "light", "model": "claude-test-1", "future_key": 1}
