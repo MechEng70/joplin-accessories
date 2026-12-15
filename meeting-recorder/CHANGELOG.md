@@ -1,6 +1,6 @@
 # Meeting Recorder changelog
 
-## Unreleased (Phase 1 of docs/REDESIGN-PLAN.md, becomes 2.2)
+## 2.2 (Phase 1 of docs/REDESIGN-PLAN.md)
 - Core split: everything that is not a window moved verbatim into `linux/meeting_core/` (recorder, transcribe, summarize,
   profiles, joplin, store, config, notify, route). `meeting_gui.py` keeps only GTK. No behavior change. Install now
   copies the `meeting_core/` folder as well as `meeting_gui.py`.
@@ -29,7 +29,12 @@
   - No commitment said, no action item: the section says `None`. The owner is Jason only when a commitment is clear and
     its owner is not. The Medical Device header no longer says to omit an empty Action Items section.
   - New check `action_section_problems` for a whole Action Items section (used by tests and the CLI).
-- Tests: 135 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
+- Command line: `python -m meeting_core summarize` (summary step on a stored transcript, dry run unless `--save`) and
+  `python -m meeting_core reprocess --retitle` (run from the folder that holds `meeting_core`). The retitle dry run
+  lists old "Meeting Notes - <timestamp>" notes with a proposed new title and the notebook, changes nothing in Joplin
+  and saves an editable proposal file in the data folder. `--apply FILE` (typed confirmation, or `--yes`) updates the
+  title field only, skips notes renamed since, and writes an undo file; `--undo FILE` puts the old titles back.
+- Tests: 160 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
 - Fix: one corrupt line in `transcript_history.jsonl` no longer hides the whole history or loses it on the next
   transcript. Bad lines are skipped with a logged warning (line number only, never the text). A new transcript is
   normally just appended. The file is rewritten only to trim it past 50 entries or to drop a bad line; before that the

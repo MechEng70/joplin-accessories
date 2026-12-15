@@ -1,6 +1,6 @@
 # Meeting Recorder redesign plan v2 (from v2.1)
 
-Status: Phase 1 in progress (1.1, 1.1b, 1.2 and a history-file fix done; waiting for hand checks before 1.3). Open questions answered by Jason on 2026-12-15 (section 8).
+Status: Phase 1 built (steps 1.1 to 1.5, version 2.2), waiting for Jason's hand checks. Open questions answered by Jason on 2026-12-15 (section 8).
 Base: v2.1 (`meeting-recorder/linux/meeting_gui.py`, commit `58f5e62`). Line numbers below refer to that commit.
 Replaces the plan drafted from v1.11. Written so a fresh session can pick up any phase cold.
 

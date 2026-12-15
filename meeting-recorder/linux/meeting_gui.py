@@ -70,7 +70,7 @@ from meeting_core.route import build_display_tree
 from meeting_core.store import HISTORY_FILE, _format_history_label, clear_history, load_history, load_settings, update_settings
 
 # Version
-APP_VERSION = "2.1"
+APP_VERSION = "2.2"
 
 
 # GPU monitoring

@@ -16,6 +16,14 @@ USER_CONTEXT = (
 # Words that mean the user. A TITLE whose "who" contains one is rejected (see summarize.split_title).
 USER_NAME_WORDS = ("jason", "glithero")
 
+WHO_RULE = (
+    "<who> is the main outside person or organization named in the transcript: a company, client, "
+    "vendor or person. When there is no organization, use the other attendees' first names. "
+    "Never put the user, Jason Glithero, in <who>. "
+    "Write Unknown only when no outside person or organization is named at all. "
+    "When there is no clear topic, describe what was said, for example Casual conversation."
+)
+
 TITLE_INSTRUCTION = (
     "The first line of your response must always be exactly:\n"
     "TITLE: YYYY-MM-DD - <who> - <topic, under 8 words>\n"
@@ -23,11 +31,7 @@ TITLE_INSTRUCTION = (
     "a very short recording or content that is not a meeting. Never answer with an explanation, "
     "a refusal or a request for a better transcript instead of it; if the content is not a meeting, "
     "still write the TITLE line and then short notes in the structure below, and say so in the Summary. "
-    "<who> is the main outside person or organization named in the transcript: a company, client, "
-    "vendor or person. When there is no organization, use the other attendees' first names. "
-    "Never put the user, Jason Glithero, in <who>. "
-    "Write Unknown only when no outside person or organization is named at all. "
-    "When there is no clear topic, describe what was said, for example Casual conversation. "
+    + WHO_RULE + " "
     "Then a blank line, then the notes."
 )
 

@@ -4,7 +4,7 @@ import datetime
 import re
 from meeting_core.config import CONFIG
 from meeting_core.store import get_model
-from meeting_core.profiles import ACTION_ITEM_RULES, ATTENDEES_KNOWN, ATTENDEES_UNKNOWN, TITLE_INSTRUCTION, USER_CONTEXT, USER_NAME_WORDS, load_profiles
+from meeting_core.profiles import ACTION_ITEM_RULES, ATTENDEES_KNOWN, ATTENDEES_UNKNOWN, TITLE_INSTRUCTION, USER_CONTEXT, USER_NAME_WORDS, WHO_RULE, load_profiles
 
 
 def _format_transcript_note(audio_path: str, transcript: str, meeting_start=None) -> str:
@@ -152,6 +152,51 @@ def summarize(transcript: str, profile: dict | None = None, attendees: str = "",
         messages=[{"role": "user", "content": user_prompt}],
     )
     return message.content[0].text.strip()
+
+RETITLE_BODY_MAX_CHARS = 6000
+_BODY_DATE_RE = re.compile(r"\*\*Date:\*\*\s*(\d{4}-\d{2}-\d{2})")
+_OLD_TITLE_DATE_RE = re.compile(r"Meeting Notes - (\d{4}-\d{2}-\d{2})")
+
+
+def note_meeting_date(body: str, old_title: str = "") -> str | None:
+    """The meeting date of a finished note: its Date line, else the date in a timestamp title."""
+    for rx, text in ((_BODY_DATE_RE, body), (_OLD_TITLE_DATE_RE, old_title)):
+        m = rx.search(text or "")
+        if m:
+            try:
+                datetime.datetime.strptime(m.group(1), "%Y-%m-%d")
+                return m.group(1)
+            except ValueError:
+                pass
+    return None
+
+
+def propose_title(note_body: str, meeting_date: str) -> str | None:
+    """
+    A title for an existing note under the current title rules, from the note's own text (the
+    transcript is not needed). Returns "YYYY-MM-DD - who - topic", or None when the reply does not
+    pass split_title (wrong shape, bad date, or it names the user).
+    """
+    import anthropic
+
+    prompt = (
+        f"{USER_CONTEXT}\n\n"
+        "Below are meeting notes that already exist. Write their title. Reply with exactly one line and "
+        "nothing else:\n"
+        "TITLE: YYYY-MM-DD - <who> - <topic, under 8 words>\n"
+        f"Use {meeting_date} as the date. {WHO_RULE}\n\n"
+        "NOTES:\n" + note_body[:RETITLE_BODY_MAX_CHARS]
+    )
+    client  = anthropic.Anthropic(api_key=CONFIG["anthropic_api_key"])
+    message = client.messages.create(
+        model=get_model(),
+        max_tokens=100,
+        system="You write short titles for meeting notes. Reply with the title line only.",
+        messages=[{"role": "user", "content": prompt}],
+    )
+    title, _ = split_title(message.content[0].text.strip())
+    return title
+
 
 def summarize_note(transcript: str, profile: dict | None = None, attendees: str = "",
                    meeting_date: str | None = None) -> tuple[str | None, str]:
