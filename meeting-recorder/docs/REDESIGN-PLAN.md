@@ -1,6 +1,6 @@
 # Meeting Recorder redesign plan v2 (from v2.1)
 
-Status: Phase 1 in progress. Open questions answered by Jason on 2026-12-15 (section 8).
+Status: Phase 1 in progress (1.1, 1.1b, 1.2 and a history-file fix done; waiting for hand checks before 1.3). Open questions answered by Jason on 2026-12-15 (section 8).
 Base: v2.1 (`meeting-recorder/linux/meeting_gui.py`, commit `58f5e62`). Line numbers below refer to that commit.
 Replaces the plan drafted from v1.11. Written so a fresh session can pick up any phase cold.
 
@@ -105,7 +105,7 @@ package folder as well as `meeting_gui.py` (see section 7).
 | `joplin.py` | The Joplin Web Clipper client. | `get_notebooks`, `create_joplin_note`, `joplin_is_reachable`, new `get_tags`, `tag_note` |
 | `store.py` | History and settings files. One addition to your list; see open question 1. | `load_history`, `append_history_entry`, `_format_history_label`, `load_settings`, `save_settings`, `_write_settings`, `HISTORY_*` |
 | `pipeline.py` | The job orchestration now inside `_process`, `_resume_from_transcript` and `_on_resummarize_copy`, written against a `Reporter` interface (status, progress, ask-funds, ask-retry, done). One addition to your list. | The logic of `_process` L2634, `_resume_from_transcript` L2979, `_on_resummarize_copy` L2569, the worker loop |
-| `cli.py` | `python -m meeting_core summarize --history -1 --attendees "..."`: dry runs and re-summarize with no GUI and no Joplin write unless `--save`. Replaces my throwaway dry-run script. | New |
+| `cli.py` | `python -m meeting_core summarize --history -1 --attendees "..."`: dry runs and re-summarize with no GUI and no Joplin write unless `--save`. `reprocess --retitle`: dry-run proposals for old "Meeting Notes - timestamp" notes, then an approved title-only update with undo (Phase 1.5). Replaces my throwaway dry-run script. | New |
 | GUI (`meeting_gui.py`) | Only GTK: windows, dialogs, CSS, timers, the `Reporter` implementation. | `InfoDialog` L1310, `PendingPicker`, `ProfileEditorWindow`, `ProfileManagerWindow`, `NotebookPicker` (replaced by the review window), `MeetingRecorderWindow`, `MeetingRecorderApp`, `main` |
 
 `MeetingContext` is the one object carried through every step: queue, sidecar, history entry, prompt, routing, review screen.
@@ -148,19 +148,37 @@ Recommended commit order, with a pause for you after 1.2 because everything afte
      organization, never the user.
    - Code guard: a title whose "who" part names the user (`Jason`, `Glithero`) counts as malformed and falls back to the
      timestamp title. `action_item_problems` and a new section checker accept `None`.
-5. **1.5 `cli.py`** for summarize-from-history and dry runs.
+5. **1.5 `cli.py`**: summarize-from-history and dry runs (`python -m meeting_core summarize --history -1 --attendees "..."`),
+   and `reprocess --retitle`:
+   - **Finds** notes whose title is exactly the old pattern `Meeting Notes - YYYY-MM-DD HH:MM` (Joplin search, paged;
+     `--limit` default 20, `--notebook` and `--since` to narrow).
+   - **Proposes** a new title for each with the current title rules (TITLE format, the "who" is never you). The input is the
+     note's own body (it has the Date, Attendees and Summary), read only; the meeting date comes from the body's Date line,
+     else the old title's timestamp. It prints the old title, the new title and the notebook path for each note, and the
+     count of API calls it made. Titles that fail the checks are listed as "no proposal" and left alone.
+   - **Dry run is the default and changes nothing in Joplin.** It saves the proposal to a local file in the data folder
+     (mode 600, never in the repo; it holds note titles) that you can edit: delete a line to skip that note.
+   - **Applying** is a separate command, `reprocess --retitle --apply <file>`, run only after you approve the list. For each
+     entry it re-reads the note, skips it if its title is no longer the old one (you renamed it meanwhile), then updates the
+     title field only: the request carries `{"title": ...}` and nothing else, so the body, notebook and tags are never
+     touched. It writes an undo file (note id, old title, new title) and `--undo <file>` puts the old titles back.
+   - New in `joplin.py`: `search_notes`, `get_note`, `folder_path`, `update_note_title`.
+   - Note bodies go to the Anthropic API, as transcripts do today.
 
 - **Files:** new `meeting_core/` (about 12 files), `meeting-recorder/check.sh`, `requirements-dev.txt`, `meeting_gui.py` (shrinks by about 1500 lines), `profiles.json` mirror,
   `CHANGELOG.md`, `tests/`.
 - **Tests:** the existing 14 move over unchanged. New: sidecar round trip with and without `v`; meeting-date resolution for
   each source; `build_prompt` uses the meeting date; title guard (user named, `Jason` inside another word is fine);
-  `None` accepted, filler rejected; `pipeline` with fake transcribe, summarize and a recording `Reporter` (happy path, API
+  `None` accepted, filler rejected; `reprocess --retitle` against a fake Joplin server (only old-pattern titles found; the
+  dry run makes no write request; apply sends only the title field; a note renamed meanwhile is skipped; undo restores;
+  a body is never in a write request); `pipeline` with fake transcribe, summarize and a recording `Reporter` (happy path, API
   error then retry, OOM saves pending, empty transcript); a test that importing `meeting_core` never imports `gi`.
 - **Size:** L, mostly mechanical. 1.1 and 1.2 are about 1 to 2 sessions; 1.3 to 1.5 about 1 session.
 - **You test by hand:** record 30 seconds and file it (same note as before); import an old file and see its own date in the
   dialog and in the note; type attendees, kill the app during summarizing, Resume Pending keeps the attendees; re-summarize
   an old history entry and see its date, not today's; run a show-and-tell style transcript and get `None`; the title never
-  names you.
+  names you; `reprocess --retitle --limit 5` dry run, read the list, apply it, check in Joplin that only the titles
+  changed (bodies identical), then undo one.
 
 ### Phase 2: Dashboard events endpoint and the recorder's calendar client
 
