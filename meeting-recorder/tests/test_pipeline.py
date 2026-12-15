@@ -72,8 +72,9 @@ def fakes(monkeypatch):
         calls = []
 
         @staticmethod
-        def summarize(transcript, profile=None, attendees=""):
+        def summarize(transcript, profile=None, attendees="", meeting_date=None):
             F.calls.append((transcript, profile, attendees))
+            F.dates.append(meeting_date)
             return ("2026-12-01 - Acme - Test topic", "## Summary\nBody")
 
         sleeps = []
@@ -85,7 +86,7 @@ def fakes(monkeypatch):
             raise F.transcript
         return F.transcript
 
-    F.calls, F.sleeps = [], []
+    F.calls, F.sleeps, F.dates = [], [], []
     monkeypatch.setattr(pipeline, "transcribe", fake_transcribe)
     monkeypatch.setattr(pipeline, "summarize_note", lambda *a, **k: F.summarize(*a, **k))
     monkeypatch.setattr(pipeline.time, "sleep", lambda s: F.sleeps.append(s))
@@ -133,7 +134,8 @@ def test_transcribe_only_profile_files_the_transcript(job, fakes):
     r = FakeReporter()
     pipeline.process_job(str(job), TRANSCRIBE_ONLY, "", r)
     (_, body, title), = r.of("note_ready")
-    assert title is None and "## Transcript" in body and fakes.transcript in body
+    assert title == "Meeting Notes - 2026-12-01 09:00"     # the meeting's own time, from the file name
+    assert "## Transcript" in body and fakes.transcript in body and "**Date:** 2026-12-01" in body
     assert not fakes.calls
 
 
@@ -249,10 +251,11 @@ def test_resume_funds_cancel(job, fakes):
 
 # queue
 @pytest.mark.parametrize("job_shape, want", [
-    ("a.wav", ("a.wav", None, "")),
-    (("a.wav",), ("a.wav", None, "")),
-    (("a.wav", {"id": "p"}), ("a.wav", {"id": "p"}, "")),
-    (("a.wav", {"id": "p"}, "Dana"), ("a.wav", {"id": "p"}, "Dana")),
+    ("a.wav", ("a.wav", None, "", None)),
+    (("a.wav",), ("a.wav", None, "", None)),
+    (("a.wav", {"id": "p"}), ("a.wav", {"id": "p"}, "", None)),
+    (("a.wav", {"id": "p"}, "Dana"), ("a.wav", {"id": "p"}, "Dana", None)),
+    (("a.wav", {"id": "p"}, "Dana", "2026-11-03T10:00:00"), ("a.wav", {"id": "p"}, "Dana", "2026-11-03T10:00:00")),
 ])
 def test_unpack_job_accepts_every_shape(job_shape, want):
     assert pipeline.unpack_job(job_shape) == want
@@ -270,3 +273,67 @@ def test_run_job_reports_waiting_jobs(job, fakes):
 def test_resummarize_passes_attendees(fakes):
     assert pipeline.resummarize("t", MED, "Dana") == ("2026-12-01 - Acme - Test topic", "## Summary\nBody")
     assert fakes.calls[0][2] == "Dana"
+
+
+# meeting date and sidecar fields (Phase 1.3)
+def test_summary_uses_the_meeting_date_not_today(job, fakes):
+    pipeline.process_job(str(job), MED, "", FakeReporter())          # recording_20261201_090000
+    assert fakes.dates == ["2026-12-01"]
+
+
+def test_sidecar_meeting_start_beats_the_file_name(job, fakes):
+    recorder.update_sidecar(str(job), meeting_start="2026-11-03T10:30:00")   # e.g. an import with its own date
+    r = FakeReporter()
+    pipeline.process_job(str(job), MED, "", r)
+    assert fakes.dates == ["2026-11-03"]
+    assert r.of("note_ready")[0][2] == "2026-12-01 - Acme - Test topic"      # the model's title is kept
+
+
+def test_job_meeting_start_beats_everything(job, fakes):
+    recorder.update_sidecar(str(job), meeting_start="2026-11-03T10:30:00")
+    pipeline.process_job(str(job), MED, "", FakeReporter(), "2026-10-02T08:00:00")
+    assert fakes.dates == ["2026-10-02"]
+
+
+def test_fallback_title_uses_the_meeting_time(job, fakes):
+    fakes.summarize = staticmethod(lambda *a, **k: (None, "body"))
+    r = FakeReporter()
+    pipeline.process_job(str(job), MED, "", r, "2026-11-03T10:30:00")
+    assert r.of("note_ready")[0][2] == "Meeting Notes - 2026-11-03 10:30"
+
+
+def test_attendees_and_date_are_kept_in_history_and_sidecar_after_a_failure(job, fakes):
+    from meeting_core import store
+    fakes.summarize = staticmethod(lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
+    pipeline.process_job(str(job), MED, "Dana, Sam", FakeReporter(), "2026-11-03T10:30:00")
+    side = json.loads(job.with_suffix(".json").read_text())
+    assert side["status"] == "failed" and side["attendees"] == "Dana, Sam" and side["meeting_start"] == "2026-11-03T10:30:00"
+    (rec,) = recorder.list_pending()
+    assert rec["attendees"] == "Dana, Sam" and rec["meeting_start"] == "2026-11-03T10:30:00"
+    (entry,) = store.load_history()
+    assert entry["attendees"] == "Dana, Sam" and entry["meeting_start"] == "2026-11-03T10:30:00" and entry["v"] == 2
+
+
+def test_attendees_typed_at_stop_are_used_when_the_job_has_none(job, fakes):
+    recorder.update_sidecar(str(job), attendees="Dana")
+    pipeline.process_job(str(job), MED, "", FakeReporter())
+    assert fakes.calls[0][2] == "Dana"
+
+
+def test_resume_uses_the_meeting_date_and_attendees(job, fakes):
+    r = FakeReporter()
+    pipeline.resume_job(str(job), "t", MED, "Dana", r, "2026-11-03T10:30:00")
+    assert fakes.dates == ["2026-11-03"] and fakes.calls[0][2] == "Dana"
+    pipeline.resume_job(str(job), "t", MED, "", FakeReporter())      # no date given: the file name's
+    assert fakes.dates[-1] == "2026-12-01"
+
+
+def test_run_job_passes_the_fourth_element(job, fakes):
+    state.job_queue.put("x"); state.job_queue.get()
+    pipeline.run_job((str(job), MED, "Dana", "2026-11-03T10:30:00"), FakeReporter())
+    assert fakes.dates == ["2026-11-03"]
+
+
+def test_resummarize_passes_the_meeting_date(fakes):
+    pipeline.resummarize("t", MED, "Dana", "2026-11-03")
+    assert fakes.dates == ["2026-11-03"]

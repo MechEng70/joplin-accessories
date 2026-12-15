@@ -85,3 +85,26 @@ def test_summarize_uses_the_model_setting(fake_api):
     store.save_settings({"theme": "dark", "model": "claude-test-1"})
     sm.summarize("t", profile=MED)
     assert fake_api.calls[0]["model"] == "claude-test-1"
+
+
+def test_prompt_uses_the_meeting_date_wording():
+    p = sm.build_prompt(MED, "t", "2026-11-03", "")
+    assert "The meeting date is 2026-11-03." in p and "current date" not in p
+    assert "forward from the meeting date" in p
+
+
+def test_summarize_passes_the_meeting_date_into_the_prompt(fake_api):
+    sm.summarize("t", profile=MED, meeting_date="2026-11-03")
+    assert "Use 2026-11-03 as the date" in fake_api.calls[0]["messages"][0]["content"]
+
+
+def test_summarize_defaults_to_today():
+    import datetime
+    p = sm.build_prompt(MED, "t", datetime.datetime.now().strftime("%Y-%m-%d"), "")
+    assert "The meeting date is" in p
+
+
+def test_transcribe_only_note_uses_the_meeting_time():
+    import datetime
+    note = sm._format_transcript_note("/x/a.wav", "one", datetime.datetime(2026, 11, 3, 9, 5))
+    assert "**Date:** 2026-11-03" in note and "**Time:** 09:05" in note

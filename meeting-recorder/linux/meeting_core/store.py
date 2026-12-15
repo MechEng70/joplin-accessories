@@ -102,7 +102,8 @@ def load_history() -> list[dict]:
         return []
 
 
-def append_history_entry(audio_name: str, transcript: str):
+def append_history_entry(audio_name: str, transcript: str, meeting_start: str | None = None,
+                         attendees: str = ""):
     """
     Add a transcript to the history, keeping the newest HISTORY_MAX_ENTRIES.
     Normally this only appends a line. The file is rewritten only to trim it or to drop a bad
@@ -115,6 +116,8 @@ def append_history_entry(audio_name: str, transcript: str):
         "audio_name": audio_name,
         "transcript": transcript,
     }
+    if meeting_start:    # schema v2; older entries have neither key
+        entry.update(v=2, meeting_start=meeting_start, attendees=attendees or "")
     line = json.dumps(entry) + "\n"
     if not HISTORY_FILE.exists():
         HISTORY_FILE.write_text(line, encoding="utf-8")

@@ -44,3 +44,10 @@ def test_corrupt_profiles_file_falls_back_to_builtins(tmp_path, monkeypatch):
 def test_form_to_prompts_has_placeholders():
     system, prompt = profiles.form_to_prompts({"focus": "x", "sections": ["summary", "action_items"]})
     assert "{transcript}" in prompt and "{date}" in prompt and "Action Items" in prompt
+
+
+def test_no_builtin_prompt_says_current_date():
+    for p in profiles.BUILTIN_PROFILES:
+        assert "current date" not in p["prompt"], p["id"]
+    _, generated = profiles.form_to_prompts({"focus": "x", "sections": ["summary"]})
+    assert "current date" not in generated

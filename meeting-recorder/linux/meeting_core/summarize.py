@@ -7,14 +7,15 @@ from meeting_core.store import get_model
 from meeting_core.profiles import ACTION_ITEM_RULES, ATTENDEES_KNOWN, ATTENDEES_UNKNOWN, TITLE_INSTRUCTION, USER_CONTEXT, load_profiles
 
 
-def _format_transcript_note(audio_path: str, transcript: str) -> str:
+def _format_transcript_note(audio_path: str, transcript: str, meeting_start=None) -> str:
     """
     Format a raw transcript as a Joplin note body.
     Used by the transcribe-only profile — no AI summarization involved.
     """
     from pathlib import Path as _P
-    date_str  = datetime.datetime.now().strftime("%Y-%m-%d")
-    time_str  = datetime.datetime.now().strftime("%H:%M")
+    when      = meeting_start or datetime.datetime.now()
+    date_str  = when.strftime("%Y-%m-%d")
+    time_str  = when.strftime("%H:%M")
     filename  = _P(audio_path).name
 
     # Estimate duration from word count (rough: ~130 words/minute)
@@ -104,7 +105,8 @@ def action_item_problems(line: str) -> list[str]:
             problems.append("bad date")
     return problems
 
-def summarize(transcript: str, profile: dict | None = None, attendees: str = "") -> str:
+def summarize(transcript: str, profile: dict | None = None, attendees: str = "",
+              meeting_date: str | None = None) -> str:
     """
     Summarize transcript using the given profile. Returns the raw model text
     (including any TITLE line; see summarize_note for the parsed form).
@@ -116,7 +118,7 @@ def summarize(transcript: str, profile: dict | None = None, attendees: str = "")
         profiles = load_profiles()
         profile  = next((p for p in profiles if p["id"] == "medical_device_meeting"), profiles[0])
 
-    date_str      = datetime.datetime.now().strftime("%Y-%m-%d")
+    date_str      = meeting_date or datetime.datetime.now().strftime("%Y-%m-%d")
     system_prompt = profile.get("system", "")
     user_prompt   = build_prompt(profile, transcript, date_str, attendees)
 
@@ -129,10 +131,10 @@ def summarize(transcript: str, profile: dict | None = None, attendees: str = "")
     )
     return message.content[0].text.strip()
 
-def summarize_note(transcript: str, profile: dict | None = None,
-                   attendees: str = "") -> tuple[str | None, str]:
+def summarize_note(transcript: str, profile: dict | None = None, attendees: str = "",
+                   meeting_date: str | None = None) -> tuple[str | None, str]:
     """summarize() then split_title() for profiles flagged title_line. Returns (title, body)."""
-    raw = summarize(transcript, profile=profile, attendees=attendees)
+    raw = summarize(transcript, profile=profile, attendees=attendees, meeting_date=meeting_date)
     if profile is None or profile.get("title_line"):
         return split_title(raw)
     return None, raw

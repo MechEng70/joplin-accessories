@@ -60,11 +60,12 @@ except ImportError:
 
 # Core (no GTK): everything that is not a window.
 from meeting_core.config import missing_env_vars
+from meeting_core.context import fallback_title, file_meeting_start, history_meeting_start, iso, parse_user_datetime
 from meeting_core.joplin import create_joplin_note, get_notebooks, joplin_is_reachable
 from meeting_core.notify import notify
 from meeting_core.pipeline import Reporter, process_job, resummarize, resume_job, run_job
 from meeting_core.profiles import form_to_prompts, load_profiles, save_profiles
-from meeting_core.recorder import discard_pending, kill_all_orphan_ffmpeg, list_pending, pending_dir, pid_file_for, start_recording, state, stop_recording, write_sidecar
+from meeting_core.recorder import discard_pending, kill_all_orphan_ffmpeg, list_pending, pending_dir, pid_file_for, start_recording, state, stop_recording, update_sidecar, write_sidecar
 from meeting_core.route import build_display_tree
 from meeting_core.store import HISTORY_FILE, _format_history_label, clear_history, load_history, load_settings, update_settings
 
@@ -1413,7 +1414,10 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         idx = self._history_combo.get_selected()
         if not (0 <= idx < len(self._history_entries_display)):
             return
-        transcript = self._history_entries_display[idx]["transcript"]
+        entry      = self._history_entries_display[idx]
+        transcript = entry["transcript"]
+        attendees  = entry.get("attendees", "")
+        started    = history_meeting_start(entry)
 
         p_idx   = self._resummarize_combo.get_selected()
         profile = self._resummarize_profiles[p_idx] if 0 <= p_idx < len(self._resummarize_profiles) else self._resummarize_profiles[0]
@@ -1427,7 +1431,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
         def worker():
             try:
-                title, summary = resummarize(transcript, profile)
+                title, summary = resummarize(transcript, profile, attendees, started.strftime("%Y-%m-%d"))
             except Exception as e:
                 log.error("Re-summarize failed: %s", e)
                 GLib.idle_add(self._stop_pulse)
@@ -1445,7 +1449,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                 self._set_status("idle")
                 btn.set_label("🪄")
                 btn.set_sensitive(True)
-                self._pick_notebook_and_save(summary, title)
+                self._pick_notebook_and_save(summary, title or fallback_title(started))
                 return False
 
             GLib.idle_add(finish)
@@ -1462,6 +1466,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         self._attendees_entry.set_text("")   # per meeting; never carried to the next one
         audio_path = stop_recording()
         if audio_path:
+            update_sidecar(audio_path, v=2, attendees=attendees)   # survives a crash while the job waits
             queued = state.job_queue.qsize()
             state.job_queue.put((audio_path, profile, attendees))
             if queued > 0:
@@ -1474,9 +1479,10 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                 GLib.idle_add(self._set_status, "processing", "Transcribing...")
 
     # Processing pipeline
-    def _process(self, audio_path: str, profile: dict | None = None, attendees: str = ""):
+    def _process(self, audio_path: str, profile: dict | None = None, attendees: str = "",
+                 meeting_start: str | None = None):
         """Transcribe and summarize one job. The logic lives in meeting_core.pipeline."""
-        process_job(audio_path, profile, attendees, self._reporter)
+        process_job(audio_path, profile, attendees, self._reporter, meeting_start)
 
     # API server error dialog (500/502/503 after retries exhausted)
     def _show_api_error_dialog(
@@ -1599,9 +1605,9 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
     # ── OOM dialog (shown after saving pending) ───────────────────────────────
 
     def _resume_from_transcript(self, audio_path: str, transcript: str, profile: dict | None = None,
-                                attendees: str = ""):
+                                attendees: str = "", meeting_start: str | None = None):
         """Resume a pending recording from its saved transcript, skipping Whisper."""
-        resume_job(audio_path, transcript, profile, attendees, self._reporter)
+        resume_job(audio_path, transcript, profile, attendees, self._reporter, meeting_start)
 
     def _show_error_dialog(self, title: str, message: str):
         """Show a visible error dialog — used instead of silent notify-send."""
@@ -1709,6 +1715,15 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         att_entry.set_placeholder_text("e.g. Dana Lee (Acme), Sam Ortiz")
         content.append(att_entry)
 
+        date_lbl = Gtk.Label(label="Meeting date and time (from the file, change if wrong):", xalign=0)
+        content.append(date_lbl)
+        date_entry = Gtk.Entry()
+        date_entry.set_text(file_meeting_start(file_path).strftime("%Y-%m-%d %H:%M"))
+        content.append(date_entry)
+        date_err = Gtk.Label(label="", xalign=0)
+        date_err.add_css_class("error")
+        content.append(date_err)
+
         outer.append(content)
         outer.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
@@ -1732,8 +1747,13 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             idx     = combo.get_selected()
             profile = profiles[idx] if 0 <= idx < len(profiles) else profiles[0]
             attendees = att_entry.get_text().strip()
+            try:
+                started = parse_user_datetime(date_entry.get_text())
+            except ValueError as e:
+                date_err.set_label(f"Meeting date: {e}")
+                return
             win.destroy()
-            self._queue_import(file_path, profile, attendees)
+            self._queue_import(file_path, profile, attendees, started)
 
         queue_btn.connect("clicked", on_queue)
         btn_row.append(queue_btn)
@@ -1742,7 +1762,8 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         win.set_child(outer)
         win.present()
 
-    def _queue_import(self, file_path: str, profile: dict, attendees: str = ""):
+    def _queue_import(self, file_path: str, profile: dict, attendees: str = "",
+                      meeting_start: datetime.datetime | None = None):
         """
         Copy the imported file into the pending directory, write a sidecar,
         and enqueue it for processing exactly like a normal recording.
@@ -1755,7 +1776,8 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
         try:
             shutil.copy2(file_path, wav_dest)
-            write_sidecar(wav_dest, "transcribing")
+            started = meeting_start or file_meeting_start(file_path)
+            write_sidecar(wav_dest, "transcribing", v=2, meeting_start=iso(started), attendees=attendees)
             log.info("Imported: %s -> %s", file_path, wav_dest.name)
         except Exception as e:
             notify("Import Error", f"Could not copy file: {e}")
@@ -1763,7 +1785,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             return
 
         queued = state.job_queue.qsize()
-        state.job_queue.put((str(wav_dest), profile, attendees))
+        state.job_queue.put((str(wav_dest), profile, attendees, iso(started)))
 
         if queued > 0:
             notify("Meeting Recorder",
@@ -1808,7 +1830,8 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                     self._set_status("processing", "Resuming from transcript...")
                     t = threading.Thread(
                         target=self._resume_from_transcript,
-                        args=(audio_path, saved_transcript, record.get("profile")),
+                        args=(audio_path, saved_transcript, record.get("profile"),
+                              record.get("attendees", ""), record.get("meeting_start")),
                         daemon=True,
                     )
                 else:
@@ -1816,7 +1839,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                     self._set_status("processing", "Resuming (re-transcribing)...")
                     t = threading.Thread(
                         target=self._process,
-                        args=(audio_path,),
+                        args=(audio_path, None, record.get("attendees", ""), record.get("meeting_start")),
                         daemon=True,
                     )
                 t.start()

@@ -12,7 +12,15 @@
   `meeting_core/pipeline.py`, which talks to the window only through a `Reporter`. Same retries, dialogs and clean-up.
   One difference: after "Save & Quit" on a persistent API error the transcript is now saved before the job ends
   (before, the dialog saved it in parallel with the job's own clean-up).
-- Tests: 77 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
+- Meeting date: the summary, the title date, due dates and the Meeting Notes fallback title now use the date of the
+  meeting, not the day the summary is run. Live recordings write their start time into the sidecar. Imports use the
+  file's creation tag (else its modified time) and the import dialog shows it for you to correct. History re-summarize
+  and Resume Pending use the stored date (old history entries: the recording's file name, else the entry time). The
+  built-in prompts say "The meeting date is" instead of "The current date is".
+- Attendees now live in the sidecar (written at Stop and Import) and in new history entries, so Resume Pending and
+  history re-summarize keep them. Sidecars and history entries get `v: 2`, `meeting_start`, `attendees`; old ones still
+  work. Saving a failed job no longer drops these keys.
+- Tests: 112 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
 - Fix: one corrupt line in `transcript_history.jsonl` no longer hides the whole history or loses it on the next
   transcript. Bad lines are skipped with a logged warning (line number only, never the text). A new transcript is
   normally just appended. The file is rewritten only to trim it past 50 entries or to drop a bad line; before that the

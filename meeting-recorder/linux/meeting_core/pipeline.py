@@ -16,7 +16,8 @@ import time
 import traceback
 from pathlib import Path
 
-from meeting_core.recorder import _update_sidecar_status, save_pending, state
+from meeting_core.context import date_str, fallback_title, iso, resolve_meeting_start
+from meeting_core.recorder import _update_sidecar_status, read_sidecar, save_pending, state, update_sidecar
 from meeting_core.store import append_history_entry
 from meeting_core.summarize import _format_transcript_note, summarize_note
 from meeting_core.transcribe import is_cuda_oom, transcribe
@@ -58,20 +59,24 @@ class Reporter:
 
 
 def unpack_job(job):
-    """A queue job is (audio_path, profile, attendees); shorter tuples and a bare path are accepted."""
+    """
+    A queue job is (audio_path, profile, attendees, meeting_start); shorter tuples and a bare path
+    are accepted. meeting_start is an ISO string or None (then the sidecar and file name decide).
+    """
     if not isinstance(job, tuple):
         job = (job,)
-    audio_path = job[0]
-    profile    = job[1] if len(job) > 1 else None
-    attendees  = job[2] if len(job) > 2 else ""
-    return audio_path, profile, attendees
+    audio_path    = job[0]
+    profile       = job[1] if len(job) > 1 else None
+    attendees     = job[2] if len(job) > 2 else ""
+    meeting_start = job[3] if len(job) > 3 else None
+    return audio_path, profile, attendees, meeting_start
 
 
 def run_job(job, reporter: Reporter) -> None:
     """One turn of the worker loop: process the job, then tell the front end if more are waiting."""
-    audio_path, profile, attendees = unpack_job(job)
+    audio_path, profile, attendees, meeting_start = unpack_job(job)
     try:
-        process_job(audio_path, profile, attendees, reporter)
+        process_job(audio_path, profile, attendees, reporter, meeting_start)
     except Exception as e:
         log.error("Worker loop unhandled exception: %s", e)
     finally:
@@ -101,8 +106,8 @@ def _save_after_cancel(audio_path: str, transcript_cache, reporter: Reporter) ->
         reporter.notify("Meeting Recorder", "Could not save pending. Check log.")
 
 
-def _summarize_with_retries(transcript, profile, attendees, reporter, audio_path, transcript_cache,
-                            *, retry_server_errors: bool):
+def _summarize_with_retries(transcript, profile, attendees, meeting_date, reporter, audio_path,
+                            transcript_cache, *, retry_server_errors: bool):
     """
     Run summarize_note, handling insufficient funds (ask the user) and, for a fresh job, transient
     server errors (3 automatic retries, then ask). Returns (title, summary), or None when the user
@@ -111,7 +116,7 @@ def _summarize_with_retries(transcript, profile, attendees, reporter, audio_path
     auto_retry_count = 0
     while True:
         try:
-            return summarize_note(transcript, profile=profile, attendees=attendees)
+            return summarize_note(transcript, profile=profile, attendees=attendees, meeting_date=meeting_date)
         except Exception as e:
             err     = str(e).lower()
             err_str = str(e)
@@ -157,10 +162,18 @@ def _summarize_with_retries(transcript, profile, attendees, reporter, audio_path
             raise
 
 
-def process_job(audio_path: str, profile: dict | None, attendees: str, reporter: Reporter) -> None:
-    """Transcribe an audio file in the pending folder, summarize it and hand the note over."""
+def process_job(audio_path: str, profile: dict | None, attendees: str, reporter: Reporter,
+                meeting_start: str | None = None) -> None:
+    """
+    Transcribe an audio file in the pending folder, summarize it and hand the note over.
+    The meeting date (not today's) goes into the prompt, the title fallback and the history entry.
+    """
     transcript_cache = None   # defined here so the finally block can always reference it
     try:
+        sidecar   = read_sidecar(audio_path)
+        start     = resolve_meeting_start(meeting_start, sidecar, Path(audio_path).name)
+        attendees = attendees or sidecar.get("attendees", "")
+
         queued = state.job_queue.qsize()
         label  = f"Transcribing...  [{queued} queued]" if queued > 0 else "Transcribing..."
         reporter.progress_start()
@@ -169,6 +182,7 @@ def process_job(audio_path: str, profile: dict | None, attendees: str, reporter:
 
         # Update sidecar: recording is now in transcription.
         _update_sidecar_status(audio_path, "transcribing")
+        update_sidecar(audio_path, v=2, meeting_start=iso(start), attendees=attendees)
 
         transcript = transcribe(audio_path, progress_cb=reporter.progress)
 
@@ -190,7 +204,7 @@ def process_job(audio_path: str, profile: dict | None, attendees: str, reporter:
             transcript_cache = None
 
         try:
-            append_history_entry(Path(audio_path).name, transcript)
+            append_history_entry(Path(audio_path).name, transcript, iso(start), attendees)
             reporter.history_changed()
         except Exception as e:
             log.warning("Could not append history entry: %s", e)
@@ -199,7 +213,7 @@ def process_job(audio_path: str, profile: dict | None, attendees: str, reporter:
         if profile and profile.get("transcribe_only"):
             log.info("Transcribe-only profile — skipping summarization.")
             reporter.status("processing", "Filing transcript...")
-            reporter.note_ready(_format_transcript_note(audio_path, transcript), None)
+            reporter.note_ready(_format_transcript_note(audio_path, transcript, start), fallback_title(start))
             return
 
         # Update sidecar: transcription done, moving to summarization.
@@ -209,13 +223,13 @@ def process_job(audio_path: str, profile: dict | None, attendees: str, reporter:
         reporter.notify("Meeting Recorder", "Summarizing with Claude...")
 
         result = _summarize_with_retries(
-            transcript, profile, attendees, reporter, audio_path, transcript_cache,
+            transcript, profile, attendees, date_str(start), reporter, audio_path, transcript_cache,
             retry_server_errors=True,
         )
         if result is None:
             return
         title, summary = result
-        reporter.note_ready(summary, title)
+        reporter.note_ready(summary, title or fallback_title(start))
 
     except Exception as e:
         reporter.progress_end()
@@ -286,20 +300,21 @@ def process_job(audio_path: str, profile: dict | None, attendees: str, reporter:
 
 
 def resume_job(audio_path: str, transcript: str, profile: dict | None, attendees: str,
-               reporter: Reporter) -> None:
+               reporter: Reporter, meeting_start: str | None = None) -> None:
     """Resume a pending recording from its saved transcript: straight to summarization, no Whisper."""
     try:
+        start = resolve_meeting_start(meeting_start, None, Path(audio_path).name)
         reporter.notify("Meeting Recorder", "Resuming from saved transcript...")
         reporter.status("processing", "Summarizing...")
 
         result = _summarize_with_retries(
-            transcript, profile, attendees, reporter, audio_path, None,
+            transcript, profile, attendees, date_str(start), reporter, audio_path, None,
             retry_server_errors=False,
         )
         if result is None:
             return
         title, summary = result
-        reporter.note_ready(summary, title)
+        reporter.note_ready(summary, title or fallback_title(start))
 
     except Exception as e:
         log.error("Resume from transcript failed:\n%s", traceback.format_exc())
@@ -312,6 +327,7 @@ def resume_job(audio_path: str, transcript: str, profile: dict | None, attendees
         Path(audio_path).unlink(missing_ok=True)
 
 
-def resummarize(transcript: str, profile: dict | None, attendees: str = "") -> tuple[str | None, str]:
+def resummarize(transcript: str, profile: dict | None, attendees: str = "",
+                meeting_date: str | None = None) -> tuple[str | None, str]:
     """Re-run the summary for a stored transcript with a chosen profile. Returns (title, body)."""
-    return summarize_note(transcript, profile=profile, attendees=attendees)
+    return summarize_note(transcript, profile=profile, attendees=attendees, meeting_date=meeting_date)

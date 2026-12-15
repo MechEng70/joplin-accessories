@@ -21,20 +21,55 @@ def pending_dir() -> Path:
     PENDING_DIR.mkdir(parents=True, exist_ok=True)
     return PENDING_DIR
 
-def write_sidecar(wav_path: Path, status: str, transcript_path: str = "") -> Path:
+_SIDECAR_CORE_KEYS = ("timestamp", "audio_path", "transcript_path", "status")
+
+
+def write_sidecar(wav_path: Path, status: str, transcript_path: str = "", **extra) -> Path:
     """
     Write or overwrite a JSON sidecar for wav_path.
     status: "recording" | "transcribing" | "summarizing" | "failed"
+    Other keys already in the sidecar (v, meeting_start, attendees) are kept, and extra adds or
+    changes keys, so saving a failed job does not lose what the user typed.
     Returns the sidecar path.
     """
     sidecar = wav_path.with_suffix(".json")
+    kept = {}
+    try:
+        old = json.loads(sidecar.read_text())
+        if isinstance(old, dict):
+            kept = {k: v for k, v in old.items() if k not in _SIDECAR_CORE_KEYS}
+    except (OSError, ValueError):
+        pass
     sidecar.write_text(json.dumps({
         "timestamp":       datetime.datetime.now().isoformat(),
         "audio_path":      str(wav_path),
         "transcript_path": transcript_path,
         "status":          status,
+        **kept,
+        **extra,
     }, indent=2))
     return sidecar
+
+
+def read_sidecar(audio_path: str) -> dict:
+    """The sidecar of an audio file as a dict, {} when there is none or it is unreadable."""
+    try:
+        data = json.loads(Path(audio_path).with_suffix(".json").read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def update_sidecar(audio_path: str, **fields):
+    """Set keys in an audio file's sidecar, creating it when missing. Never raises."""
+    try:
+        sidecar = Path(audio_path).with_suffix(".json")
+        data = read_sidecar(audio_path) or {"timestamp": datetime.datetime.now().isoformat(),
+                                            "audio_path": audio_path}
+        data.update(fields)
+        sidecar.write_text(json.dumps(data, indent=2))
+    except Exception as e:
+        log.warning("Could not update sidecar: %s", e)
 
 def pid_file_for(wav_path: Path) -> Path:
     """Return the PID file path for a given WAV."""
@@ -226,12 +261,13 @@ def start_recording() -> bool:
         return False
 
     pd        = pending_dir()
-    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    started   = datetime.datetime.now().replace(microsecond=0)
+    timestamp = started.strftime("%Y%m%d_%H%M%S")
     wav_path  = pd / f"recording_{timestamp}.wav"
 
     # Write sidecar immediately — if we crash during recording this file
     # is how the recovery scan knows the WAV exists and is incomplete.
-    write_sidecar(wav_path, "recording")
+    write_sidecar(wav_path, "recording", v=2, meeting_start=started.isoformat())
 
     cmd = [
         "ffmpeg", "-y",

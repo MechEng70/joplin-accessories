@@ -187,3 +187,49 @@ def test_update_settings_keeps_other_keys():
     store.update_settings(theme="light")
     saved = json.loads(store.SETTINGS_FILE.read_text(encoding="utf-8"))
     assert saved == {"theme": "light", "model": "claude-test-1", "future_key": 1}
+
+
+# sidecar fields (Phase 1.3)
+def test_write_sidecar_keeps_extra_fields_across_rewrites(tmp_path):
+    wav = recorder.pending_dir() / "recording_20261201_090000.wav"
+    wav.write_bytes(b"x")
+    recorder.write_sidecar(wav, "recording", v=2, meeting_start="2026-12-01T09:00:00")
+    recorder.update_sidecar(str(wav), attendees="Dana, Sam")
+    sc = recorder.save_pending(str(wav), transcript="made up")      # rewrites the sidecar as "failed"
+    data = json.loads(sc.read_text())
+    assert data["status"] == "failed"
+    assert (data["v"], data["meeting_start"], data["attendees"]) == (2, "2026-12-01T09:00:00", "Dana, Sam")
+
+
+def test_update_sidecar_creates_a_missing_one_and_read_sidecar_is_forgiving(tmp_path):
+    wav = recorder.pending_dir() / "x.wav"
+    assert recorder.read_sidecar(str(wav)) == {}
+    recorder.update_sidecar(str(wav), attendees="Dana")
+    assert recorder.read_sidecar(str(wav))["attendees"] == "Dana"
+    wav.with_suffix(".json").write_text("[1]")
+    assert recorder.read_sidecar(str(wav)) == {}
+
+
+def test_start_recording_writes_the_start_time_into_the_sidecar(monkeypatch):
+    class FakeProc:
+        pid = 4242
+
+    monkeypatch.setattr(recorder, "get_default_sink_monitor", lambda: "sink.monitor")
+    monkeypatch.setattr(recorder.subprocess, "Popen", lambda *a, **k: FakeProc())
+    try:
+        assert recorder.start_recording() is True
+        (wav,) = recorder.state.audio_path,
+        data = recorder.read_sidecar(wav)
+    finally:
+        recorder.state.recording, recorder.state.ffmpeg_proc, recorder.state.audio_path = False, None, None
+    assert data["v"] == 2 and data["status"] == "recording"
+    stamp = wav.rsplit("recording_", 1)[1].removesuffix(".wav")
+    assert data["meeting_start"].replace("-", "").replace(":", "").replace("T", "_") == stamp
+
+
+def test_history_entry_v2_fields_only_when_given():
+    store.append_history_entry("a.wav", "t")
+    store.append_history_entry("b.wav", "t", "2026-12-01T09:00:00", "Dana")
+    old, new = store.load_history()
+    assert "meeting_start" not in old and "v" not in old
+    assert (new["v"], new["meeting_start"], new["attendees"]) == (2, "2026-12-01T09:00:00", "Dana")

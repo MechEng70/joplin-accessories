@@ -24,7 +24,7 @@ ACTION_ITEM_RULES = (
     "Start Text with a verb and do not repeat the owner's name in it. "
     "Add \", due: YYYY-MM-DD\" only when the speakers named one specific day, such as "
     "\"next Friday\", \"December 9\" or \"the 9th\". Count weekdays and days of the month "
-    "forward from the current date. "
+    "forward from the meeting date. "
     "For vague timing such as \"late January\", \"early next year\", \"Q1\" or \"soon\", "
     "leave due out and keep the phrase in Text, for example: "
     "- [ ] Define Phase 2 requirements by late January (Owner: Jason). "
@@ -58,7 +58,7 @@ BUILTIN_PROFILES = [
         ),
         "prompt": """\
 Produce structured meeting notes in Markdown from the transcript below.
-The current date is {date}.
+The meeting date is {date}.
 {user_context}
 
 {attendees_context}
@@ -115,7 +115,7 @@ TRANSCRIPT:
         ),
         "prompt": """\
 Produce structured meeting notes in Markdown from the transcript below.
-The current date is {date}.
+The meeting date is {date}.
 {user_context}
 
 {attendees_context}
@@ -168,7 +168,7 @@ TRANSCRIPT:
         ),
         "prompt": """\
 Produce a structured content summary in Markdown from the transcript below.
-The current date is {date}.
+The meeting date is {date}.
 
 ---
 
@@ -213,7 +213,7 @@ TRANSCRIPT:
         ),
         "prompt": """\
 Produce structured client call notes in Markdown from the transcript below.
-The current date is {date}.
+The meeting date is {date}.
 
 ---
 
@@ -443,7 +443,7 @@ TRANSCRIPT:
         ),
         "prompt": """\
 Produce a structured IP and technology assessment in Markdown from the transcript below.
-The current date is {date}.
+The meeting date is {date}.
 
 ---
 
@@ -556,7 +556,7 @@ def form_to_prompts(form: dict) -> tuple[str, str]:
 
     lines = [
         "Produce structured notes in Markdown from the transcript below.",
-        "The current date is {date}.",
+        "The meeting date is {date}.",
         "",
         "---",
         "",
