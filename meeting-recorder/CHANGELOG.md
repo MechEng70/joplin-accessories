@@ -12,9 +12,12 @@
   `meeting_core/pipeline.py`, which talks to the window only through a `Reporter`. Same retries, dialogs and clean-up.
   One difference: after "Save & Quit" on a persistent API error the transcript is now saved before the job ends
   (before, the dialog saved it in parallel with the job's own clean-up).
-- Tests: 70 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
-- Known, unchanged in this step: one corrupt line in `transcript_history.jsonl` makes the whole history load as empty,
-  and the next transcript then overwrites the file. Characterized by a test; to be fixed in a later step.
+- Tests: 77 in `tests/`, run by `meeting-recorder/check.sh` (also called from the repo's `check.sh`).
+- Fix: one corrupt line in `transcript_history.jsonl` no longer hides the whole history or loses it on the next
+  transcript. Bad lines are skipped with a logged warning (line number only, never the text). A new transcript is
+  normally just appended. The file is rewritten only to trim it past 50 entries or to drop a bad line; before that the
+  current file is copied to `transcript_history.jsonl.bak` (only the last backup is kept) and the new file is swapped in
+  atomically. An unreadable file is never overwritten. "Clear Transcripts" also deletes the backup.
 
 ## 2.1
 - Medical Device Meeting and General Meeting: the model's first line is now

@@ -66,7 +66,7 @@ from meeting_core.pipeline import Reporter, process_job, resummarize, resume_job
 from meeting_core.profiles import form_to_prompts, load_profiles, save_profiles
 from meeting_core.recorder import discard_pending, kill_all_orphan_ffmpeg, list_pending, pending_dir, pid_file_for, start_recording, state, stop_recording, write_sidecar
 from meeting_core.route import build_display_tree
-from meeting_core.store import HISTORY_FILE, _format_history_label, load_history, load_settings, update_settings
+from meeting_core.store import HISTORY_FILE, _format_history_label, clear_history, load_history, load_settings, update_settings
 
 # Version
 APP_VERSION = "2.1"
@@ -1272,7 +1272,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             dlg.destroy()
             if response == Gtk.ResponseType.OK:
                 try:
-                    HISTORY_FILE.write_text("", encoding="utf-8")
+                    clear_history()
                     log.info("Transcript history cleared by user.")
                     notify("Meeting Recorder", "Transcript history cleared.")
                     self._reload_history()

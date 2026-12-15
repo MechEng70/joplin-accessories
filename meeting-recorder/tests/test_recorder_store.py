@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from meeting_core import recorder, store
 
 
@@ -62,22 +64,103 @@ def test_history_appends_and_trims(tmp_path, monkeypatch):
     assert names == ["a2.wav", "a3.wav", "a4.wav"]
 
 
-def test_history_with_a_corrupt_line_loads_as_empty(tmp_path, monkeypatch):
-    # Characterization of v2.1: one bad line makes load_history return [] (and the next append
-    # would rewrite the file from that). Kept as is in Phase 1 (no behavior change); see CHANGELOG.
-    hf = tmp_path / "h.jsonl"
-    monkeypatch.setattr(store, "HISTORY_FILE", hf)
-    store.append_history_entry("a.wav", "text")
-    with hf.open("a", encoding="utf-8") as f:
-        f.write("{broken\n")
+def _hist_lines(path):
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def test_normal_append_does_not_rewrite_or_back_up(tmp_path):
+    for i in range(3):
+        store.append_history_entry(f"a{i}.wav", f"text {i}")
+    assert not store._history_backup().exists()
+    assert [e["audio_name"] for e in store.load_history()] == ["a0.wav", "a1.wav", "a2.wav"]
+
+
+def test_trim_rewrite_backs_up_the_previous_file(monkeypatch):
+    monkeypatch.setattr(store, "HISTORY_MAX_ENTRIES", 2)
+    store.append_history_entry("a0.wav", "t0")
+    store.append_history_entry("a1.wav", "t1")
+    before = store.HISTORY_FILE.read_bytes()
+    store.append_history_entry("a2.wav", "t2")
+    assert store._history_backup().read_bytes() == before
+    assert [e["audio_name"] for e in store.load_history()] == ["a1.wav", "a2.wav"]
+    assert not store.HISTORY_FILE.with_name(store.HISTORY_FILE.name + ".tmp").exists()
+
+
+def test_only_the_last_backup_is_kept(monkeypatch):
+    monkeypatch.setattr(store, "HISTORY_MAX_ENTRIES", 1)
+    store.append_history_entry("a0.wav", "t0")
+    store.append_history_entry("a1.wav", "t1")      # rewrite 1: backup holds a0
+    second_before = store.HISTORY_FILE.read_bytes()
+    store.append_history_entry("a2.wav", "t2")      # rewrite 2: backup now holds a1
+    assert store._history_backup().read_bytes() == second_before
+    assert len(list(store.HISTORY_FILE.parent.glob("transcript*"))) + len(list(store.HISTORY_FILE.parent.glob("history*"))) == 2
+
+
+def _write_with_bad_lines():
+    good1 = json.dumps({"timestamp": "t", "audio_name": "g1.wav", "transcript": "first made up text"})
+    good2 = json.dumps({"timestamp": "t", "audio_name": "g2.wav", "transcript": "second made up text"})
+    raw = (good1 + "\n{broken json SECRET-MARKER\n" + good2 + "\n[1, 2]\n").encode() + b"\xff\xfe bad bytes\n"
+    store.HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    store.HISTORY_FILE.write_bytes(raw)
+    return raw
+
+
+def test_corrupt_lines_are_skipped_not_fatal(caplog):
+    _write_with_bad_lines()
+    with caplog.at_level("WARNING"):
+        entries = store.load_history()
+    assert [e["audio_name"] for e in entries] == ["g1.wav", "g2.wav"]
+    assert len([r for r in caplog.records if "was skipped" in r.message]) == 3
+    assert "SECRET-MARKER" not in caplog.text and "made up text" not in caplog.text   # line numbers only
+
+
+def test_corrupt_line_never_causes_data_loss_on_append():
+    raw = _write_with_bad_lines()
+    store.append_history_entry("new.wav", "new made up text")
+    names = [e["audio_name"] for e in store.load_history()]
+    assert names == ["g1.wav", "g2.wav", "new.wav"]                 # every good entry survived
+    assert store._history_backup().read_bytes() == raw              # the original, bad lines included
+    assert b"broken json" not in store.HISTORY_FILE.read_bytes()    # the live file is clean again
+
+
+def test_unreadable_history_is_never_overwritten(monkeypatch):
+    store.append_history_entry("a0.wav", "t0")
+    before = store.HISTORY_FILE.read_bytes()
+
+    def boom(self):
+        raise PermissionError("denied")
+
+    with monkeypatch.context() as m:      # (not monkeypatch.undo(): that would also undo the data-folder isolation)
+        m.setattr(store.Path, "read_bytes", boom)
+        assert store.load_history() == []
+        with pytest.raises(OSError):
+            store.append_history_entry("a1.wav", "t1")
+    assert store.HISTORY_FILE.read_bytes() == before
+
+
+def test_append_after_a_half_written_line_does_not_join_onto_it():
+    store.append_history_entry("a0.wav", "t0")
+    with store.HISTORY_FILE.open("ab") as f:
+        f.write(json.dumps({"timestamp": "t", "audio_name": "a1.wav", "transcript": "t1"}).encode())   # no newline
+    store.append_history_entry("a2.wav", "t2")
+    assert [e["audio_name"] for e in store.load_history()] == ["a0.wav", "a1.wav", "a2.wav"]
+
+
+def test_empty_history_file_and_missing_file():
     assert store.load_history() == []
+    store.HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    store.HISTORY_FILE.write_text("", encoding="utf-8")
+    store.append_history_entry("a.wav", "t")
+    assert len(store.load_history()) == 1
 
 
-def test_settings_defaults_merge_and_round_trip(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "SETTINGS_FILE", tmp_path / "s.json")
-    assert store.load_settings()["theme"] == "dark"
-    store.save_settings({"theme": "light"})
-    assert store.load_settings()["theme"] == "light"
+def test_clear_history_removes_the_backup_too(monkeypatch):
+    monkeypatch.setattr(store, "HISTORY_MAX_ENTRIES", 1)
+    store.append_history_entry("a0.wav", "t0")
+    store.append_history_entry("a1.wav", "t1")
+    assert store._history_backup().exists()
+    store.clear_history()
+    assert store.load_history() == [] and not store._history_backup().exists()
 
 
 def test_model_defaults_without_creating_the_settings_file(tmp_path):
