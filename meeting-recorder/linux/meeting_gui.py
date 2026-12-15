@@ -52,7 +52,7 @@ log = logging.getLogger("meeting_recorder")
 try:
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk, GLib, Gio
+    from gi.repository import Gtk, GLib, Gio, Gdk
 except ImportError:
     print("ERROR: python3-gobject is required.  sudo dnf install python3-gobject")
     sys.exit(1)
@@ -283,7 +283,7 @@ def is_cuda_oom(exc: Exception) -> bool:
 
 
 # Version
-APP_VERSION = "1.11"
+APP_VERSION = "2.0"
 
 # Configuration
 CONFIG = {
@@ -294,6 +294,35 @@ CONFIG = {
     "whisper_device":       "cuda",
     "whisper_compute_type": "float16",
 }
+
+# Settings (theme, etc.)
+SETTINGS_FILE = Path.home() / ".local" / "share" / "meeting-recorder" / "settings.json"
+
+DEFAULT_SETTINGS = {"theme": "dark"}
+
+
+def load_settings() -> dict:
+    """Load app settings, filling in defaults for any missing keys."""
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if not SETTINGS_FILE.exists():
+        _write_settings(DEFAULT_SETTINGS)
+        return dict(DEFAULT_SETTINGS)
+    try:
+        saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        saved = {}
+    merged = dict(DEFAULT_SETTINGS)
+    merged.update(saved)
+    return merged
+
+
+def save_settings(settings: dict):
+    _write_settings(settings)
+
+
+def _write_settings(settings: dict):
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(settings, indent=2), encoding="utf-8")
 
 # GPU monitoring
 def _init_nvml() -> bool:
@@ -720,7 +749,7 @@ TRANSCRIPT:
     },
     {
         "id":       "beekeeping_inspection",
-        "name":     "Meeting - Bee General",
+        "name":     "BeeKeeping - Hive Inspection",
         "builtin":  True,
         "system":   (
             "You are an expert beekeeping inspection assistant. Your job is to take a spoken "
@@ -831,7 +860,7 @@ TRANSCRIPT:
     },
     {
         "id":       "ip_assessment",
-        "name":     "IP Assessment",
+        "name":     "Technology and IP Assessment",
         "builtin":  True,
         "system":   (
             "You are a technology and intellectual property assessment assistant with expertise "
@@ -927,6 +956,51 @@ def save_profiles(profiles: list[dict]):
 def _write_profiles(profiles: list[dict]):
     PROFILES_FILE.parent.mkdir(parents=True, exist_ok=True)
     PROFILES_FILE.write_text(json.dumps(profiles, indent=2), encoding="utf-8")
+
+
+# ── Transcript history ────────────────────────────────────────────────────────
+
+HISTORY_FILE        = Path.home() / ".local" / "share" / "meeting-recorder" / "transcript_history.jsonl"
+HISTORY_MAX_ENTRIES = 50
+
+
+def load_history() -> list[dict]:
+    """Load transcript history entries, oldest first. Returns [] if missing/corrupt."""
+    if not HISTORY_FILE.exists():
+        return []
+    try:
+        lines = HISTORY_FILE.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines if line.strip()]
+    except Exception as e:
+        log.warning("Could not read history file: %s", e)
+        return []
+
+
+def append_history_entry(audio_name: str, transcript: str):
+    """Append a transcript to history, trimming to HISTORY_MAX_ENTRIES (oldest dropped)."""
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "timestamp":  datetime.datetime.now().isoformat(timespec="seconds"),
+        "audio_name": audio_name,
+        "transcript": transcript,
+    }
+    entries = load_history()
+    entries.append(entry)
+    entries = entries[-HISTORY_MAX_ENTRIES:]
+    with HISTORY_FILE.open("w", encoding="utf-8") as f:
+        for e in entries:
+            f.write(json.dumps(e) + "\n")
+
+
+def _format_history_label(entry: dict) -> str:
+    """Format a history entry as a dropdown label, e.g. '2026-08-13 14:32:05 — meeting_042.wav'."""
+    ts = entry.get("timestamp", "")
+    try:
+        dt = datetime.datetime.fromisoformat(ts)
+        ts_display = dt.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        ts_display = ts
+    return f"{ts_display} — {entry.get('audio_name', '')}"
 
 
 def profile_to_form(p: dict) -> dict:
@@ -1736,10 +1810,12 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
     def __init__(self, app):
         super().__init__(application=app, title=f"Meeting Recorder  v{APP_VERSION}")
-        self.set_default_size(360, 280)
+        self.set_default_size(380, 440)
         self.set_resizable(False)
+        self._theme = load_settings().get("theme", "dark")
         self._setup_css()
         self._build_ui()
+        self._apply_theme(self._theme)
         self._set_status("idle")
 
         # Start persistent worker thread that drains the job queue.
@@ -1776,22 +1852,37 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         .status-bar { border-radius: 4px; padding: 6px 12px; font-size: 0.85em; font-weight: bold; }
         .timer-label { font-size: 1.4em; font-weight: bold; font-family: monospace; color: #ff6b6b; }
         .gpu-label { font-size: 0.78em; font-family: monospace; color: #aaaaaa; }
-        .btn-start { background-color: #48c774; color: #1a1a1a; font-weight: bold; border-radius: 6px; }
-        .btn-stop { background-color: #dc3545; color: white; font-weight: bold; border-radius: 6px; }
-        .btn-start:disabled, .btn-stop:disabled { opacity: 0.4; }
-        .btn-resume { background-color: #4a90d9; color: white; font-weight: bold; border-radius: 6px; }
-        .btn-resume:disabled { opacity: 0.4; }
-        .btn-import { background-color: #7b5ea7; color: white; font-weight: bold; border-radius: 6px; }
-        .btn-import:disabled { opacity: 0.4; }
-        .btn-clear-log { background-color: #555555; color: #cccccc; border-radius: 6px; font-size: 0.8em; }
-        .btn-clear-log:disabled { opacity: 0.4; }
-        .btn-clear-log-warn { background-color: #8b0000; color: #ff9999; border-radius: 6px; font-size: 0.8em; font-weight: bold; }
-        .btn-clear-log-warn:disabled { opacity: 0.4; }
+        button.btn-start { background-color: #48c774; background-image: none; color: #1a1a1a; font-weight: bold; border-radius: 6px; }
+        button.btn-stop { background-color: #dc3545; background-image: none; color: white; font-weight: bold; border-radius: 6px; }
+        button.btn-start:disabled, button.btn-stop:disabled { opacity: 0.4; }
+        button.btn-resume { background-color: #4a90d9; background-image: none; color: white; font-weight: bold; border-radius: 6px; }
+        button.btn-resume:disabled { opacity: 0.4; }
+        button.btn-import { background-color: #7b5ea7; background-image: none; color: white; font-weight: bold; border-radius: 6px; }
+        button.btn-import:disabled { opacity: 0.4; }
+        button.btn-clear-log { background-color: #555555; background-image: none; color: #ffffff; border-radius: 6px; font-size: 0.8em; }
+        button.btn-clear-log:disabled { opacity: 0.4; }
+        button.btn-clear-log-warn { background-color: #8b0000; background-image: none; color: #ff9999; border-radius: 6px; font-size: 0.8em; font-weight: bold; }
+        button.btn-clear-log-warn:disabled { opacity: 0.4; }
         .version-label { font-size: 0.7em; color: #555555; }
+        .theme-light .gpu-label { color: #555555; }
+        .theme-light .version-label { color: #888888; }
         """
         provider = Gtk.CssProvider()
         provider.load_from_data(css)
         Gtk.StyleContext.add_provider_for_display(self.get_display(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def _apply_theme(self, theme: str):
+        settings = Gtk.Settings.get_default()
+        settings.set_property("gtk-application-prefer-dark-theme", theme == "dark")
+        self._root_box.remove_css_class("theme-light")
+        self._root_box.remove_css_class("theme-dark")
+        self._root_box.add_css_class(f"theme-{theme}")
+
+    def _on_toggle_theme(self, btn):
+        self._theme = "light" if self._theme == "dark" else "dark"
+        self._apply_theme(self._theme)
+        btn.set_label("☀" if self._theme == "dark" else "\U0001f319")
+        save_settings({"theme": self._theme})
 
     def _build_ui(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1799,6 +1890,14 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         box.set_margin_bottom(12)
         box.set_margin_start(12)
         box.set_margin_end(12)
+
+        theme_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        theme_row.set_halign(Gtk.Align.END)
+        self._btn_theme_toggle = Gtk.Button(label="☀" if self._theme == "dark" else "\U0001f319")
+        self._btn_theme_toggle.set_tooltip_text("Toggle light/dark theme")
+        self._btn_theme_toggle.connect("clicked", self._on_toggle_theme)
+        theme_row.append(self._btn_theme_toggle)
+        box.append(theme_row)
 
         self._status_label = Gtk.Label(label="Idle")
         self._status_label.add_css_class("status-bar")
@@ -1881,14 +1980,63 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
         box.append(aux_row)
 
-        # Clear log button — must be created before _refresh_resume_button() is called
+        # Clear log / clear transcripts row — must be created before
+        # _refresh_resume_button() is called
+        clear_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        clear_row.set_homogeneous(True)
+
         self._btn_clear_log = Gtk.Button(label="\U0001f5d1  Clear Log")
         self._btn_clear_log.add_css_class("btn-clear-log")
         self._btn_clear_log.connect("clicked", self._on_clear_log)
         self._btn_clear_log.set_tooltip_text(f"Clear the log file at {LOG_FILE}")
-        box.append(self._btn_clear_log)
+        clear_row.append(self._btn_clear_log)
+
+        self._btn_clear_history = Gtk.Button(label="\U0001f5d1  Clear Transcripts")
+        self._btn_clear_history.add_css_class("btn-clear-log")
+        self._btn_clear_history.connect("clicked", self._on_clear_transcripts)
+        self._btn_clear_history.set_tooltip_text(f"Clear transcript history at {HISTORY_FILE}")
+        clear_row.append(self._btn_clear_history)
+
+        box.append(clear_row)
 
         self._refresh_resume_button()
+
+        # Transcript history row
+        history_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        history_label = Gtk.Label(label="History:")
+        history_label.set_xalign(0)
+        history_row.append(history_label)
+
+        self._history_combo = Gtk.DropDown.new_from_strings(["(none yet)"])
+        self._history_combo.set_hexpand(True)
+        history_row.append(self._history_combo)
+
+        self._btn_copy_history = Gtk.Button(label="📋")
+        self._btn_copy_history.set_tooltip_text("Copy the selected transcript to the clipboard")
+        self._btn_copy_history.connect("clicked", self._on_copy_history)
+        self._btn_copy_history.set_visible(False)
+        history_row.append(self._btn_copy_history)
+        box.append(history_row)
+
+        # Re-summarize with a different profile (opt-in, calls the API)
+        resum_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        resum_label = Gtk.Label(label="Re-summarize with:")
+        resum_label.set_xalign(0)
+        resum_row.append(resum_label)
+
+        self._resummarize_profiles = [p for p in self._profiles if not p.get("transcribe_only")]
+        resummarize_names = [p["name"] for p in self._resummarize_profiles]
+        self._resummarize_combo = Gtk.DropDown.new_from_strings(resummarize_names)
+        self._resummarize_combo.set_hexpand(True)
+        self._resummarize_combo.set_selected(0)
+        resum_row.append(self._resummarize_combo)
+
+        self._btn_resummarize = Gtk.Button(label="🪄")
+        self._btn_resummarize.set_tooltip_text("Re-summarize the selected transcript with the chosen profile and copy the result. Calls the Anthropic API.")
+        self._btn_resummarize.connect("clicked", self._on_resummarize_copy)
+        self._btn_resummarize.set_visible(False)
+        resum_row.append(self._btn_resummarize)
+        box.append(resum_row)
 
         # Version label
         ver_label = Gtk.Label(label=f"v{APP_VERSION}")
@@ -1896,6 +2044,8 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         ver_label.set_halign(Gtk.Align.END)
         box.append(ver_label)
 
+        self._root_box = box
+        self._reload_history()
         self.set_child(box)
 
         self._timer_start  = None
@@ -2028,6 +2178,29 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             self._btn_clear_log.set_label(label)
             self._btn_clear_log.set_tooltip_text(f"Clear the log file at {LOG_FILE}")
 
+    def _refresh_history_button(self):
+        """Update the Clear Transcripts button — red text if history exceeds LOG_SIZE_WARN_MB."""
+        try:
+            size_mb = HISTORY_FILE.stat().st_size / 1024 / 1024 if HISTORY_FILE.exists() else 0
+        except Exception:
+            size_mb = 0
+
+        if size_mb >= LOG_SIZE_WARN_MB:
+            self._btn_clear_history.remove_css_class("btn-clear-log")
+            self._btn_clear_history.add_css_class("btn-clear-log-warn")
+            self._btn_clear_history.set_label(f"\U0001f5d1  Clear Transcripts ({size_mb:.1f} MB)")
+            self._btn_clear_history.set_tooltip_text(
+                f"Transcript history is {size_mb:.1f} MB — consider clearing it.\n{HISTORY_FILE}"
+            )
+        else:
+            self._btn_clear_history.remove_css_class("btn-clear-log-warn")
+            self._btn_clear_history.add_css_class("btn-clear-log")
+            label = "\U0001f5d1  Clear Transcripts"
+            if size_mb > 0:
+                label += f" ({size_mb:.1f} MB)"
+            self._btn_clear_history.set_label(label)
+            self._btn_clear_history.set_tooltip_text(f"Clear transcript history at {HISTORY_FILE}")
+
     def _set_status(self, status: str, detail: str = ""):
         labels = {"idle": "\u25cf Idle", "recording": "\u25cf Recording...", "processing": "\u25cf Processing..."}
         text   = labels.get(status, status)
@@ -2057,6 +2230,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
         self._btn_import.set_sensitive(not actually_recording)
         self._btn_resume.set_sensitive(is_idle)
         self._btn_clear_log.set_sensitive(is_idle)
+        self._btn_clear_history.set_sensitive(is_idle)
         if is_idle:
             self._refresh_resume_button()
 
@@ -2084,6 +2258,33 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
                     self._refresh_log_button()
                 except Exception as e:
                     notify("Meeting Recorder", f"Could not clear log: {e}")
+
+        dialog.connect_response(on_response)
+        dialog.present()
+
+    def _on_clear_transcripts(self, btn):
+        """Confirm then delete all stored transcript history."""
+        dialog = InfoDialog(
+            self,
+            "Clear Transcript History",
+            f"This will delete all saved transcripts.\n\n{HISTORY_FILE}\n\n"
+            "This cannot be undone.",
+            [
+                ("Cancel", Gtk.ResponseType.CANCEL),
+                ("Clear",  Gtk.ResponseType.OK),
+            ],
+        )
+
+        def on_response(dlg, response):
+            dlg.destroy()
+            if response == Gtk.ResponseType.OK:
+                try:
+                    HISTORY_FILE.write_text("", encoding="utf-8")
+                    log.info("Transcript history cleared by user.")
+                    notify("Meeting Recorder", "Transcript history cleared.")
+                    self._reload_history()
+                except Exception as e:
+                    notify("Meeting Recorder", f"Could not clear transcript history: {e}")
 
         dialog.connect_response(on_response)
         dialog.present()
@@ -2133,6 +2334,27 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
 
         self._profile_combo = new_combo
 
+        # Keep the re-summarize dropdown's profile list in sync too.
+        self._resummarize_profiles = [p for p in self._profiles if not p.get("transcribe_only")]
+        resummarize_names = [p["name"] for p in self._resummarize_profiles]
+
+        old_resum_combo = self._resummarize_combo
+        resum_parent    = old_resum_combo.get_parent()
+
+        new_resum_combo = Gtk.DropDown.new_from_strings(resummarize_names)
+        new_resum_combo.set_hexpand(True)
+        new_resum_combo.set_selected(0)
+
+        if resum_parent:
+            resum_parent.remove(old_resum_combo)
+            resum_first = resum_parent.get_first_child()   # the "Re-summarize with:" label
+            if resum_first:
+                resum_parent.insert_child_after(new_resum_combo, resum_first)
+            else:
+                resum_parent.append(new_resum_combo)
+
+        self._resummarize_combo = new_resum_combo
+
     def _on_manage_profiles(self, btn):
         editor = ProfileManagerWindow(self, self._profiles)
         def on_close(w):
@@ -2141,6 +2363,101 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             GLib.idle_add(self._reload_profiles)
         editor.connect("destroy", on_close)
         editor.present()
+
+    def _reload_history(self):
+        """
+        Reload transcript history from disk and rebuild the dropdown widget.
+        Mirrors _reload_profiles: GTK4's DropDown does not reliably re-render
+        on model swap, so the widget is replaced entirely.
+        """
+        self._history_entries_display = list(reversed(load_history()))
+        labels = [_format_history_label(e) for e in self._history_entries_display] or ["(none yet)"]
+
+        old_combo = self._history_combo
+        parent    = old_combo.get_parent()
+
+        new_combo = Gtk.DropDown.new_from_strings(labels)
+        new_combo.set_hexpand(True)
+        new_combo.set_selected(0)
+
+        if parent:
+            parent.remove(old_combo)
+            first = parent.get_first_child()   # the "History:" label
+            if first:
+                parent.insert_child_after(new_combo, first)
+            else:
+                parent.append(new_combo)
+
+        self._history_combo = new_combo
+
+        has_entries = bool(self._history_entries_display)
+        self._btn_copy_history.set_visible(has_entries)
+        if hasattr(self, "_btn_resummarize"):
+            self._btn_resummarize.set_visible(has_entries)
+        if hasattr(self, "_btn_clear_history"):
+            self._refresh_history_button()
+
+    def _on_copy_history(self, btn):
+        idx = self._history_combo.get_selected()
+        if not (0 <= idx < len(self._history_entries_display)):
+            return
+        entry = self._history_entries_display[idx]
+        self.get_clipboard().set(entry["transcript"])
+        self._flash_copied(btn, "📋")
+
+    def _flash_copied(self, btn, original_icon):
+        btn.set_label("✅")
+        btn.set_sensitive(False)
+
+        def revert():
+            btn.set_label(original_icon)
+            btn.set_sensitive(True)
+            return False
+
+        GLib.timeout_add(1500, revert)
+
+    def _on_resummarize_copy(self, btn):
+        idx = self._history_combo.get_selected()
+        if not (0 <= idx < len(self._history_entries_display)):
+            return
+        transcript = self._history_entries_display[idx]["transcript"]
+
+        p_idx   = self._resummarize_combo.get_selected()
+        profile = self._resummarize_profiles[p_idx] if 0 <= p_idx < len(self._resummarize_profiles) else self._resummarize_profiles[0]
+
+        btn.set_sensitive(False)
+        btn.set_label("⏳")
+        GLib.idle_add(self._set_status, "processing", "Re-summarizing...")
+        GLib.idle_add(self._start_pulse)
+        notify("Meeting Recorder", "Re-summarizing with Claude...")
+        log.info("Re-summarizing history entry with profile '%s'", profile.get("name"))
+
+        def worker():
+            try:
+                summary = summarize(transcript, profile=profile)
+            except Exception as e:
+                log.error("Re-summarize failed: %s", e)
+                GLib.idle_add(self._stop_pulse)
+                GLib.idle_add(self._show_progress, False)
+                GLib.idle_add(self._set_status, "idle")
+                notify("Meeting Recorder", "Re-summarize failed. See log for details.")
+                GLib.idle_add(self._show_error_dialog, "Summarize Failed", str(e)[:300])
+                GLib.idle_add(btn.set_label, "🪄")
+                GLib.idle_add(btn.set_sensitive, True)
+                return
+
+            def finish():
+                self._stop_pulse()
+                self._show_progress(False)
+                self._set_status("idle")
+                btn.set_label("🪄")
+                btn.set_sensitive(True)
+                self._pick_notebook_and_save(summary)
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_stop(self, btn):
         with state.lock:
@@ -2199,6 +2516,12 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             except Exception as e:
                 log.warning("Could not cache transcript: %s", e)
                 transcript_cache = None
+
+            try:
+                append_history_entry(Path(audio_path).name, transcript)
+                GLib.idle_add(self._reload_history)
+            except Exception as e:
+                log.warning("Could not append history entry: %s", e)
 
             # Check for transcribe-only profile — skip summarization entirely.
             if profile and profile.get("transcribe_only"):
