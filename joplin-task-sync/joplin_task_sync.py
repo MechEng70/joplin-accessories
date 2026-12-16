@@ -43,6 +43,20 @@ Workflow:
   5. Write only notes whose content changed, then advance bases for tasks
      whose notes all landed.
 
+Done and reopened (T34): a task completes when its source line is ticked, its line is
+removed, its note is deleted (404), or a list or board ticks it (done_pending until the tick
+is in the source; retried every pass, never read as an untick). It reopens when a line seen
+ticked (src_checked) is unticked. A task closed before tick tracking with its line unticked
+is never reopened by a pass: --unticked-report lists it, --reopen opens it on request.
+
+Failed reads (T34): 404 = deleted; 5xx = unknown, the note's tasks stay as they were; a
+connection that fails, resets or times out (or a refused token) ends the pass: no more
+writes, state not saved, last_run not advanced. Source notes are written before the 00
+notes, so a drop never leaves a rebuilt list hiding a tick that did not reach its source.
+
+Weekly board (T35): Overdue | No Due Date (no usable date) | the next NUM_DAYS_LOOKAHEAD days
+| Later (dated after that, soonest first) | Done. A drag into Later changes no date.
+
 tid recovery: the Rich Text editor drops every <!-- tid --> marker in a note
 it saves. Before a source note's lines count as new or removed, bare lines
 are matched back to the tids that note had (exact normalized text first,
@@ -71,6 +85,8 @@ Usage:
   python3 joplin_task_sync.py --once --dry-run   # print planned writes only
   python3 joplin_task_sync.py --reset            # clear last_run, rescan everything
   python3 joplin_task_sync.py --note-id X        # targeted sync for one note
+  python3 joplin_task_sync.py --unticked-report  # read only: unticked lines with no open task
+  python3 joplin_task_sync.py --once --reopen a1b2c3,d4e5f6 [--dry-run]   # reopen chosen tasks
 
 Environment:
   JOPLIN_TOKEN           Joplin Web Clipper API token (must be exported)
@@ -140,6 +156,8 @@ KANBAN_DONE_COLUMN = "Done"          # Cards dragged here are marked complete
 NUM_DAYS_LOOKAHEAD = 21                # Number of days to show in weekly board
 
 WEEKLY_BOARD_TITLE    = "00 - Weekly Board"
+NO_DUE_COLUMN = "No Due Date"   # weekly board: tasks with no usable date
+LATER_COLUMN  = "Later"         # weekly board: dated after the last day column (since T35)
 
 # The three generated views: (views-config key, state map, note title).
 VIEW_KINDS = (
@@ -190,6 +208,10 @@ RETRY_DELAYS = (0.5, 1, 2)
 # state["sweep_scope"]: 2 = tracking covers every notebook except Trash. A state without
 # it (excluded_notebooks used to limit the sweep) gets one full sweep.
 SWEEP_SCOPE = 2
+
+# state["src_checked_backfill"]: 1 = every completed task's src_checked (source line seen
+# ticked) has been recorded once. Without it a pass reads them first (no writes).
+SRC_CHECKED_BACKFILL = 1
 
 # Source notes in Joplin's trash (or deleted) hide their tasks from the 00 notes. Safety cap: a pass
 # that would hide tasks from more notes than this, or more than this share of the active tasks, hides
@@ -393,6 +415,26 @@ def db_locked(text: str) -> bool:
     return "sqlite_busy" in t or "database is locked" in t
 
 
+class JoplinUnreachable(Exception):
+    """Joplin stopped answering (connection refused or reset, timeout) or refused the token.
+    Nothing read in this pass can be trusted: the pass ends, writes nothing more and saves
+    no state (run_once). Found 2026-12-16: on 2026-09-08 desktop Joplin dropped mid-pass and
+    every source read failed, which the old code took as "note gone" and closed 117 tasks."""
+
+
+class NoteNotFound(Exception):
+    """Joplin answered 404 for a note: it was deleted. Its tasks may be closed."""
+
+
+class NoteUnreadable(Exception):
+    """Joplin answered for a note, but not with the note (5xx, other 4xx). The note's state is
+    unknown: nothing about its tasks changes this pass."""
+
+
+# A pass that meets more unreadable notes than this treats Joplin as unreachable and ends.
+UNREADABLE_MAX = 3
+
+
 class JoplinClient:
     def __init__(self, base_url: str, token: str):
         self.base_url = base_url.rstrip("/")
@@ -414,13 +456,17 @@ class JoplinClient:
 
     def _call(self, method: str, path: str, **kw) -> requests.Response:
         """One API call. Retries after RETRY_DELAYS while Joplin reports its database
-        busy (SQLITE_BUSY / "database is locked"); any other answer is returned as is."""
+        busy (SQLITE_BUSY / "database is locked"). A connection that fails, resets or times
+        out raises JoplinUnreachable; any answer is returned as is."""
         kw.setdefault("timeout", 30)
         for delay in (*RETRY_DELAYS, None):
             try:
                 r = self.session.request(method, f"{self.base_url}/{path}", **kw)
             except requests.RequestException as e:
                 if delay is None or not db_locked(str(e)):
+                    if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+                        raise JoplinUnreachable(
+                            f"{method} /{path.split('/')[0]}: {e.__class__.__name__}") from e
                     raise
             else:
                 if r.status_code < 400 or delay is None or not db_locked(r.text or ""):
@@ -430,9 +476,16 @@ class JoplinClient:
         raise AssertionError("unreachable")
 
     def get_note(self, nid: str) -> dict:
+        """The note. 404 raises NoteNotFound (deleted); 401/403 JoplinUnreachable (token refused:
+        nothing can be read); any other error answer NoteUnreadable (state unknown)."""
         r = self._call("GET", f"notes/{nid}",
                        params=self._p({"fields": "id,title,body,parent_id,updated_time,deleted_time"}))
-        r.raise_for_status()
+        if r.status_code == 404:
+            raise NoteNotFound(nid)
+        if r.status_code in (401, 403):
+            raise JoplinUnreachable(f"GET /notes: HTTP {r.status_code}")
+        if r.status_code >= 400:
+            raise NoteUnreadable(f"{nid}: HTTP {r.status_code}")
         return r.json()
 
     def update_note(self, nid: str, body: str) -> None:
@@ -805,6 +858,8 @@ def get_or_create_view_note(client: JoplinClient, kind: str, nb_id: str, nb_name
             if not client.get_note(cached).get("deleted_time"):
                 return cached
             log.info(f"'{title}' for '{nb_name}' is in the trash: building a new one.")
+        except JoplinUnreachable:
+            raise
         except Exception:
             log.warning(f"Cached '{title}' {cached} for '{nb_name}' gone. Searching...")
     for c in client.search_notes_by_title(title):
@@ -1202,12 +1257,16 @@ def build_weekly_board_body(
     Build a per-notebook weekly board body from active task data.
 
     Column layout (left → right):
-      📥 No Due Date   — undated tasks, overdue tasks, and tasks > NUM_DAYS_LOOKAHEAD days out
+      ⚠️ Overdue       — past due
+      📥 No Due Date   — tasks with no usable date only
       YYYY-MM-DD ddd   — one column per day for the rolling NUM_DAYS_LOOKAHEAD-day window
+      ⏩ Later          — dated after the last day column, sorted by due date
       ✅ Done          — drag target for completion
 
     Mirrors build_kanban_body but organises by due date instead of owner.
-    Within each column, cards are sorted by source note title.
+    Within each day column and No Due Date, cards are sorted by source note title.
+    Drags (run_sync phase 2c): into a day sets that date, into No Due Date clears it, into
+    Later changes nothing.
     """
     today      = date.today()
     window     = [today + timedelta(days=i) for i in range(NUM_DAYS_LOOKAHEAD)]
@@ -1216,6 +1275,7 @@ def build_weekly_board_body(
     dated:   dict[str, list] = {_date_column_name(d): [] for d in window}
     overdue: list             = []
     no_date: list             = []
+    later:   list             = []
 
     for src_nid, group in source_groups.items():
         for task in group["tasks"]:
@@ -1243,11 +1303,12 @@ def build_weekly_board_body(
                 elif due_n in window_set:
                     dated[_date_column_name(due_date)].append(card)
                 else:
-                    no_date.append(card)   # far future (>NUM_DAYS_LOOKAHEAD days)
+                    card["due_n"] = due_n
+                    later.append(card)     # after the last day column
             else:
                 no_date.append(card)
 
-    if not any(dated.values()) and not overdue and not no_date:
+    if not any(dated.values()) and not overdue and not no_date and not later:
         return _empty_weekly_board(root_nb_name)
 
     lines = [
@@ -1261,8 +1322,8 @@ def build_weekly_board_body(
         lines += _weekly_card_lines(card)
     lines.append("")
 
-    # No Due Date holding area — undated and far-future tasks
-    lines.append("# 📥 No Due Date")
+    # No Due Date holding area — tasks with no usable date
+    lines.append(f"# 📥 {NO_DUE_COLUMN}")
     for card in sorted(no_date, key=lambda c: c["source_title"]):
         lines += _weekly_card_lines(card)
     lines.append("")
@@ -1274,6 +1335,12 @@ def build_weekly_board_body(
         for card in sorted(dated.get(col, []), key=lambda c: c["source_title"]):
             lines += _weekly_card_lines(card)
         lines.append("")
+
+    # Later — dated after the last day column, soonest first
+    lines.append(f"# ⏩ {LATER_COLUMN}")
+    for card in sorted(later, key=lambda c: (c["due_n"], c["source_title"])):
+        lines += _weekly_card_lines(card)
+    lines.append("")
 
     lines += [f"# ✅ {KANBAN_DONE_COLUMN}", ""]
 
@@ -1362,13 +1429,13 @@ def calendar_columns_for(text: str, today: Optional[date] = None) -> list[str]:
     today = today or date.today()
     due_n = _normalize_date(extract_due(text))
     if not due_n:
-        return ["No Due Date"]
+        return [NO_DUE_COLUMN]
     due_date = date.fromisoformat(due_n)
     if due_date < today:
         return ["Overdue"]
     if (due_date - today).days < NUM_DAYS_LOOKAHEAD:
         return [due_n]
-    return ["No Due Date"]
+    return [LATER_COLUMN]
 
 
 def _same_content(old: Optional[str], new: str, loose: bool) -> bool:
@@ -1439,7 +1506,8 @@ def backup_state_files(keep: int = BACKUP_KEEP) -> Optional[Path]:
 
 def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
                 managed: set, conflicts: list[dict], deletes: Optional[list[dict]] = None,
-                gone: Optional[list[dict]] = None, warning: Optional[str] = None) -> str:
+                gone: Optional[list[dict]] = None, warning: Optional[str] = None,
+                reopened: Optional[list[str]] = None, retried: Optional[list[str]] = None) -> str:
     """Human-readable list of the writes a run would make."""
     out = ["", "=== DRY RUN: planned writes (nothing was written) ==="]
     sources   = [n for n in planned if n not in managed]
@@ -1480,9 +1548,15 @@ def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
     out.append(f"Tasks to hide (source note in the trash or deleted): {len(gone)}")
     for g in gone:
         out.append(f"  [{g['tid']}] '{g['note_title']}' ({g['note_id'][:8]}): {g['text'][:90]}")
+    out.append(f"Tasks reopened (unticked in the source note): {len(reopened or [])}")
+    for tid in reopened or []:
+        out.append(f"  [{tid}]")
+    out.append(f"Completions ticked again in the source note: {len(retried or [])}")
+    for tid in retried or []:
+        out.append(f"  [{tid}]")
     if warning:
         out.append(f"WARNING: {warning}")
-    if not planned and not conflicts and not deletes and not gone:
+    if not planned and not conflicts and not deletes and not gone and not reopened:
         out.append("Nothing to write.")
     return "\n".join(out)
 
@@ -1553,9 +1627,20 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             out |= set(state.get(map_key, {}).values())
         return out
 
+    unreadable: set[str] = set()
+
     def read_body(nid: str) -> str:
+        """The note body (cached for the pass). NoteNotFound: deleted. NoteUnreadable: state
+        unknown, counted; past UNREADABLE_MAX notes Joplin counts as unreachable.
+        JoplinUnreachable always ends the pass (run_once saves nothing)."""
         if nid not in body_cache:
-            note = client.get_note(nid)
+            try:
+                note = client.get_note(nid)
+            except NoteUnreadable:
+                unreadable.add(nid)
+                if len(unreadable) > UNREADABLE_MAX:
+                    raise JoplinUnreachable(f"{len(unreadable)} notes could not be read")
+                raise
             body_cache[nid] = note["body"]
             baseline.setdefault(nid, note["body"])
             titles.setdefault(nid, note.get("title", ""))
@@ -1576,6 +1661,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 note = client.get_note(nid)
                 baseline[nid] = note["body"]
                 titles.setdefault(nid, note.get("title", ""))
+            except JoplinUnreachable:
+                raise
             except Exception:
                 baseline[nid] = None
         body_cache[nid] = body
@@ -1641,14 +1728,18 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         recovered.add(nid)
         try:
             body = read_body(nid)
+        except JoplinUnreachable:
+            raise
         except Exception:
             return
         tasks   = parse_tasks(body)
         present = {t["tid"] for t in tasks if t["tid"]}
         if all(t["tid"] for t in tasks):
             return
+        # A completion still on its way to the source counts as open here, so its unticked
+        # line keeps its tid instead of getting a new one (and a duplicate task).
         known = [{"tid": tid, "text": ref_text(tid) or rec.get("text", ""),
-                  "completed": bool(rec.get("completed"))}
+                  "completed": bool(rec.get("completed")) and not rec.get("done_pending")}
                  for tid, rec in state["tasks"].items()
                  if rec.get("source_note_id") == nid and tid not in present]
         new_body, rematches = recover_tids_in_body(body, known)
@@ -1661,24 +1752,35 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
     def complete_from_view(tid: str, view: str, view_text: str) -> None:
         """A view (home or roll-up copy) marked the task done: check it in the
-        source note. Done only ever moves forward."""
+        source note. Until that write has landed the task is done_pending: an
+        unticked source line then means "retry the tick", never "reopen"."""
         rec = state["tasks"][tid]
         if migrating:
             add_conflict(tid, rec.get("text", ""), f"[x] {view_text}", [view],
                          "migration: completion not applied, re-check it")
             return
         src_nid = rec["source_note_id"]
+        rec["completed"] = True
+        log.info(f"Task [{tid}] completed via {view}.")
         try:
             ensure_recovered(src_nid)
             src_body = read_body(src_nid)
-            new_src, changed = mark_checked_in_body(src_body, tid, ref_text(tid) or rec["text"])
-            if changed:
-                write_body(src_nid, new_src)
-                log.info(f"  Propagated completion to source note for [{tid}].")
-        except Exception as e:
-            log.warning(f"  Could not update source note for [{tid}]: {e}")
-        rec["completed"] = True
-        log.info(f"Task [{tid}] completed via {view}.")
+        except NoteNotFound:
+            log.info(f"  Source note for [{tid}] was deleted: nothing to tick.")
+            return
+        except NoteUnreadable as e:
+            rec["done_pending"] = True
+            log.warning(f"  Could not read the source note for [{tid}] ({e}): tick retried next pass.")
+            return
+        new_src, changed = mark_checked_in_body(src_body, tid, ref_text(tid) or rec["text"])
+        if changed:
+            write_body(src_nid, new_src)
+            rec["done_pending"] = True      # cleared in Phase 5 once the write lands
+            log.info(f"  Propagated completion to source note for [{tid}].")
+        else:
+            line = next((t for t in parse_tasks(src_body) if t["tid"] == tid), None)
+            if line is not None and line["checked"]:
+                rec["src_checked"] = True
 
     # -----------------------------------------------------------------------
     # Phase 1: Sweep updated source notes in every notebook except Trash:
@@ -1697,6 +1799,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     if not target_note_id:
         try:
             live = set(client.get_live_note_ids())
+        except JoplinUnreachable:
+            raise
         except Exception as e:
             warning = (f"Note listing incomplete ({redact(str(e))[:120]}): trash detection "
                        f"skipped this pass.")
@@ -1720,6 +1824,35 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                      f"trash: {len(recs)} task(s) shown again.")
             returned.append(nid)
 
+    # One time (state["src_checked_backfill"]): record, for every completed task, whether its
+    # source line is ticked now. Only a line seen ticked can be unticked into a reopen; a task
+    # whose line is unticked already (closed by mistake earlier) is never reopened by a pass.
+    # Reads only; never writes a note.
+    if live is not None and state.get("src_checked_backfill") != SRC_CHECKED_BACKFILL and not migrating:
+        need: dict[str, list] = {}
+        for tid, rec in state["tasks"].items():
+            if (rec.get("completed") and "src_checked" not in rec and not rec.get("source_gone")
+                    and rec.get("source_note_id") in live):
+                need.setdefault(rec["source_note_id"], []).append(tid)
+        seen = 0
+        for nid, tids in need.items():
+            try:
+                ensure_recovered(nid)
+                body = read_body(nid)
+            except (NoteNotFound, NoteUnreadable):
+                continue
+            ticks = {t["tid"]: t["checked"] for t in parse_tasks(body) if t["tid"]}
+            for tid in tids:
+                if tid in ticks:
+                    state["tasks"][tid]["src_checked"] = ticks[tid]
+                    seen += 1
+        state["src_checked_backfill"] = SRC_CHECKED_BACKFILL
+        log.info(f"Recorded the source tick state of {seen} completed task(s) in {len(need)} "
+                 f"note(s) (one time).")
+
+    carry_done = set(state.pop("carry_completed", None) or [])
+    reopened: list[str] = []
+
     if target_note_id:
         raw_notes = [client.get_note(target_note_id)]
         log.info(f"Targeted sync for note {target_note_id}.")
@@ -1735,6 +1868,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             if nid not in swept:
                 try:
                     raw_notes.append(client.get_note(nid))
+                except JoplinUnreachable:
+                    raise
                 except Exception as e:
                     log.warning(f"Could not read restored note {nid}: {e}")
         log.info(f"Sweep: {len(raw_notes)} notes to process.")
@@ -1753,6 +1888,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
 
         body_cache[nid] = note.get("body", "")
         baseline.setdefault(nid, body_cache[nid])
+        recovered.discard(nid)      # the listing's body is fresh: recover its markers again
         titles[nid] = title
         note_parent[nid] = nb_id
 
@@ -1773,6 +1909,9 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 continue
 
             if tid not in state["tasks"]:
+                # --full-reset: a task the old state had completed stays completed (its line
+                # unticked or not), so a reset never reopens old tasks in bulk.
+                carried = tid in carry_done and not task["checked"]
                 state["tasks"][tid] = {
                     "source_note_id":    nid,
                     "source_note_title": title,
@@ -1780,18 +1919,39 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                     "sub_notebook_path": sub_path,
                     "root_notebook_id":  root_id,
                     "text":              task["text"],
-                    "completed":         task["checked"],
+                    "completed":         task["checked"] or carried,
+                    "src_checked":       task["checked"],
                 }
                 if task["checked"]:
                     log.info(f"  Skipping already-completed [{tid}]: {task['text'][:60]}")
+                elif carried:
+                    log.info(f"  Kept [{tid}] completed from the state before the reset.")
                 else:
                     log.info(f"  New task [{tid}]: {task['text'][:70]}")
             else:
                 rec = state["tasks"][tid]
                 rec["source_notebook_id"] = nb_id   # keep current; handles re-parenting
-                if task["checked"] and not rec.get("completed"):
-                    log.info(f"  Task [{tid}] checked in source note. Marking completed.")
-                    rec["completed"] = True
+                if task["checked"]:
+                    rec["src_checked"] = True
+                    rec.pop("done_pending", None)
+                    if not rec.get("completed"):
+                        log.info(f"  Task [{tid}] checked in source note. Marking completed.")
+                        rec["completed"] = True
+                elif not rec.get("completed"):
+                    rec["src_checked"] = False
+                elif rec.get("done_pending"):
+                    pass        # a completion from a view not in the source yet: retried below
+                elif rec.get("src_checked") is True and not migrating:
+                    # Seen ticked before, unticked now: the user reopened it.
+                    rec["completed"]   = False
+                    rec["src_checked"] = False
+                    rec.pop("base", None)
+                    reopened.append(tid)
+                    log.info(f"  Task [{tid}] unticked in source note. Reopened.")
+                else:
+                    # Never seen ticked (closed by mistake before tick tracking): not reopened
+                    # by a pass; --unticked-report lists it, --reopen opens it on request.
+                    rec["src_checked"] = False
 
         # Detect deleted tasks: tids in state from this note no longer present
         note_tids = {t["tid"] for t in parse_tasks(body_cache[nid]) if t["tid"]}
@@ -1828,6 +1988,36 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                     log.info(f"Source note '{title}' is in the trash or deleted: {n} task(s) "
                              f"hidden from the 00 notes.")
 
+    # Completions from a list or board whose tick has not reached the source note yet (a write
+    # failed, or the note could not be read): tick it again. Only complete_from_view sets
+    # done_pending, so an old completed record is never ticked into a note here.
+    retried: list[str] = []
+    for tid, rec in state["tasks"].items():
+        if migrating or not rec.get("done_pending") or not rec.get("completed") or rec.get("source_gone"):
+            continue
+        nid = rec["source_note_id"]
+        try:
+            ensure_recovered(nid)
+            body = read_body(nid)
+        except NoteNotFound:
+            rec.pop("done_pending", None)
+            continue
+        except NoteUnreadable:
+            continue
+        line = next((t for t in parse_tasks(body) if t["tid"] == tid), None)
+        if line is None:
+            rec.pop("done_pending", None)          # line removed: nothing left to tick
+            continue
+        if line["checked"]:
+            rec.pop("done_pending", None)
+            rec["src_checked"] = True
+            continue
+        new_body, changed = mark_checked_in_body(body, tid)
+        if changed:
+            write_body(nid, new_body)
+            retried.append(tid)
+            log.info(f"  Completion of [{tid}] not in the source note yet: ticking it again.")
+
     # -----------------------------------------------------------------------
     # Phase 2: Read every generated note, per notebook. Checks and Done columns
     # complete the task (any copy). Text, owner and due as each copy shows them
@@ -1846,6 +2036,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     for tl_nb, tl_nid in list(state.get("notebook_task_lists", {}).items()):
         try:
             tl_body = read_body(tl_nid)
+        except JoplinUnreachable:
+            raise
         except Exception:
             continue
 
@@ -1891,6 +2083,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     for kb_nb, kb_nid in list(state.get("notebook_kanban_boards", {}).items()):
         try:
             kb_body = read_body(kb_nid)
+        except JoplinUnreachable:
+            raise
         except Exception as e:
             log.warning(f"Cannot read kanban note {kb_nid}: {e}")
             continue
@@ -1925,6 +2119,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     for wb_nb, wb_nid in list(state.get("notebook_weekly_boards", {}).items()):
         try:
             wb_columns = parse_kanban_columns(read_body(wb_nid))
+        except JoplinUnreachable:
+            raise
         except Exception as e:
             log.warning(f"Cannot scan weekly board {wb_nid}: {e}")
             continue
@@ -1947,8 +2143,10 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 col_date  = _parse_column_date(col_name)
                 ref_due   = _normalize_date(extract_due(ref))
 
-                if col_name == "No Due Date":
-                    if last_cols and "No Due Date" not in last_cols and extract_due(ref):
+                if col_name == LATER_COLUMN:
+                    continue    # Later never changes a date (a dated card there keeps its date)
+                if col_name == NO_DUE_COLUMN:
+                    if last_cols and NO_DUE_COLUMN not in last_cols and extract_due(ref):
                         note_edit(tid, wb_nb, "wdue", "Not specified")
                 elif col_date and col_date != ref_due and (not last_cols or col_date not in last_cols):
                     note_edit(tid, wb_nb, "wdue", col_date)
@@ -1966,9 +2164,13 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         try:
             ensure_recovered(src_nid)
             src_body = read_body(src_nid)
-        except Exception:
-            log.warning(f"Source note {src_nid} for [{tid}] unreachable. Marking completed.")
+        except NoteNotFound:
+            log.info(f"Source note {src_nid} for [{tid}] was deleted. Marking completed.")
             rec["completed"] = True
+            continue
+        except NoteUnreadable as e:
+            # State unknown (5xx, odd answer): change nothing for this task this pass.
+            log.warning(f"Source note {src_nid} for [{tid}] could not be read ({e}): left as it was.")
             continue
         if note_parent.get(src_nid):
             rec["source_notebook_id"] = note_parent[src_nid]   # note moved since the sweep
@@ -1981,7 +2183,9 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         if task_map[tid]["checked"]:
             log.info(f"Task [{tid}] is checked in source note. Marking completed.")
             rec["completed"] = True
+            rec["src_checked"] = True
             continue
+        rec["src_checked"] = False
 
         src = task_map[tid]["text"]
         ref = ref_text(tid)
@@ -2038,6 +2242,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 if nb_id:
                     rec["source_notebook_id"] = nb_id
                     log.info(f"Backfilled source_notebook_id for [{tid}]: {nb_id}")
+            except JoplinUnreachable:
+                raise
             except Exception as e:
                 log.warning(f"Could not fetch note metadata for [{tid}]: {e}")
 
@@ -2098,6 +2304,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 # Keep colours assigned in the YesYouKan UI.
                 try:
                     settings = extract_kanban_settings(read_body(nid))
+                except JoplinUnreachable:
+                    raise
                 except Exception:
                     settings = None
                 if kind == "kanban":
@@ -2126,6 +2334,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                     extra = [c["id"] for c in client.search_notes_by_title(title)
                              if c.get("parent_id") == nb and c.get("title") == title and c["id"] != nid
                              and not c.get("deleted_time")]
+                except JoplinUnreachable:
+                    raise
                 except Exception:
                     extra = []
                 for x in extra:
@@ -2152,12 +2362,15 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         "views_migrated":  views_migrated,
         "gone":            gone_list,
         "warning":         warning,
+        "reopened":        reopened,
+        "retried":         retried,
         "plan":            "",
     }
 
     if dry_run:
         summary["plan"] = format_plan(planned, baseline, body_cache, titles, managed,
-                                      conflicts, deletes, gone_list, warning)
+                                      conflicts, deletes, gone_list, warning,
+                                      reopened=reopened, retried=retried)
         log.info(f"DRY RUN: {len(planned)} note(s) would be written, {len(deletes)} "
                  f"deleted, {len(conflicts)} conflict(s) would be logged, "
                  f"{len(gone_list)} task(s) hidden.")
@@ -2167,9 +2380,15 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         log.info(f"Writing {len(planned)} modified note(s) to Joplin.")
     else:
         log.info("No note bodies changed: nothing written.")
-    for nid in planned:
+    # Source notes first, then the 00 notes. If Joplin drops mid-way the pass ends (run_once
+    # saves no state): every change already in a source note is read again by the next pass
+    # (last_run is not advanced), and no 00 note has been rebuilt yet while a source write
+    # (a tick from a list, say) is still missing, so the list still shows what to redo.
+    for nid in sorted(planned, key=lambda n: n in managed):
         try:
             client.update_note(nid, body_cache[nid])
+        except JoplinUnreachable:
+            raise
         except Exception as e:
             failed.add(nid)
             log.error(f"Failed to write note {nid}: {e}")
@@ -2181,16 +2400,26 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             client.delete_note(d["note_id"])
             gone = True
             log.info(f"Deleted '{d['title']}' in '{d['notebook']}' ({d['why']}).")
+        except JoplinUnreachable:
+            raise
         except Exception as e:
             try:
                 client.get_note(d["note_id"])
                 log.warning(f"Could not delete '{d['title']}' in '{d['notebook']}': {e}")
+            except JoplinUnreachable:
+                raise
+            except NoteUnreadable:
+                log.warning(f"Could not delete '{d['title']}' in '{d['notebook']}': {e}")
             except Exception:
-                gone = True   # already gone
+                gone = True   # already gone (NoteNotFound)
         if gone and d["map_key"] and state.get(d["map_key"], {}).get(d["notebook_id"]) == d["note_id"]:
             del state[d["map_key"]][d["notebook_id"]]
 
     for tid, rec in state["tasks"].items():
+        if rec.get("done_pending") and rec["source_note_id"] in planned \
+                and rec["source_note_id"] not in failed:
+            rec.pop("done_pending", None)          # the tick is in the source note now
+            rec["src_checked"] = True
         if rec.get("completed"):
             rec.pop("base", None)
             continue
@@ -2268,6 +2497,128 @@ def status_from(summary: Optional[dict], started: datetime, ok: bool, error: Opt
     return out
 
 
+def reopen_tasks(state: dict, tids: list[str]) -> list[str]:
+    """--reopen: open these completed tasks (picked from --unticked-report). All or nothing:
+    returns the problems and changes nothing if any tid is unknown, open or hidden. The next
+    pass reads each source line fresh (no base: the source wins) and lists the task again."""
+    problems = []
+    for tid in tids:
+        rec = state.get("tasks", {}).get(tid)
+        if rec is None:
+            problems.append(f"--reopen: no task [{tid}] in state.")
+        elif not rec.get("completed"):
+            problems.append(f"--reopen: [{tid}] is open already.")
+        elif rec.get("source_gone"):
+            problems.append(f"--reopen: [{tid}]: its source note is in the trash or deleted.")
+    if problems:
+        return problems
+    for tid in tids:
+        rec = state["tasks"][tid]
+        rec["completed"] = False
+        rec["src_checked"] = False
+        rec.pop("done_pending", None)
+        rec.pop("base", None)
+        log.info(f"Reopened [{tid}] on request (--reopen).")
+    return []
+
+
+REPORT_SIMILAR = 0.8   # an earlier completed tid "may be" this line at this similarity or above
+
+
+def unticked_report(client, state: dict) -> tuple[str, dict]:
+    """--unticked-report: read only, printed, never logged (it holds task text).
+    From the note side: every unticked checkbox in every note Task Sync covers (all live notes
+    outside Trash, not the 00 notes), after putting back stripped tid markers in memory the way
+    a pass does, should be an open task in state. Returns (text, counts).
+      completed in state  the tid is completed: closed by mistake (or unticked before tick
+                          tracking). Not reopened by a pass; --reopen opens chosen ones.
+      no tid / unknown    no task for the line yet (the next pass that sweeps the note adds it);
+                          "may be" names a completed tid of the same note with similar text."""
+    nb_map  = build_notebook_map(client)
+    parents = {i: nb.get("parent_id") or "" for i, nb in nb_map.items()}
+    nb_t    = {i: nb.get("title", "") for i, nb in nb_map.items()}
+    tasks   = state.get("tasks", {})
+    by_note: dict[str, list] = {}
+    for tid, rec in tasks.items():
+        by_note.setdefault(rec.get("source_note_id"), []).append(tid)
+
+    def path(nb_id: str) -> str:
+        parts, cur = [], nb_id
+        while cur and cur in nb_map and len(parts) < 20:
+            parts.append(nb_t[cur])
+            cur = parents.get(cur)
+        return " / ".join(reversed(parts))
+
+    counts = {k: 0 for k in ("notes", "unticked lines", "open task", "open task in another note",
+                             "completed in state", "hidden (note was in the trash)",
+                             "tid not in state", "no tid")}
+    closed, other = [], []
+    for note in sorted(client.get_all_notes(), key=lambda n: n.get("title", "")):
+        title, nb_id = note.get("title", ""), note.get("parent_id", "")
+        if title in {TASK_LIST_TITLE, KANBAN_TITLE, WEEKLY_BOARD_TITLE} or title in EXCLUDED_NOTE_TITLES:
+            continue
+        if vc.in_trash(nb_id, parents, nb_t):
+            continue
+        counts["notes"] += 1
+        nid, body = note["id"], note.get("body", "")
+        present = {t["tid"] for t in parse_tasks(body) if t["tid"]}
+        mine = [t for t in by_note.get(nid, []) if t not in present]
+        known = [{"tid": t, "text": tasks[t].get("base") or tasks[t].get("text", ""),
+                  "completed": bool(tasks[t].get("completed")) and not tasks[t].get("done_pending")}
+                 for t in mine]
+        body, _ = recover_tids_in_body(body, known)
+        present = {t["tid"] for t in parse_tasks(body) if t["tid"]}
+        for t in parse_tasks(body):
+            if t["checked"]:
+                continue
+            counts["unticked lines"] += 1
+            tid, rec = t["tid"], tasks.get(t["tid"] or "")
+            row = {"note": title, "note_id": nid, "notebook": path(nb_id), "tid": tid or "-",
+                   "text": t["text"], "due": extract_due(t["text"]) or "-"}
+            if rec is None:
+                key = "no tid" if not tid else "tid not in state"
+                counts[key] += 1
+                guess = [(text_similarity(t["text"], tasks[o].get("text", "")), o) for o in by_note.get(nid, [])
+                         if tasks[o].get("completed") and o not in present]
+                best = max(guess, default=(0, None))
+                row["why"] = key + (f", may be [{best[1]}] (completed)" if best[0] >= REPORT_SIMILAR else "")
+                other.append(row)
+            elif rec.get("source_gone"):
+                counts["hidden (note was in the trash)"] += 1
+                row["why"] = "hidden: note was in the trash (shown again next pass)"
+                other.append(row)
+            elif rec.get("completed"):
+                counts["completed in state"] += 1
+                closed.append(row)
+            elif rec.get("source_note_id") != nid:
+                counts["open task in another note"] += 1
+                row["why"] = f"open, but state has it in note {rec.get('source_note_id', '')[:8]}"
+                other.append(row)
+            else:
+                counts["open task"] += 1
+
+    def table(rows: list[dict], why: bool) -> list[str]:
+        out = []
+        for r in rows:
+            out.append(f"  [{r['tid']}] {r['notebook']} > {r['note']} ({r['note_id'][:8]})")
+            out.append(f"      {r['text']}")
+            out.append(f"      due: {r['due']}" + (f"   ({r['why']})" if why else ""))
+        return out
+
+    out = ["", "=== Unticked checkboxes vs open tasks (read only, nothing changed) ===",
+           f"Notes read: {counts['notes']}. Unticked lines: {counts['unticked lines']}."]
+    for k in ("open task", "open task in another note", "completed in state",
+              "hidden (note was in the trash)", "tid not in state", "no tid"):
+        out.append(f"  {k}: {counts[k]}")
+    out += ["", f"1. Completed in state but unticked in the source note: {len(closed)}",
+            "   Not reopened by any pass. To reopen chosen ones: --once --reopen tid1,tid2 "
+            "(try with --dry-run first)."]
+    out += table(closed, False)
+    out += ["", f"2. Other unticked lines with no open task: {len(other)}"]
+    out += table(other, True)
+    return "\n".join(out), counts
+
+
 def run_once(args, token: str, interval: Optional[int] = None, report: Optional[dict] = None) -> bool:
     """One pass, exactly as the timer ran it: connect, lock, back up, load state,
     run, save state; then the status file (not on a dry run). True when it worked.
@@ -2308,6 +2659,7 @@ def run_once(args, token: str, interval: Optional[int] = None, report: Optional[
         state = load_state()
 
         if getattr(args, "full_reset", False):
+            carry = sorted(t for t, r in state.get("tasks", {}).items() if r.get("completed"))
             # Back up the stale state, then wipe every derived field so the sync
             # re-registers all tasks against the CURRENT note/notebook IDs.
             try:
@@ -2325,6 +2677,9 @@ def run_once(args, token: str, interval: Optional[int] = None, report: Optional[
                 "notebook_weekly_boards": {},
                 "tasks":     {},
                 "conflicts": [],
+                # Completed tasks stay completed when their tid is found again, so a reset never
+                # reopens old tasks in bulk (see run_sync).
+                "carry_completed": carry,
             }
             log.info("FULL RESET: all derived state cleared. Rebuilding from notes.")
             if not args.dry_run:
@@ -2333,6 +2688,15 @@ def run_once(args, token: str, interval: Optional[int] = None, report: Optional[
         if getattr(args, "reset", False):
             state["last_run"] = None
             log.info("last_run cleared. Next sweep will reprocess all notes.")
+
+        if getattr(args, "reopen", None):
+            problems = reopen_tasks(state, args.reopen)
+            if problems:
+                for pr in problems:
+                    log.error(pr)
+                if report is not None:
+                    report.update(ok=False, error="reopen refused", notes_written=0)
+                return False
 
         if args.dry_run:
             log.info("DRY RUN: nothing will be written.")
@@ -2353,13 +2717,24 @@ def run_once(args, token: str, interval: Optional[int] = None, report: Optional[
             error = f"views config: {e}"
             log.error(f"Views config {views_path()} is not valid ({e}). Nothing was "
                       "written; fix or remove the file.")
+        except JoplinUnreachable as e:
+            error = f"Joplin unreachable: {redact(str(e))}"
+            log.error(f"Joplin stopped answering during the pass ({redact(str(e))}). Pass ended: "
+                      "no more writes, state not saved; the next pass starts again from the "
+                      "last saved state.")
         except Exception as e:
             error = f"{e.__class__.__name__}: {e}"
             log.exception(f"Unhandled error: {e}")
-        finally:
-            if not args.dry_run:
+        # Only a pass that finished is saved. A pass that ended early may have read some notes
+        # and not others; anything it inferred (a completion, a removal) is dropped, and the
+        # changes it already wrote into source notes are read again next pass (last_run is not
+        # advanced either). Found 2026-12-16 (see JoplinUnreachable).
+        if not args.dry_run:
+            if error is None:
                 save_state(state)
                 log.info("State saved.")
+            else:
+                log.info("State not saved (the pass did not finish).")
 
     ok = error is None and not (summary or {}).get("failed")
     if not args.dry_run:
@@ -2499,9 +2874,18 @@ def main(argv: Optional[list[str]] = None) -> None:
                    help="run timed passes and nudges (settings file, trigger file) until stopped")
     p.add_argument("--dry-run", action="store_true",
                    help="print the planned writes; write nothing (notes, state, logs of conflicts)")
+    p.add_argument("--unticked-report", action="store_true",
+                   help="read only: print every unticked checkbox that has no open task (completed "
+                        "in state, or no task yet); changes nothing, takes no lock")
+    p.add_argument("--reopen", metavar="TIDS", default=None,
+                   type=lambda v: [t.strip() for t in v.split(",") if t.strip()],
+                   help="reopen these completed tasks (comma-separated tids from --unticked-report), "
+                        "then run the pass; with --dry-run only show it")
     args = p.parse_args(argv)
-    if args.loop and (args.once or args.dry_run or args.reset or args.full_reset or args.note_id):
-        p.error("--loop runs plain passes: use --once for --dry-run, --reset, --full-reset, --note-id")
+    if args.loop and (args.once or args.dry_run or args.reset or args.full_reset or args.note_id
+                      or args.reopen or args.unticked_report):
+        p.error("--loop runs plain passes: use --once for --dry-run, --reset, --full-reset, "
+                "--note-id, --reopen; --unticked-report runs alone")
 
     setup_logging()
 
@@ -2509,6 +2893,14 @@ def main(argv: Optional[list[str]] = None) -> None:
     if not token:
         log.error("No JOPLIN_TOKEN found. Export it in your environment.")
         sys.exit(1)
+
+    if args.unticked_report:
+        client = connect_joplin(token, JOPLIN_BASE_URL)
+        if client is None:
+            sys.exit(1)
+        text, _ = unticked_report(client, load_state())
+        print(text)
+        return
 
     if args.loop:
         if os.environ.get("TASK_SYNC_INTERVAL"):

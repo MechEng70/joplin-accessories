@@ -10,6 +10,10 @@ class FakeJoplin:
         self.writes: list[tuple[str, str]] = []   # (note_id, body) for every update_note
         self.fail_writes: set[str] = set()        # note ids whose update_note raises
         self.fail_listing = False                 # get_live_note_ids raises (a page failed)
+        self.unreadable: set[str] = set()         # note ids whose get_note answers 5xx (NoteUnreadable)
+        # drop(op, note_id) -> True: Joplin stops answering at that call (JoplinUnreachable).
+        # op is get_note, get_all_notes, get_live_note_ids, update_note, delete_note, search.
+        self.drop = None
         self._next = 0
 
     # -- test helpers -------------------------------------------------------
@@ -64,21 +68,32 @@ class FakeJoplin:
     def _now() -> int:
         return int(time.time() * 1000)
 
+    def _maybe_drop(self, op: str, nid: str = "") -> None:
+        if self.drop is not None and self.drop(op, nid):
+            from joplin_task_sync import JoplinUnreachable
+            raise JoplinUnreachable(f"{op}: ConnectionError (test)")
+
     # -- JoplinClient surface ----------------------------------------------
     def ping(self) -> bool:
         return True
 
     def get_note(self, nid: str) -> dict:
+        from joplin_task_sync import NoteNotFound, NoteUnreadable
+        self._maybe_drop("get_note", nid)
+        if nid in self.unreadable:
+            raise NoteUnreadable(f"{nid}: HTTP 500 (test)")
         if nid not in self.notes:
-            raise KeyError(nid)
+            raise NoteNotFound(nid)
         return {"deleted_time": 0, **self.notes[nid]}
 
     def get_live_note_ids(self) -> set[str]:
+        self._maybe_drop("get_live_note_ids")
         if self.fail_listing:
             raise ConnectionError("notes listing failed on page 2")
         return {n["id"] for n in self._live()}
 
     def update_note(self, nid: str, body: str) -> None:
+        self._maybe_drop("update_note", nid)
         if nid in self.fail_writes:
             raise ConnectionError(f"write to {nid} failed")
         self.writes.append((nid, body))
@@ -93,14 +108,17 @@ class FakeJoplin:
         return [dict(nb) for nb in self.notebooks.values()]
 
     def get_all_notes(self, since_ms=None) -> list[dict]:
+        self._maybe_drop("get_all_notes")
         notes = sorted(self._live(), key=lambda n: n["updated_time"], reverse=True)
         if since_ms is not None:
             notes = [n for n in notes if n["updated_time"] > since_ms]
         return [dict(n) for n in notes]
 
     def search_notes_by_title(self, title: str) -> list[dict]:
+        self._maybe_drop("search")
         # Includes trashed notes, with deleted_time: callers must filter.
         return [{"deleted_time": 0, **n} for n in self.notes.values() if n["title"] == title]
 
     def delete_note(self, nid: str) -> None:
+        self._maybe_drop("delete_note", nid)
         self.notes.pop(nid, None)

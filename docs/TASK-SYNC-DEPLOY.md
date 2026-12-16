@@ -69,12 +69,18 @@ If the dashboard deploy was skipped, run its step 1 (rsync of the mirror) now: T
 ## 1. Back up the headless Joplin database (server)
 
 Stop the container first so the SQLite copy is consistent. The dashboard shows "not connected" for those seconds.
+Task Sync stops before `joplin` and starts after it is healthy: never stop `joplin` under a running pass (see
+"Backup order" in `joplin-dashboard/docs/DEPLOY.md`; before T34 that closed tasks).
 
 ```bash
 ssh plex@172.16.5.250
+docker stop -t 120 joplin-task-sync                         # if it runs; lets a pass finish
+docker inspect -f '{{.State.Status}}' joplin-task-sync      # exited (or "No such object" on a first deploy)
 docker stop joplin
 cp -a /srv/appdata/joplin-headless/data /srv/appdata/joplin-headless/data.bak-$(date +%Y%m%d-%H%M%S)
 docker start joplin
+docker inspect -f '{{.State.Health.Status}}' joplin         # repeat until healthy
+docker start joplin-task-sync                               # if it was running
 ls -la /srv/appdata/joplin-headless/ | grep data.bak
 ```
 

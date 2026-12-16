@@ -21,7 +21,27 @@ Applies to every section below. Older notes that mention `/home/plex/media/confi
 | App data | `/srv/appdata/joplin-dashboard` (dashboard `/data`), `/srv/appdata/joplin-task-sync` (Task Sync `/data`, owner uid 10001, mode 700, needs sudo to read), `/srv/appdata/joplin-headless` (database, `joplin-config.json`, `joplin-sync-run`), `/srv/appdata/joplin-shared` (`/shared`: owner `plex`, group 10001, mode 2770) |
 | Run scripts and env files | `/srv/appdata/deploy/run-joplin-dashboard.sh`, `run-joplin-task-sync.sh`, `run-joplin-headless.sh` (mode 700) and `<name>.env` (mode 600, names only: dashboard `DASHBOARD_KEY GCAL_ICAL_URL JOPLIN_TOKEN JOPLIN_URL CF_ACCESS_ENABLED CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD` (the last three since v2.6.0), Task Sync `JOPLIN_TOKEN`, headless `TZ`). Rebuilt from `docker inspect` on 2026-12-14. Never print an env file |
 | Docker network | `joplin_default` (not `joplin`; the container names `joplin`, `joplin-dashboard`, `joplin-task-sync` still resolve) |
-| Backups | `~/Backups/joplin-<date>-pre-<tag>.tgz`, made with sudo by Jason: `docker stop joplin-task-sync joplin`, `sudo tar -czf ... -C /srv/appdata joplin-shared joplin-dashboard joplin-task-sync joplin-headless deploy`, `docker start joplin joplin-task-sync`, `chown`/`chmod 600` to `plex` |
+| Backups | `~/Backups/joplin-<date>-pre-<tag>.tgz`, made with sudo by Jason, in the order under "Backup order" below |
+
+### Backup order (Task Sync stops first, starts last)
+
+Never stop or restart headless Joplin (`joplin`) while Task Sync is running a pass. Before T34 a pass that lost Joplin
+closed every task whose note it could not read (2026-09-08: 117 tasks). T34 ends such a pass safely, but keep this order:
+
+```bash
+docker stop -t 120 joplin-task-sync                         # lets a running pass finish
+docker inspect -f '{{.State.Status}}' joplin-task-sync      # must print: exited  (stop here if not)
+docker stop joplin
+sudo tar -czf ~/Backups/joplin-$(date +%Y%m%d)-pre-<tag>.tgz -C /srv/appdata \
+    joplin-shared joplin-dashboard joplin-task-sync joplin-headless deploy
+sudo chown plex:plex ~/Backups/joplin-*-pre-<tag>.tgz && chmod 600 ~/Backups/joplin-*-pre-<tag>.tgz
+docker start joplin
+docker inspect -f '{{.State.Health.Status}}' joplin         # repeat until: healthy
+docker start joplin-task-sync
+```
+
+The same rule applies to a headless deploy (`run-joplin-headless.sh` restarts `joplin`): stop Task Sync first
+(`docker stop -t 120 joplin-task-sync`), run the headless script, wait for healthy, then `docker start joplin-task-sync`.
 
 Deploy order for a release that touches all three: tag every running image as `:prev`
 (`docker tag $(docker image inspect X:local --format '{{.Id}}') X:prev`), back up, rsync (step 1), then one container at a time
@@ -29,7 +49,7 @@ with a health and log check between them: dashboard, Task Sync, headless last. T
 (`/srv/appdata/deploy/run-<name>.sh` stops the old container gracefully, removes it and recreates it from the same image tag:
 Task Sync `docker stop -t 120`, headless `docker stop -t 60`, so a running pass or sync finishes; no manual stop step).
 Headless: copy `headless-joplin/joplin-sync-run` over `/srv/appdata/joplin-headless/joplin-sync-run` (keep a `.bak-<date>`),
-run the script; no image rebuild. Rollback of a container: edit nothing, `docker tag X:prev X:local`, run its script.
+stop Task Sync first ("Backup order" above), run the script, start Task Sync once `joplin` is healthy; no image rebuild. Rollback of a container: edit nothing, `docker tag X:prev X:local`, run its script.
 
 ## Environment variables (server env file)
 

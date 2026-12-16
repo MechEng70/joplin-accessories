@@ -94,6 +94,42 @@ returns `['No Due Date']`, `update_due_in_text(..., "2026-12-16")` returns `... 
   the fix fall back to the old comma-truncated reading, so a legacy `**Due:** May 14` card is not mistaken for an edit
   that would drop the year.
 
+### Done, reopened and failed reads (T34, 2026-12-16)
+
+Found from the dashboard showing 9 open OrthoPreserve tasks missing from the 00 notes. They were completed in
+`state.json` but unticked in their note. The laptop's `sync.log` shows why: on 2026-09-08 18:15 desktop Joplin dropped
+mid-pass ("Connection reset by peer"), every source read failed, and the old Phase 3 took any failed read as
+"source note unreachable: marking completed" (117 tasks that pass, about 680 over 20 such passes since May). The pass
+then crashed and `run_once` saved state in `finally`. A read-only check on the server on 2026-12-16 found 10 such tasks
+still unticked (all from that pass). Separately, unticking a line never reopened its task.
+
+- **Failure kinds** (`JoplinClient`): 404 `NoteNotFound` (deleted: close its tasks, as before); other error answers
+  `NoteUnreadable` (state unknown: its tasks stay as they were); connection error, reset, timeout or 401/403
+  `JoplinUnreachable` (the pass ends). More than `UNREADABLE_MAX` (3) unreadable notes in a pass count as unreachable.
+- **A pass that ends early saves nothing:** `run_once` saves state only after a pass that finished. Phase 5 writes the
+  source notes before the 00 notes, so if Joplin drops during the writes, every change already in a source note is
+  read again by the next pass (`last_run` is not advanced) and no rebuilt list hides a tick that did not land.
+- **Reopen:** `src_checked` records whether the source line was last seen ticked. Ticked then unticked = reopened
+  (base dropped, so the source text wins). A one-time backfill (`src_checked_backfill`) reads the notes of completed
+  tasks and records it; it writes nothing.
+- **Pending completions:** a tick from a 00 list or a board's Done column sets `done_pending` until the source write
+  lands (Phase 5 clears it). Every pass retries the tick; the sweep never reads such a line as an untick, and marker
+  recovery treats it as open so a Rich Text save does not give the line a new tid. Only `complete_from_view` sets it,
+  so an old completed record is never ticked into a note.
+- **Old mismatches:** a completed task whose line is unticked and was never seen ticked is never reopened by a pass,
+  `--reset` or `--full-reset` (which carries completed tids over as `carry_completed`). `--unticked-report` (read only,
+  printed, never logged) checks from the note side that every unticked checkbox in every covered note is an open task,
+  and lists the ones that are not (completed in state, or no task yet, with a "may be" earlier tid). `--once --reopen
+  tid,...` opens chosen ones (`--dry-run` first).
+
+### Weekly board Later column (T35, 2026-12-16)
+
+No Due Date holds only tasks with no usable date. Dated tasks past the last day column go to `Later`, after it, soonest
+first (they used to sit in No Due Date). A drag into Later changes no date; Later to a day sets that date; Later to No
+Due Date clears it (`due: Not specified`, the existing clear). `calendar_columns` is `["Later"]` for those tasks, so the
+first pass after the upgrade, which reads the old board with the cards in No Due Date and state saying No Due Date,
+sees no drag.
+
 ### Container
 
 - `joplin-task-sync/Dockerfile` (context: repo root), `python:3.13-slim`, user uid 10001 (same as the dashboard),
