@@ -62,6 +62,44 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (Task Sync T34, T35, T37, 2026-12-16)
+
+Task Sync only (the dashboard and headless images are unchanged). `main` at merge `ffa968c` (T34-T37 from branch
+`task-fixes`); no tag (Task Sync has none). Root `./check.sh` green on that commit (Task Sync 311 tests, recorder 204,
+dashboard 491 + 241 node, headless 25, Semgrep, Snyk 0 open high). Run with Jason; he ran the sudo backup.
+
+- **What went live:** T34 (untick reopens; a failed read never closes a task: 404 closes, 5xx leaves it, a lost connection
+  ends the pass and saves nothing; list and board ticks retried until they reach the source; `--unticked-report`,
+  `--reopen`), T35 (weekly board `Later` column), T37 (per-note sweep times: a note that syncs in late is swept).
+- **Order (DEPLOY.md "Backup order"):** rsync (code and tests only), `joplin-task-sync:prev` tagged, new image built,
+  then `docker stop -t 120 joplin-task-sync` (exited), `docker stop joplin`, sudo backup, `docker start joplin`
+  (healthy). Dry run with Task Sync stopped (`~/task-sync-dryrun-20261216-2244.txt` on the server), checked again with
+  the planned bodies in a read-only container: 1 source note (tids on 3 lines in fbedc07b: 2 open, 1 ticked), 7 00 notes
+  (2 new tasks; 31 + 9 dated cards from No Due Date to Later; 3 boards get an empty Later), nothing reopened, retried,
+  deleted or in conflict. No note changed before the swap (headless fetched 0), so it was not re-run. Then
+  `/srv/appdata/deploy/run-joplin-task-sync.sh`.
+- **Live:** `joplin-task-sync:local` = `81052e3af85c`, started 22:48:07 UTC, healthy.
+- **Passes watched:** 1st (timer, 22:48:07 UTC): one-time backfill of the tick state of 2,029 completed tasks, first
+  per-note sweep of 571 notes, wrote the 8 planned notes, `ok`. 2nd (nudge, 22:48:39): `Sweep: 0 note(s)`, nothing
+  written. Every later pass so far the same. Headless counts Task Sync's own upload as "fetched 8" and nudges once; that
+  pass does nothing, and the chain stops (next headless sync fetched 0).
+- **Reopened (Jason's choice):** the 10 tasks closed by the 2026-09-08 failed pass and still unticked: `52nxlj 56ly30
+  5eprat if17up 400y9i ih4w2q pvkvp0 1r35lu 1az9pm e1o7r0`. `--once --dry-run --reopen` listed only those (4 lists
+  gain lines, no source write), then the real run (22:50:42 UTC, 4 lists written). Next pass wrote nothing.
+- **Report after:** `--unticked-report`: 549 notes, 134 unticked lines, 134 open tasks; 0 completed but unticked, 0 lines
+  with no open task.
+- **Backup:** `~/Backups/joplin-20261216-pre-t37.tgz` on the server, mode 600, 101,655,477 bytes (`joplin-shared`,
+  `joplin-dashboard`, `joplin-task-sync`, `joplin-headless`, `deploy`). Remove on or after 2026-12-30 with
+  `joplin-task-sync:prev` and `~/task-sync-dryrun-20261216-2244.txt`.
+- **Rollback:** `docker stop -t 120 joplin-task-sync`; restore `joplin-task-sync/state.json` from the backup (sudo, the
+  folder is uid 10001, mode 700); `docker tag joplin-task-sync:prev joplin-task-sync:local`;
+  `/srv/appdata/deploy/run-joplin-task-sync.sh`. The old image would read the new state keys and ignore them, but the
+  backup's state is the safe one. The 10 reopened tasks would be completed again in that state.
+- **Found during the deploy (not fixed):** headless Joplin's log (`docker logs joplin`) prints every API request URL,
+  token included (T39). 100 tid markers in 9 notes are re-matched in memory on every pass and never written back (T38).
+- **Still to do (Jason):** in desktop Joplin, after it syncs: the CatchUp and OrthoPreserve lists show the 10 again; a
+  weekly board has a `Later` column after the last day; dragging a card into Later leaves its date alone.
+
 ## Deploy record (v2.7.2, 2026-12-16)
 
 T33, commit `fc36d27`, annotated tag `v2.7.2` (pushed with `main`). Root `./check.sh` green before the tag. Dashboard only.
