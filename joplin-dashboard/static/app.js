@@ -18,7 +18,6 @@
     if (b.logo) img.src = b.logo; else img.removeAttribute('src');
     img.hidden = !b.logo;
     document.title = `${b.title} · ${VIEW_NAME[S.view] || ''}`;
-    fitHeader();
   }
 
   const ME = 'Jason';
@@ -308,26 +307,68 @@
     if (!S.syncNow && L.syncAdvanced(S.syncSeen, st)) AR.check(true);
     renderSync();
   }
+  function statusState() {
+    return L.statusModel({ data: S.data, error: S.error, sync: S.sync, nowMs: Date.now(), syncing: !!S.syncNow, fmtClock, fmtClockSec });
+  }
   function renderSync() {
-    const el = $('srvsync'), line = $('srvline'), btn = $('syncnow');
+    const btn = $('syncnow');
     btn.hidden = !(canWrite() && S.sync && S.sync.available);
     btn.disabled = !!S.syncNow;
     btn.classList.toggle('busy', !!S.syncNow);
-    el.classList.toggle('busy', !!S.syncNow);
-    if (S.syncNow) {
-      line.hidden = false;
-      el.classList.remove('warn');
-      el.textContent = L.syncNowMessage('waiting');
-      el.title = 'Waiting for the server to sync with Joplin';
-      return;
-    }
-    const v = L.syncStatusView(S.sync, Date.now(), fmtClockSec);
-    line.hidden = !v;
-    if (!v) return;
-    el.textContent = isPhone() ? L.syncStatusShort(S.sync, Date.now(), fmtClock) : v.text;
-    el.title = v.text + '. ' + v.title;
-    el.classList.toggle('warn', v.cls === 'warn');
+    const m = statusState();
+    // Phone tiles: glyph over label, tinted by state.
+    const tile = (el, t) => {
+      el.hidden = !t;
+      if (!t) return;
+      el.className = 'stile ' + t.state;
+      el.querySelector('.g').textContent = t.glyph;
+      el.querySelector('.l').textContent = t.label;
+      el.setAttribute('aria-label', `${el === $('tJoplin') ? 'Joplin' : 'Server sync'}: ${t.label}`);
+    };
+    tile($('tJoplin'), m.tiles.joplin);
+    tile($('tSync'), m.tiles.sync);
+    // Desktop line: one pill per part (Joplin, Server sync, Lists), same words and glyphs.
+    const parts = [];
+    m.line.forEach((p) => {
+      const last = parts[parts.length - 1];
+      if (last && last.part === p.part) { last.texts.push(p.text); last.state = p.state === 'ok' ? last.state : p.state; } else parts.push({ part: p.part, state: p.state, texts: [p.text] });
+    });
+    const html = parts.map((p) => `<span class="sp ${p.state}">${esc(p.texts.join(' \u00b7 '))}</span>`).join('');
+    if ($('sline')._h !== html) { $('sline')._h = html; $('sline').innerHTML = html; }
+    if ($('spop').style.display === 'block') fillStatusPop(m);
   }
+
+  // Status popover: tap a tile (phone) or the line (desktop). Joplin host and last fetch, server sync time and reason,
+  // Lists (Task Sync) time and notes written, any error. A popup like the others: the ghost-tap guard covers it.
+  let spopFrom = null;
+  function fillStatusPop(m) {
+    $('spop').innerHTML = m.popover.map((sec) => `<section><h3><span class="sp ${sec.state}">${esc(sec.glyph)} ${esc(sec.title)}</span></h3>${sec.lines.map((l) => `<p>${esc(l)}</p>`).join('')}</section>`).join('');
+  }
+  function hideStatusPop() {
+    $('spop').style.display = 'none';
+    ['sline', 'tJoplin', 'tSync'].forEach((id) => $(id).setAttribute('aria-expanded', 'false'));
+    spopFrom = null;
+  }
+  function showStatusPop(btn) {
+    if (spopFrom === btn) return hideStatusPop();
+    hideStatusPop();
+    const pop = $('spop');
+    fillStatusPop(statusState());
+    pop.style.maxHeight = '';
+    pop.style.display = 'block';
+    const vv = window.visualViewport;
+    const nav = isPhone() ? $('bnav').getBoundingClientRect().height : 0;
+    const p = L.menuPlace(btn.getBoundingClientRect(), { width: pop.offsetWidth, height: pop.offsetHeight }, { w: innerWidth, h: vv ? vv.height : innerHeight, top: 8, bottom: nav + 8 });
+    pop.style.left = p.left + 'px';
+    pop.style.top = p.top + 'px';
+    pop.style.maxHeight = p.maxHeight == null ? '' : p.maxHeight + 'px';
+    btn.setAttribute('aria-expanded', 'true');
+    spopFrom = btn;
+  }
+  ['sline', 'tJoplin', 'tSync'].forEach((id) => { $(id).onclick = () => showStatusPop($(id)); });
+  document.addEventListener('click', (e) => { if (spopFrom && !e.target.closest('#spop,#sline,#tJoplin,#tSync')) hideStatusPop(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && spopFrom) { const b = spopFrom; hideStatusPop(); b.focus(); } });
+  addEventListener('scroll', () => { if (spopFrom) hideStatusPop(); }, { passive: true });
   async function syncNow() {
     if (S.syncNow) return;
     let req;
@@ -755,16 +796,10 @@
     const h = tile('today', k.today, 'Due today') + tile('overdue', k.overdue, 'Overdue', ' r') + tile('week', k.week, 'This week') + tile('unassigned', k.unassigned, 'Unassigned');
     if ($('hkpi')._h !== h) { $('hkpi')._h = h; $('hkpi').innerHTML = h; }
     const d = S.data;
-    const cs = L.connStatus({ data: d, error: S.error, fmtClock });
-    $('dot').classList.toggle('bad', cs.cls === 'bad');
-    $('dot').classList.toggle('warn', cs.cls === 'warn');
-    const connMsg = cs.text;
-    $('conntxt').textContent = connMsg;
-    $('dot').parentElement.title = connMsg;   // phone shows only the dot; the text is the tooltip
+    const connMsg = L.connStatus({ data: d, error: S.error, fmtClock }).text;
     $('refresh').title = 'Refresh · ' + connMsg;
     $('ro').innerHTML = readOnly() ? ' <span class="rotag">READ-ONLY</span>' : '';
     document.body.classList.toggle('ro', readOnly());
-    $('dot').classList.toggle('wait', cs.cls === 'wait');
     renderSync();
     const b = $('banner');
     b.hidden = !S.error;
@@ -779,15 +814,6 @@
     $('sAccessOut').hidden = !rows.access.signout;
     $('sCal').textContent = rows.calendar.note;
     $('sCalV').textContent = rows.calendar.value;
-    fitHeader();
-  }
-
-  // Phone header: the title gets the full width; the icon buttons sit beside it only when the title then fits.
-  function fitHeader() {
-    const top = document.querySelector('.top'), h = $('ttl');
-    top.classList.remove('iconsrow');
-    if (!isPhone()) return;
-    if (h.scrollWidth > h.clientWidth + 1) top.classList.add('iconsrow');
   }
 
   // /api/status: write access and the calendar source in milliseconds, without waiting for Joplin or the feed.
@@ -1402,19 +1428,19 @@
   let lastDown = null;
   document.addEventListener('pointerdown', () => { lastDown = performance.now(); }, true);
   const popupOpen = (el) => (el.classList.contains('sheetwrap') ? !el.hidden : el.style.display === 'block');
-  const POPUPS = [menu, $('set'), ...document.querySelectorAll('.sheetwrap')];
+  const POPUPS = [menu, $('spop'), $('set'), ...document.querySelectorAll('.sheetwrap')];
   const watchPopups = new MutationObserver(() => {
     POPUPS.forEach((el) => {
       const o = popupOpen(el);
       if (o && !el._open) el._openedAt = performance.now();
       el._open = o;
     });
-    const lock = POPUPS.some((el) => el !== menu && el._open) && isPhone();
+    const lock = POPUPS.some((el) => el !== menu && el !== $('spop') && el._open) && isPhone();
     document.documentElement.classList.toggle('locked', lock);
   });
   POPUPS.forEach((el) => watchPopups.observe(el, { attributes: true, attributeFilter: ['hidden', 'style'] }));
   document.addEventListener('click', (e) => {
-    const p = e.target.closest && e.target.closest('#menu,#set,.sheetwrap');
+    const p = e.target.closest && e.target.closest('#menu,#spop,#set,.sheetwrap');
     if (!p || !p._open) return;
     if (!L.tapAllowed({ openedAt: p._openedAt, downAt: lastDown, keyboard: e.detail === 0 })) { e.stopImmediatePropagation(); e.preventDefault(); }
   }, true);
@@ -2351,8 +2377,8 @@
 
   // ── Start ──────────────────────────────────────────────────────────────────
   let wasPhone = isPhone(), wasNarrow = boardNarrow();
-  addEventListener('resize', () => { if (wasPhone !== isPhone() || wasNarrow !== boardNarrow()) { wasPhone = isPhone(); wasNarrow = boardNarrow(); render(); } else { fitHeader(); fitPills($('tpick')); } });
-  if (document.fonts) document.fonts.ready.then(() => { fitHeader(); fitPills($('tpick')); });
+  addEventListener('resize', () => { if (wasPhone !== isPhone() || wasNarrow !== boardNarrow()) { wasPhone = isPhone(); wasNarrow = boardNarrow(); render(); } else { fitPills($('tpick')); } });
+  if (document.fonts) document.fonts.ready.then(() => { fitPills($('tpick')); });
   applyPrefs();
   window.Theme.load();
   applyBrand(BR);

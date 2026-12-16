@@ -449,26 +449,77 @@
     return `${Math.floor(s / 86400)} d ago`;
   }
 
-  // Header text: null when the server has no sync status (not set up). Amber when older than 10 minutes
-  // or the last sync failed. fmtClock: ISO time to "HH:MM:SS". The page repaints it every 5 s for the age.
-  function syncStatusView(st, nowMs, fmtClock) {
-    const at = st && st.available ? ms(st.finished_at) : null;
+  // ── Header status: the Joplin and Sync tiles (phone), the detailed line (desktop) and the popover ──
+  // One state per part: ok (green), warn (amber: stale or retrying), bad (red: failed), wait (grey: not known yet).
+  // A state always has its own glyph and words, never only a color. Unknown is wait, never bad.
+  const ST_GLYPH = { ok: '\u2713', warn: '!', bad: '\u2715', wait: '\u2026' };
+
+  // Sync tile state from /api/sync-status: null when the server has no sync status (nothing to show),
+  // wait before the first answer, bad when the last sync errored, warn when it is over 10 minutes old.
+  function syncState(st, nowMs) {
+    if (st == null) return 'wait';
+    const at = st.available ? ms(st.finished_at) : null;
     if (at == null) return null;
-    const stale = nowMs - at > SYNC_STALE_MS;
-    const clock = fmtClock(st.finished_at);
-    const text = `${st.ok ? 'Server synced' : 'Server sync failed'} ${clock} · ${syncAge(nowMs - at)}`;
-    const why = SYNC_REASONS[st.reason] || 'unknown';
-    const title = st.ok
-      ? `Server synced with Joplin at ${clock} (after ${why}): ${st.fetched || 0} fetched, ${st.updated || 0} updated` + (stale ? '. No sync for over 10 minutes.' : '')
-      : `Server sync failed at ${clock} (after ${why}): ${st.error || 'unknown error'}`;
-    return { text, title, cls: stale || !st.ok ? 'warn' : 'ok' };
+    if (!st.ok) return 'bad';
+    return nowMs - at > SYNC_STALE_MS ? 'warn' : 'ok';
   }
 
-  // Phone header: one short line, "Synced 20:50 · 4 min" (fmtHM: ISO time to "HH:MM").
-  function syncStatusShort(st, nowMs, fmtHM) {
+  // o: {data, error, sync, nowMs, syncing, fmtClock (HH:MM), fmtClockSec (HH:MM:SS)}. Returns
+  //  tiles:   {joplin, sync|null}, each {state, glyph, label, title}: label is the tile's own text (Joplin / Sync 17:53)
+  //  line:    [{part (joplin|sync|lists), state, glyph, text}] the desktop line, one pill per part
+  //  popover: [{title, state, glyph, lines}] the three parts, any error text last in its part
+  function statusModel(o) {
+    const d = o.data, st = o.sync, now = o.nowMs;
+    const host = (d && d.joplin_host) || 'joplin';
+    const cs = connStatus({ data: d, error: o.error, fmtClock: o.fmtClock });
+    const j = cs.cls;
+    const jFetch = d && d.fetched_at ? o.fmtClock(d.fetched_at) : '';
+    const joplin = { state: j, glyph: ST_GLYPH[j], label: j === 'wait' ? 'Checking\u2026' : 'Joplin', title: cs.text };
+
+    let ss = o.syncing ? 'wait' : syncState(st, now);
     const at = st && st.available ? ms(st.finished_at) : null;
-    if (at == null) return null;
-    return `${st.ok ? 'Synced' : 'Sync failed'} ${fmtHM(st.finished_at)} · ${syncAge(nowMs - at).replace(/ ago$/, '')}`;
+    let sync = null;
+    if (ss) {
+      const label = o.syncing ? 'Syncing\u2026' : ss === 'wait' ? 'Checking\u2026' : `Sync ${o.fmtClock(st.finished_at)}`;
+      sync = { state: ss, glyph: ST_GLYPH[ss], label, title: o.syncing ? 'Waiting for the server to sync with Joplin' : '' };
+    }
+    const ts = st && st.tasksync && st.tasksync.finished_at ? st.tasksync : null;
+    const tsState = ts ? (ts.ok ? 'ok' : 'bad') : null;
+
+    const line = [{ part: 'joplin', state: j, glyph: ST_GLYPH[j], text: j === 'wait' ? 'Joplin \u2026 checking' : `Joplin ${ST_GLYPH[j]}` }];
+    if (j === 'wait') { /* nothing more to say yet */ } else if (d && d.fetched_at && j !== 'bad') {
+      line.push({ part: 'joplin', state: j, glyph: '', text: j === 'warn' ? `refresh failed, last good ${jFetch}` : `fetched ${jFetch}` });
+    } else if (j === 'bad') line.push({ part: 'joplin', state: j, glyph: '', text: 'not connected' });
+    if (o.syncing) line.push({ part: 'sync', state: 'wait', glyph: '', text: 'Syncing\u2026' });
+    else if (ss === 'wait') line.push({ part: 'sync', state: 'wait', glyph: '', text: 'Server sync \u2026 checking' });
+    else if (ss) {
+      const head = st.ok ? 'Server synced' : 'Server sync failed';
+      line.push({ part: 'sync', state: ss, glyph: ST_GLYPH[ss], text: `${head} ${o.fmtClockSec(st.finished_at)}${ss === 'ok' ? '' : ' ' + ST_GLYPH[ss]}` });
+      line.push({ part: 'sync', state: ss, glyph: '', text: syncAge(now - at) });
+    }
+    if (ts) line.push({ part: 'lists', state: tsState, glyph: ST_GLYPH[tsState], text: `Lists ${o.fmtClock(ts.finished_at)}${ts.ok ? '' : ' ' + ST_GLYPH.bad}` });
+
+    const jLines = [`Host ${host}`];
+    if (jFetch) jLines.push(`Last fetch ${o.fmtClockSec(d.fetched_at)}`);
+    jLines.push(j === 'ok' ? 'Connected' : j === 'warn' ? 'Retrying: the last good data is on screen' : j === 'bad' ? 'Not connected' : 'Checking\u2026');
+    if (o.error) jLines.push(`Error: ${o.error}`);
+    const popover = [{ title: 'Joplin', state: j, glyph: ST_GLYPH[j], lines: jLines }];
+
+    if (ss && ss !== 'wait' && st && st.available) {
+      const sl = [`${st.ok ? 'Server synced' : 'Server sync failed'} ${o.fmtClockSec(st.finished_at)}`,
+        `Reason: ${SYNC_REASONS[st.reason] || 'unknown'}`, syncAge(now - at)];
+      if (st.ok) sl.push(`${st.fetched || 0} fetched, ${st.updated || 0} updated`);
+      if (ss === 'warn') sl.push('No sync for over 10 minutes');
+      if (st.error) sl.push(`Error: ${st.error}`);
+      popover.push({ title: 'Server sync', state: ss, glyph: ST_GLYPH[ss], lines: sl });
+    } else if (ss) popover.push({ title: 'Server sync', state: ss, glyph: ST_GLYPH[ss], lines: [o.syncing ? 'Syncing\u2026' : 'Checking\u2026'] });
+    if (ts) {
+      const n = ts.notes_written || 0;
+      const ll = [`Lists ${ts.ok ? 'updated' : 'update failed'} ${o.fmtClockSec(ts.finished_at)} (Task Sync)`, `${n} ${n === 1 ? 'note' : 'notes'} written`];
+      if (ts.error) ll.push(`Error: ${ts.error}`);
+      popover.push({ title: 'Lists', state: tsState, glyph: ST_GLYPH[tsState], lines: ll });
+    }
+    return { tiles: { joplin, sync }, line, popover };
   }
 
   // True when a sync finished after the one the data on screen came from.
@@ -1015,6 +1066,7 @@
     ['accent-ink', 'accent'], ['red', 'bg'], ['red', 'panel'], ['red', 'card'],
     ['header-ink', 'header-bg'], ['header-mute', 'header-bg'], ['header-active-ink', 'header-active-bg'],
     ['note-ink', 'note-bg'], ['tag-ink', 'tag-bg'],
+    ['st-ok-ink', 'st-ok-bg'], ['st-warn-ink', 'st-warn-bg'], ['st-bad-ink', 'st-bad-bg'],
     ['undo-ink', 'undo-bg', 3], // icon, not text: 3:1
   ];
   // Pairs below AA for a token map. Skips pairs that are not plain hex.
@@ -1344,7 +1396,7 @@
     return { ok: true, settings: { interval_minutes: iv, nudge_enabled: form.nudge_enabled === true, min_gap_seconds: gap } };
   }
 
-  const api = { taskListsLine, taskListsCheck, calendarSheetModel, kanbanPassLines, KV_STALE_MS, notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncStatusShort, syncStatusView, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS };
+  const api = { taskListsLine, taskListsCheck, calendarSheetModel, kanbanPassLines, KV_STALE_MS, notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, syncState, statusModel, ST_GLYPH, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);

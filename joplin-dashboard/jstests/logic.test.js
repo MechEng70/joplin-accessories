@@ -1758,29 +1758,88 @@ const SYNC_ST = { available: true, pending: false, finished_at: '2026-12-09T18:3
 const syncClock = (s) => s.slice(11, 19);   // HH:MM:SS
 const AT = (s) => Date.parse(s);
 
-test('syncStatusView: hidden without a status file', () => {
-  assert.equal(L.syncStatusView(null, 0, syncClock), null);
-  assert.equal(L.syncStatusView({ available: false }, 0, syncClock), null);
-  assert.equal(L.syncStatusView({ available: true, finished_at: 'junk' }, 0, syncClock), null);
+// ── Header status tiles: color rules, labels, popover ────────────────────────
+const HM = (s) => s.slice(11, 16), HMS = (s) => s.slice(11, 19);
+const NOW_OK = AT('2026-12-09T18:38:13-05:00');
+const JOPLIN_OK = { connected: true, joplin_host: 'joplin', fetched_at: '2026-12-09T18:38:00-05:00' };
+const TS_LAST = { finished_at: '2026-12-09T18:37:00-05:00', ok: true, reason: 'timer', notes_written: 3, error: null };
+const stModel = (o) => L.statusModel({ data: JOPLIN_OK, error: null, sync: { ...SYNC_ST, tasksync: TS_LAST }, nowMs: NOW_OK, fmtClock: HM, fmtClockSec: HMS, ...o });
+
+test('syncState: none without a status file, wait before the first answer', () => {
+  assert.equal(L.syncState({ available: false }, 0), null);
+  assert.equal(L.syncState({ available: true, finished_at: 'junk' }, 0), null);
+  assert.equal(L.syncState(null, 0), 'wait');
 });
 
-test('syncStatusView: fresh ok sync is green with the time', () => {
-  const v = L.syncStatusView(SYNC_ST, AT('2026-12-09T18:38:13-05:00'), syncClock);
-  assert.equal(v.text, 'Server synced 18:38:01 · 12 s ago');
-  assert.equal(v.cls, 'ok');
-  assert.match(v.title, /a change in Joplin.*2 fetched, 1 updated/);
+test('tile colors, Joplin: ok, retrying is stale (warn), unreachable is failed, loading is grey and never red', () => {
+  assert.equal(stModel().tiles.joplin.state, 'ok');
+  assert.equal(stModel({ error: 'timeout' }).tiles.joplin.state, 'warn');                        // data kept, refresh failed
+  assert.equal(stModel({ data: { connected: false }, error: 'Cannot reach Joplin.' }).tiles.joplin.state, 'bad');
+  assert.equal(stModel({ data: { connected: false } }).tiles.joplin.state, 'bad');
+  const first = stModel({ data: null, error: null, sync: null });
+  assert.equal(first.tiles.joplin.state, 'wait');
+  assert.equal(first.tiles.sync.state, 'wait');
+  assert.equal(first.tiles.joplin.label, 'Checking…');
+  assert.equal(first.tiles.sync.label, 'Checking…');
 });
 
-test('syncStatusView: amber after 10 minutes or after an error', () => {
+test('tile colors, Sync: ok until 10 minutes, warn after, bad when the last sync errored, hidden when not set up', () => {
   const at = AT(SYNC_ST.finished_at);
-  assert.equal(L.syncStatusView(SYNC_ST, at + L.SYNC_STALE_MS, syncClock).cls, 'ok');
-  const old = L.syncStatusView(SYNC_ST, at + L.SYNC_STALE_MS + 1000, syncClock);
-  assert.equal(old.cls, 'warn');
-  assert.match(old.title, /over 10 minutes/);
-  const bad = L.syncStatusView({ ...SYNC_ST, ok: false, error: 'Could not connect' }, at, syncClock);
-  assert.equal(bad.cls, 'warn');
-  assert.equal(bad.text, 'Server sync failed 18:38:01 · 0 s ago');
-  assert.match(bad.title, /Could not connect/);
+  assert.equal(stModel({ nowMs: at + L.SYNC_STALE_MS }).tiles.sync.state, 'ok');
+  assert.equal(stModel({ nowMs: at + L.SYNC_STALE_MS + 1000 }).tiles.sync.state, 'warn');
+  assert.equal(stModel({ sync: { ...SYNC_ST, ok: false, error: 'Could not connect' } }).tiles.sync.state, 'bad');
+  assert.equal(stModel({ sync: { available: false } }).tiles.sync, null);
+  assert.equal(stModel({ syncing: true }).tiles.sync.state, 'wait');
+  assert.equal(stModel({ syncing: true }).tiles.sync.label, 'Syncing…');
+});
+
+test('every state has a glyph and words besides its color', () => {
+  assert.deepEqual(L.ST_GLYPH, { ok: '✓', warn: '!', bad: '✕', wait: '…' });
+  const m = stModel({ sync: { ...SYNC_ST, ok: false, error: 'x' } });
+  assert.equal(m.tiles.joplin.glyph, '✓');
+  assert.equal(m.tiles.sync.glyph, '✕');
+  assert.equal(m.tiles.sync.label, 'Sync 18:38');
+  assert.equal(m.tiles.joplin.label, 'Joplin');
+  assert.ok(m.line.every((p) => p.text.length));
+});
+
+test('desktop line: the detailed line, same labels and glyphs', () => {
+  const m = stModel();
+  assert.equal(m.line.map((p) => p.text).join(' · '), 'Joplin ✓ · fetched 18:38 · Server synced 18:38:01 · 12 s ago · Lists 18:37');
+  const bad = stModel({ sync: { ...SYNC_ST, ok: false, tasksync: { ...TS_LAST, ok: false } } });
+  assert.equal(bad.line.map((p) => p.text).join(' · '), 'Joplin ✓ · fetched 18:38 · Server sync failed 18:38:01 ✕ · 12 s ago · Lists 18:37 ✕');
+  assert.deepEqual(bad.line.map((p) => p.state), ['ok', 'ok', 'bad', 'bad', 'bad']);
+  const retry = stModel({ error: 'timeout' });
+  assert.match(retry.line.map((p) => p.text).join(' · '), /^Joplin ! · refresh failed, last good 18:38/);
+  assert.equal(stModel({ sync: { ...SYNC_ST } }).line.some((p) => /Lists/.test(p.text)), false);   // no Task Sync report: no Lists part
+});
+
+test('popover: Joplin host and last fetch, server sync time and reason, Lists time and notes, error text', () => {
+  const m = stModel();
+  assert.deepEqual(m.popover.map((p) => p.title), ['Joplin', 'Server sync', 'Lists']);
+  assert.deepEqual(m.popover[0].lines, ['Host joplin', 'Last fetch 18:38:00', 'Connected']);
+  assert.deepEqual(m.popover[1].lines, ['Server synced 18:38:01', 'Reason: a change in Joplin', '12 s ago', '2 fetched, 1 updated']);
+  assert.deepEqual(m.popover[2].lines, ['Lists updated 18:37:00 (Task Sync)', '3 notes written']);
+  const e = stModel({ error: 'HTTP 500', sync: { ...SYNC_ST, ok: false, error: 'Could not connect', tasksync: { ...TS_LAST, ok: false, notes_written: 1, error: 'boom' } } });
+  assert.ok(e.popover[0].lines.includes('Error: HTTP 500'));
+  assert.ok(e.popover[1].lines.includes('Error: Could not connect'));
+  assert.equal(e.popover[1].lines[0], 'Server sync failed 18:38:01');
+  assert.deepEqual(e.popover[2].lines, ['Lists update failed 18:37:00 (Task Sync)', '1 note written', 'Error: boom']);
+  assert.ok(stModel({ nowMs: AT(SYNC_ST.finished_at) + L.SYNC_STALE_MS + 1000 }).popover[1].lines.includes('No sync for over 10 minutes'));
+});
+
+test('status tile tints: AA contrast text on tint in every shipped theme, tokens present', () => {
+  const dir = path.join(__dirname, '..', 'static', 'themes');
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+    const t = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')).tokens;
+    for (const k of ['ok', 'warn', 'bad']) {
+      const r = L.contrast(t[`st-${k}-ink`], t[`st-${k}-bg`]);
+      assert.ok(r >= L.AA, `${f} st-${k}: ${r}`);
+    }
+    // the grey (loading) tile is the header button with header ink
+    assert.ok(L.contrast(t['header-ink'], t['header-btn']) >= L.AA, `${f} grey tile`);
+    assert.deepEqual(L.failingPairs(t), [], f);
+  }
 });
 
 test('syncAdvanced: only a later finish time counts', () => {
@@ -1827,9 +1886,9 @@ test('syncAge: seconds under a minute, then minutes, hours, days; never negative
   assert.equal(L.syncAge(-5000), '0 s ago');   // server clock slightly ahead
 });
 
-test('syncStatusView: relative age switches to minutes past 60 s', () => {
+test('desktop line: relative age switches to minutes past 60 s', () => {
   const at = AT(SYNC_ST.finished_at);
-  assert.equal(L.syncStatusView(SYNC_ST, at + 3 * 60000 + 5000, syncClock).text, 'Server synced 18:38:01 · 3 min ago');
+  assert.ok(stModel({ nowMs: at + 3 * 60000 + 5000 }).line.some((p) => p.text === '3 min ago'));
 });
 
 
@@ -1915,14 +1974,6 @@ test('quick dates: Tomorrow, Mon, Next week, No date', () => {
   const q = L.quickDates(L.parse('2026-12-09'));   // a Wednesday
   assert.deepEqual(q.map((x) => [x.label, x.iso]), [['Tomorrow', '2026-12-10'], ['Mon', '2026-12-14'], ['Next week', '2026-12-16'], ['No date', null]]);
   assert.equal(L.quickDates(L.parse('2026-12-14'))[1].iso, '2026-12-21');   // on a Monday: the next one
-});
-
-test('phone sync line: one short line', () => {
-  const hm = (iso) => iso.slice(11, 16);
-  const st = { available: true, ok: true, finished_at: '2026-12-09T20:50:00Z' };
-  assert.equal(L.syncStatusShort(st, Date.parse('2026-12-09T20:54:30Z'), hm), 'Synced 20:50 · 4 min');
-  assert.equal(L.syncStatusShort({ ...st, ok: false }, Date.parse('2026-12-09T20:50:12Z'), hm), 'Sync failed 20:50 · 12 s');
-  assert.equal(L.syncStatusShort({ available: false }, 0, hm), null);
 });
 
 test('queue: undo after the write went out returns the item as committed, once', async () => {

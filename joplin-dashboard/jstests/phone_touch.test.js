@@ -124,6 +124,7 @@ async function withApp(fn, { key = KEY, title = 'fractional MedTech', folders, n
   fs.writeFileSync(path.join(tmp, 'settings.json'), JSON.stringify({ notebooks, branding: { title, subtitle: '' } }));
   fs.mkdirSync(path.join(tmp, 'shared'));
   fs.writeFileSync(path.join(tmp, 'shared', 'last-sync.json'), JSON.stringify({ started_at: new Date(Date.now() - 4000).toISOString(), finished_at: new Date().toISOString(), reason: 'timer', ok: true, fetched: 0, updated: 0 }));
+  fs.writeFileSync(path.join(tmp, 'shared', 'last-tasksync.json'), JSON.stringify({ finished_at: new Date(Date.now() - 60000).toISOString(), ok: true, reason: 'timer', notes_written: 3 }));
   const stub = await stubJoplin(jport, folders, notes);
   const app = spawn(PY, ['joplin_dashboard.py'], {
     cwd: ROOT, stdio: 'ignore',
@@ -388,27 +389,125 @@ test('Reassign sheet opened from the card person icon scrolls at 360x780', OPTS,
   });
 });
 
-test('phone header at 360px: full title, sync status on one short line', OPTS, async () => {
+test('phone header at 360px and 412px: title, date, then Joplin and Sync tiles with the three icon buttons in one row', OPTS, async () => {
   await withApp(async ({ page, base }) => {
     for (const [w, h] of [[360, 780], [412, 780]]) {
       await page.size(w, h);
       await page.go(`${base}/login?key=${KEY}`);
       await page.go(`${base}/#today`);
       await page.until(loaded);
-      await page.until('!document.getElementById("srvline").hidden');
+      await page.until('!document.getElementById("tSync").hidden && document.querySelector("#tSync .l").textContent.startsWith("Sync ")');
       const r = await page.ev(`(() => {
-        const h = document.getElementById('ttl'), s = document.getElementById('srvsync');
-        const lh = parseFloat(getComputedStyle(s).lineHeight) || 18;
-        const off = [...document.querySelectorAll('.top *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.id || e.className);
-        return { title: h.textContent, cut: h.scrollWidth > h.clientWidth + 1, sync: s.textContent, syncLines: Math.round(s.getBoundingClientRect().height / lh), off, doc: document.documentElement.scrollWidth, vw: innerWidth };
+        const box = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: r.left, right: r.right, w: Math.round(r.width), h: Math.round(r.height) }; };
+        const h = document.getElementById('ttl');
+        const items = ['tJoplin', 'tSync', 'refresh', 'syncnow', 'gear'].map((id) => ({ id, ...box(id) }));
+        const clipped = [...document.querySelectorAll('.stile, .stile *')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className + ':' + e.textContent);
+        return { title: h.textContent, cut: h.scrollWidth > h.clientWidth + 1, items, ttl: box('ttl'), sub: box('sub'), kpi: box('hkpi'), kpiTile: Math.round(document.querySelector('.hkpi .kpi').getBoundingClientRect().height),
+          joplin: document.getElementById('tJoplin').innerText.replace(/\\s+/g, ' ').trim(), sync: document.getElementById('tSync').innerText.replace(/\\s+/g, ' ').trim(),
+          jcls: document.getElementById('tJoplin').className, scls: document.getElementById('tSync').className, clipped,
+          sline: getComputedStyle(document.getElementById('sline')).display, doc: document.documentElement.scrollWidth, vw: innerWidth };
       })()`);
       assert.strictEqual(r.title, 'fractional MedTech');
       assert.strictEqual(r.cut, false, `${w}: title cut`);
-      assert.match(r.sync, /^Synced \d\d:\d\d · \d+ (s|min)$/);
-      assert.strictEqual(r.syncLines, 1, `${w}: sync status wraps (${r.sync})`);
-      assert.deepStrictEqual(r.off, [], `${w}: header items off screen`);
+      assert.strictEqual(r.sline, 'none', `${w}: desktop line hidden on a phone`);
+      assert.strictEqual(r.items.length, 5);
+      const visible = r.items.filter((i) => i.w > 0);
+      assert.deepStrictEqual(visible.map((i) => i.id), ['tJoplin', 'tSync', 'refresh', 'syncnow', 'gear'], `${w}: all five items shown (Sync now needs write access)`);
+      assert.ok(visible.every((i) => Math.abs(i.top + i.h / 2 - (visible[0].top + visible[0].h / 2)) <= 2), `${w}: one row ${JSON.stringify(visible)}`);
+      assert.ok(visible.every((i) => i.left >= 0 && i.right <= r.vw + 0.5), `${w}: items inside the screen ${JSON.stringify(visible)}`);
+      assert.ok(visible[0].right <= visible[1].left + 1 && visible[1].right <= visible[2].left + 1, `${w}: tiles first, then the icons`);
+      assert.ok(r.ttl.bottom <= r.sub.top + 1 && r.sub.bottom <= visible[0].top + 1, `${w}: title, date, then the row`);
+      assert.ok(r.kpi.top >= visible[0].bottom - 1, `${w}: count tiles below the row`);
+      assert.ok(Math.abs(visible[0].h - r.kpiTile) <= 1 && Math.abs(visible[1].h - r.kpiTile) <= 1, `${w}: tiles as tall as the count tiles (${visible[0].h}/${r.kpiTile})`);
+      assert.ok(Math.abs(visible[0].w - visible[1].w) <= 1, `${w}: tiles share the width`);
+      assert.match(r.joplin, /^\u2713 Joplin$/);
+      assert.match(r.sync, /^\u2713 Sync \d\d:\d\d$/);
+      assert.ok(/\bok\b/.test(r.jcls) && /\bok\b/.test(r.scls), `${w}: both tiles green (${r.jcls}, ${r.scls})`);
+      assert.deepStrictEqual(r.clipped, [], `${w}: tile text clipped`);
       assert.ok(r.doc <= r.vw, `${w}: page scrolls sideways`);
     }
+  });
+});
+
+test('status tiles are tinted by state: each state paints its own tint from the theme tokens', OPTS, async () => {
+  await withApp(async ({ page, base }) => {
+    await page.size(360, 780);
+    await page.go(`${base}/login?key=${KEY}`);
+    await page.go(`${base}/#today`);
+    await page.until(loaded);
+    await page.until('!document.getElementById("tSync").hidden');
+    const colors = await page.ev(`(() => {
+      const t = document.getElementById('tJoplin'), out = {}, saved = t.className;
+      const probe = document.createElement('i'); document.body.append(probe);
+      for (const st of ['ok', 'warn', 'bad', 'wait']) {
+        t.className = 'stile ' + st;
+        const cs = getComputedStyle(t);
+        probe.style.background = st === 'wait' ? 'var(--header-btn)' : 'var(--st-' + st + '-bg)';
+        probe.style.color = st === 'wait' ? 'var(--header-ink)' : 'var(--st-' + st + '-ink)';
+        out[st] = { bg: cs.backgroundColor, ink: cs.color, wantBg: getComputedStyle(probe).backgroundColor, wantInk: getComputedStyle(probe).color };
+      }
+      t.className = saved; probe.remove();
+      return out;
+    })()`);
+    for (const st of ['ok', 'warn', 'bad', 'wait']) {
+      assert.strictEqual(colors[st].bg, colors[st].wantBg, `${st} tint`);
+      assert.strictEqual(colors[st].ink, colors[st].wantInk, `${st} text`);
+    }
+    assert.strictEqual(new Set(['ok', 'warn', 'bad', 'wait'].map((k) => colors[k].bg)).size, 4, 'four different tints');
+  });
+});
+
+test('tapping a status tile opens the popover (host, last fetch, server sync, Lists); the ghost tap does not hit it; outside tap closes', OPTS, async () => {
+  await withApp(async ({ page, base }) => {
+    await page.size(360, 780);
+    await page.go(`${base}/login?key=${KEY}`);
+    await page.go(`${base}/#today`);
+    await page.until(loaded);
+    await page.until('!document.getElementById("tSync").hidden && document.querySelector("#tSync .l").textContent.startsWith("Sync ")');
+    await page.tap('#tJoplin');
+    await page.until('getComputedStyle(document.getElementById("spop")).display === "block"');
+    const t = await page.ev(`document.getElementById('spop').innerText`);
+    assert.match(t, /Joplin/);
+    assert.match(t, /Host /);
+    assert.match(t, /Last fetch \d\d:\d\d:\d\d/);
+    assert.match(t, /Connected/);
+    assert.match(t, /Server synced \d\d:\d\d:\d\d/);
+    assert.match(t, /Reason: the 5-minute timer/);
+    assert.match(t, /Lists updated \d\d:\d\d:\d\d \(Task Sync\)/);
+    assert.match(t, /3 notes written/);
+    const fit = await page.ev(`(() => { const r = document.getElementById('spop').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; })()`);
+    assert.ok(fit, 'popover inside the screen');
+    assert.strictEqual(await page.ev(`document.getElementById('tJoplin').getAttribute('aria-expanded')`), 'true');
+    // The other tile re-points the same popover; the same tile again closes it.
+    await page.tap('#tSync');
+    await page.until('document.getElementById("tSync").getAttribute("aria-expanded") === "true"');
+    assert.strictEqual(await page.ev(`document.getElementById('tJoplin').getAttribute('aria-expanded')`), 'false');
+    await page.tap('#tSync');
+    await page.until('getComputedStyle(document.getElementById("spop")).display === "none"');
+    await page.tap('#tJoplin');
+    await page.until('getComputedStyle(document.getElementById("spop")).display === "block"');
+    await sleep(400);
+    await page.tapXY(10, 600);
+    await page.until('getComputedStyle(document.getElementById("spop")).display === "none"');
+  });
+});
+
+test('desktop: the detailed line keeps its labels and glyphs and opens the same popover on click', OPTS, async () => {
+  await withApp(async ({ page, base }) => {
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.go(`${base}/login?key=${KEY}`);
+    await page.go(`${base}/#today`);
+    await page.until(loaded);
+    await page.until('/Lists/.test(document.getElementById("sline").innerText)');
+    const r = await page.ev(`({ line: [...document.querySelectorAll('#sline .sp')].map((e) => e.textContent), tiles: getComputedStyle(document.getElementById('stat')).display, cls: [...document.querySelectorAll('#sline .sp')].map((e) => e.className) })`);
+    assert.match(r.line.join(' | '), /^Joplin \u2713 \u00b7 fetched \d\d:\d\d \| Server synced \d\d:\d\d:\d\d \u00b7 \d+ s ago \| Lists \d\d:\d\d$/);
+    assert.deepStrictEqual(r.cls, ['sp ok', 'sp ok', 'sp ok']);
+    assert.strictEqual(r.tiles, 'none', 'tiles are phone only');
+    await page.ev(`document.getElementById('sline').click()`);
+    await page.until('getComputedStyle(document.getElementById("spop")).display === "block"');
+    assert.match(await page.ev(`document.getElementById('spop').innerText`), /Lists updated \d\d:\d\d:\d\d \(Task Sync\)[\s\S]*3 notes written/);
+    await page.ev(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+    await page.until('getComputedStyle(document.getElementById("spop")).display === "none"');
   });
 });
 

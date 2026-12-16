@@ -76,6 +76,9 @@ OPTIONAL_TOKENS = {
     "glass-panel": "color", "glass-card": "color", "glass-edge": "color", "glass-shadow": "shadow",
     "glow-base": "color", "glow-1": "color", "glow-2": "color", "glow-3": "color",
     "bg-mode": "bgmode",
+    # Header status tiles (Joplin, Sync): tint and text per state. A theme without them gets the dark-header set.
+    "st-ok-bg": "color", "st-ok-ink": "color", "st-warn-bg": "color", "st-warn-ink": "color",
+    "st-bad-bg": "color", "st-bad-ink": "color",
 }
 
 

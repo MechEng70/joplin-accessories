@@ -659,7 +659,13 @@ class SyncStatusTests(unittest.TestCase):
         return resp.get_json()
 
     def test_missing_file_means_not_available(self):
-        self.assertEqual(self.status(), {"available": False, "pending": False})
+        self.assertEqual(self.status(), {"available": False, "pending": False, "tasksync": None})
+
+    def test_tasksync_last_pass_rides_along(self):
+        (self.shared / "last-tasksync.json").write_text(self.json.dumps(
+            {"finished_at": "2026-12-09T18:37:00-05:00", "ok": True, "reason": "timer", "notes_written": 3}))
+        ts = self.status()["tasksync"]
+        self.assertEqual((ts["finished_at"], ts["ok"], ts["notes_written"]), ("2026-12-09T18:37:00-05:00", True, 3))
 
     def test_good_status_is_passed_through_cleaned(self):
         self.write_status(self.GOOD)

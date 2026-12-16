@@ -32,8 +32,11 @@
       <div class="bt"><h1 id="ttl">Joplin tasks</h1><p id="bsub" class="bsub" hidden></p></div>
     </div>
     <p id="sub"></p>
-    <p class="conn"><span class="ok" id="dot"></span><span id="conntxt" class="conntxt">Connecting…</span><span id="ro"></span></p>
-    <p class="conn srvline" id="srvline" hidden><span id="srvsync" class="srvsync"></span></p>
+    <p class="conn"><button class="sline" id="sline" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Status details"></button><span id="ro"></span></p>
+  </div>
+  <div class="stat" id="stat" role="group" aria-label="Status">
+    <button class="stile wait" id="tJoplin" type="button" aria-haspopup="dialog" aria-expanded="false"><b class="g num" aria-hidden="true">&hellip;</b><span class="l">Checking&hellip;</span></button>
+    <button class="stile wait" id="tSync" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><b class="g num" aria-hidden="true">&hellip;</b><span class="l">Checking&hellip;</span></button>
   </div>
   <div class="hkpi" id="hkpi" role="group" aria-label="Task counts"></div>
   <div class="icons">
@@ -88,6 +91,7 @@
 </main>
 
 <div class="menu" id="menu" role="menu"></div>
+<div class="spop" id="spop" role="dialog" aria-label="Status details"></div>
 
 <section class="set" id="set" aria-label="Settings">
   <h2>Settings</h2>

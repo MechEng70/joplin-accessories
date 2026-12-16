@@ -1437,7 +1437,9 @@ def api_version():
 
 @app.route("/api/sync-status")
 def api_sync_status():
-    return _no_cache(jsonify(read_sync_status()))
+    """The server sync (headless Joplin) plus Task Sync's last pass ("tasksync": null when it reported none),
+    so the header status shows both from one small poll."""
+    return _no_cache(jsonify({**read_sync_status(), "tasksync": read_task_sync_last()}))
 
 
 @app.route("/api/sync-now", methods=["POST"])

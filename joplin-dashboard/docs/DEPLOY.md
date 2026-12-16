@@ -592,7 +592,8 @@ Laptop browser, hard refresh (Ctrl+Shift+R) first:
 Phone over Tailscale (Android Chrome), after closing the old tab or clearing site data for the host:
 
 - [ ] Page loads at the Tailscale name or address on port 5050, and at the dash.glithero.icu address if you use it on the phone.
-- [ ] Header: all four tiles fit on one row with no scrolling; Today's four section pills fit with no clipping.
+- [ ] Header: title, date, then the Joplin and Sync tiles with refresh, Sync now and settings in one row (360 px too); the four count tiles fit on one row below; Today's four section pills fit with no clipping.
+- [ ] Tap the Joplin or Sync tile: the popover lists host and last fetch, server sync time and reason, Lists time and notes written. Green = OK, amber = stale, red = failed, grey Checking… on a fresh load.
 - [ ] Bottom nav (Today, Board, Tasks) works; swipe between Board days works.
 - [ ] Board: day pills scroll sideways, the first and last pill are not clipped, the active pill is fully in view; week title reads like `Dec 7 – 13`; the filter sheet has Overdue, Show weekend and Later (no Expand week).
 - [ ] Card: swipe right = Done, swipe left = Defer sheet, amber Undo appears for 4 seconds; the ⋯ menu works.

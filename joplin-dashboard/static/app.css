@@ -17,6 +17,12 @@
 --header-ok:#3ccf8e;
 --header-bad:#ff8a80;
 --header-warn:#ffb0a8;
+--st-ok-bg:#0f4d36;
+--st-ok-ink:#e3fff1;
+--st-warn-bg:#5c3d00;
+--st-warn-ink:#fff0d0;
+--st-bad-bg:#7a1f18;
+--st-bad-ink:#ffe4e1;
 --undo-bg:#d9822b;
 --undo-ink:#0f2a43;
 --undo-hover:#c0711f;
@@ -111,9 +117,6 @@ button:disabled{cursor:default}
 .top h1,.bsub{text-transform:none}
 .top p.bsub{margin:0;font-size:14px;color:var(--header-mute)}
 .conn{font-size:12.5px!important;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.conn .ok{width:8px;height:8px;border-radius:50%;background:var(--header-ok)}
-.conn .ok.bad{background:var(--header-bad)}
-.conn .ok.warn{background:var(--amber)}
 .conn .rotag{background:var(--tag-bg);color:var(--tag-ink);border-radius:var(--radius-sm);padding:1px 6px;font-size:11px;font-weight:600}
 .icons{display:flex;gap:8px;order:3}
 .ib{width:44px;height:44px;border-radius:var(--radius-card);border:var(--border-w) solid var(--header-rule);background:var(--header-btn);color:var(--header-ink);display:grid;place-items:center;padding:0}
@@ -125,12 +128,25 @@ button:disabled{cursor:default}
 @keyframes pulse{50%{opacity:.35}}
 .ro #syncnow{display:none!important}
 .conn[hidden]{display:none}
-.top p.srvline{margin-top:0}
-.srvsync{display:inline-flex;align-items:center;gap:6px}
-.srvsync::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--header-ok);flex:none}
-.srvsync.warn{font-weight:600}
-.srvsync.warn::before{background:var(--amber)}
-.srvsync.busy::before{background:var(--header-mute)}
+/* Status: desktop line (one pill per part) and phone tiles, tinted by state. Glyph and words always say the state. */
+.sline{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.sline:hover .sp,.sline:focus-visible .sp{outline:var(--border-w) solid var(--header-active-bg)}
+.sp{border-radius:var(--radius-chip);padding:1px 9px;font-size:12.5px;white-space:nowrap}
+.sp.ok,.stile.ok{background:var(--st-ok-bg);color:var(--st-ok-ink)}
+.sp.warn,.stile.warn{background:var(--st-warn-bg);color:var(--st-warn-ink)}
+.sp.bad,.stile.bad{background:var(--st-bad-bg);color:var(--st-bad-ink)}
+.sp.wait,.stile.wait{background:var(--header-btn);color:var(--header-ink)}
+.stat{display:none}
+.stile{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-height:48px;min-width:0;padding:4px 6px;text-align:left;border:var(--border-w) solid color-mix(in srgb,currentColor 35%,transparent);border-radius:var(--radius-card)}
+.stile[hidden]{display:none}
+.stile .g{font-size:17px;font-family:var(--font-num);font-weight:700;line-height:1.1}
+.stile .l{display:block;font-size:10.5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stile:focus-visible,.stile[aria-expanded=true]{outline:2px solid var(--header-active-bg);outline-offset:1px}
+.spop{position:fixed;z-index:60;display:none;box-sizing:border-box;width:min(340px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow-y:auto;overscroll-behavior:contain;background:var(--card);color:var(--ink);border:var(--border-w) solid var(--rule);border-radius:var(--radius-card);box-shadow:var(--shadow-float);padding:10px 12px}
+.spop section+section{margin-top:10px;padding-top:8px;border-top:var(--border-w) solid var(--rule)}
+.spop h3{display:flex;align-items:center;gap:6px;margin:0 0 3px;font-size:14px}
+.spop h3 .sp{padding:0 8px;font-size:13px}
+.spop p{margin:1px 0;font-size:13px;color:var(--body);overflow-wrap:anywhere}
 @keyframes spin{to{transform:rotate(360deg)}}
 .tabs{order:2}
 .tabs button{border:0;background:none;padding:8px 16px;border-radius:var(--radius-ctl);min-height:40px;font-weight:600;color:var(--header-mute)}
@@ -299,7 +315,6 @@ html.locked,html.locked body{overflow:hidden;overscroll-behavior:none}
 .dquick small{font-size:12px;color:var(--mute);font-weight:400}
 .dtask{font-weight:600;margin:4px 0}
 .dsheet .fld input[type=date]{display:block;width:100%;margin-top:6px;font:16px var(--font-text);padding:10px;min-height:48px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--bg);color:var(--ink)}
-.conn .ok.wait{background:var(--header-mute)}
 .note{position:fixed;left:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 104px);background:var(--note-bg);color:var(--note-ink);border-radius:var(--radius-card);padding:10px 14px;font-size:14px;box-shadow:var(--shadow-float);z-index:30;display:none;pointer-events:none}
 
 /* Dashboard: notebooks and colors (and the other sheets): dialog on desktop, full-screen sheet on the phone */
@@ -364,8 +379,9 @@ button.disc:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .top p{font-size:13px}
   .tabs{width:100%;order:4;display:flex}
   .tabs button{flex:1;min-height:40px;padding:6px}
-  .tbox{flex:1 1 0}
-  .icons{order:2}
+  .tbox{flex:1 1 100%;order:1}
+  .stat{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;order:2;flex:1 1 0;min-width:0}
+  .icons{order:3;flex:none}
   .set{top:64px}
   .tx{font-size:14px}
   .meta{font-size:12px}
@@ -639,8 +655,7 @@ ul.chk{list-style:none;padding-left:0}
   .tbox{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px}
   .tbox .brand{width:100%}
   .tbox #sub,.tbox .conn{margin:0}
-  .conntxt{display:none}
-  .conn{gap:4px}
+  .sline{display:none}
   #hkpi.hkpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;overflow:visible}
   .hkpi .kpi{min-height:48px;min-width:0;padding:4px 6px}
   .hkpi .kpi b{font-size:17px}
@@ -675,13 +690,9 @@ ul.chk{list-style:none;padding-left:0}
   /* Short sheets (Set date) sit at the bottom, above the keyboard and inside the visible viewport. */
   .sheetwrap.bottom{align-items:flex-end}
   .sheetwrap.bottom .sheet{height:auto;max-height:var(--vvh,100dvh);border-radius:var(--radius-panel) var(--radius-panel) 0 0}
-  /* Header: title full width; icons beside it only when it fits (fitHeader adds .iconsrow otherwise). */
+  /* Header: row 1 title, row 2 date, row 3 status tiles and icon buttons, then the count tiles. */
   .tbox .brand{min-width:0}
   .top h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .srvsync{white-space:nowrap}
-  .top p.srvline{min-width:0;max-width:100%;overflow:hidden}
-  .top.iconsrow .tbox{flex:1 1 100%;order:1}
-  .top.iconsrow .icons{order:2;width:100%;justify-content:flex-end;margin-top:-4px}
 }
 
 /* Initials circles on name pills and chips */
@@ -727,7 +738,7 @@ ul.chk{list-style:none;padding-left:0}
 @media(max-width:1200px){.tgrid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"d o" "a c"}}
 @media(max-width:800px){.tgrid{grid-template-columns:1fr;grid-template-areas:"d" "o" "a" "c"}}
 @media(max-width:700px){
-  .hkpi{order:3;width:100%;flex:1 1 100%}
+  .hkpi{order:4;width:100%;flex:1 1 100%}
   #v-today .pick#tpick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:visible;padding:10px 0 4px}
   #tpick button{min-width:0;padding:4px 2px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #tpick button b{display:inline;margin-left:3px;font-size:11px}
