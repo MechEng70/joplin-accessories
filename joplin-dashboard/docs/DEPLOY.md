@@ -43,13 +43,32 @@ docker start joplin-task-sync
 The same rule applies to a headless deploy (`run-joplin-headless.sh` restarts `joplin`): stop Task Sync first
 (`docker stop -t 120 joplin-task-sync`), run the headless script, wait for healthy, then `docker start joplin-task-sync`.
 
+### The Joplin API token (T39, rotated 2026-12-16)
+
+One token, in three places on the server (names only, never print the values): `api.token` in
+`/srv/appdata/joplin-headless/joplin-config.json` (the source; `joplin config --import` copies it into `data/settings.json`
+each time the `joplin` container starts), and `JOPLIN_TOKEN` in `/srv/appdata/deploy/joplin-task-sync.env` and
+`joplin-dashboard.env`. The laptop (desktop Joplin, the recorder's keyring entry `service joplin account token`,
+`~/.zshrc`, `~/.config/environment.d/joplin.conf`, `joplin-dashboard/.env`) uses desktop Joplin's own token, not this one.
+
+- Joplin's API takes the token only as a `?token=` URL parameter, and its API server logs every request URL. So headless
+  runs `joplin server start --quiet` (set in `run-joplin-headless.sh`: no request lines in `docker logs joplin`) and
+  `data/log-clipper.txt` is a link to `/dev/null` (the same lines, written to a file). Keep both. Check after any headless
+  change: `docker logs joplin 2>&1 | grep -c token=` must print 0, and `readlink data/log-clipper.txt` must print `/dev/null`.
+- **Restoring a backup made before 2026-12-16 23:10 UTC (any `~/Backups/*.tgz` up to `joplin-20261216-pre-t37.tgz`, or an
+  `.env` or `joplin-config.json` copy from then) brings back the old token, which is logged in old logs. After any such
+  restore, rotate the token again:** stop Task Sync (`docker stop -t 120`), write one new 64-hex token to the three places
+  without printing it, recreate `joplin` (wait for healthy), then the dashboard, then Task Sync, and check that the old
+  token gets 403.
+
 Deploy order for a release that touches all three: tag every running image as `:prev`
 (`docker tag $(docker image inspect X:local --format '{{.Id}}') X:prev`), back up, rsync (step 1), then one container at a time
 with a health and log check between them: dashboard, Task Sync, headless last. To swap a container: build, then run its script
 (`/srv/appdata/deploy/run-<name>.sh` stops the old container gracefully, removes it and recreates it from the same image tag:
 Task Sync `docker stop -t 120`, headless `docker stop -t 60`, so a running pass or sync finishes; no manual stop step).
 Headless: copy `headless-joplin/joplin-sync-run` over `/srv/appdata/joplin-headless/joplin-sync-run` (keep a `.bak-<date>`),
-stop Task Sync first ("Backup order" above), run the script, start Task Sync once `joplin` is healthy; no image rebuild. Rollback of a container: edit nothing, `docker tag X:prev X:local`, run its script.
+stop Task Sync first ("Backup order" above), run the script, start Task Sync once `joplin` is healthy; no image rebuild.
+`run-joplin-headless.sh` ends with `headless-joplin:local joplin server start --quiet` (T39): keep that when editing it. Rollback of a container: edit nothing, `docker tag X:prev X:local`, run its script.
 
 ## Environment variables (server env file)
 

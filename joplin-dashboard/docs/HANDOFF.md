@@ -62,6 +62,34 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (T39: Joplin token out of the logs, rotated, 2026-12-16)
+
+Server config only; no code or image change. Found during the T37 deploy: headless Joplin's API server logs every request
+URL, and the Data API takes the token only as `?token=`. It was in `docker logs joplin` (80,056 lines),
+`data/log-clipper.txt` (144,721 lines, 34 MB), `data.bak-20261209-192257` and `data.bak-20261211-074429`, and the two
+`~/Backups` tgz files. A Claude session also saw it in a log read, so it was rotated. Run with Jason.
+
+1. **Logging off first** (Task Sync stopped with `-t 120` before each `joplin` restart): `run-joplin-headless.sh` now
+   ends `headless-joplin:local joplin server start --quiet` (old script `run-joplin-headless.sh.bak-20261216`), and
+   `data/log-clipper.txt` is a link to `/dev/null`. Recreating the container dropped its old Docker log. Checked after a
+   real Task Sync pass: 0 `token=` and 0 `Request:` lines; errors still go to the console.
+2. **Rotated:** Jason ran a one-off script (mode 700, deleted after) that stopped Task Sync, backed up the three files,
+   wrote one new 64-hex token to `api.token` in `joplin-config.json` and `JOPLIN_TOKEN` in `joplin-task-sync.env` and
+   `joplin-dashboard.env`, and printed only "All 3 match: yes". Then `joplin` recreated (its `settings.json` took the new
+   token, checked by hash), dashboard and Task Sync recreated with their run scripts. Checks: new token HTTP 200 from both
+   containers, old token HTTP 403 (from both backed-up env files, in a throwaway container), dashboard healthy and
+   `/api/summary` answers, Task Sync passes `ok`. The passes right after wrote only for Jason's own edits (ticks of
+   `83q2g6`, `klmoz5`, `3000cg`, a trashed note, a note edit); the next pass swept 0 and wrote nothing. The laptop and the
+   recorder use desktop Joplin's own token: unchanged.
+3. **Cleared:** `log-clipper.txt` in both `data.bak-*` folders, the moved-aside live `log-clipper.txt.old-20261216`, the
+   three `.bak-20261216-pre-rotate` files, `deploy/joplin-dashboard.env.bak-20261214-200031`, the script. Left (Jason):
+   the `~/Backups/*.tgz` files (old, now dead token and old logs) for the 2026-12-28 clean-up. The remaining `token=`
+   matches in headless folders are 15 `data-requesttoken=""` HTML lines in each `log.txt`, not the API token.
+- **DEPLOY.md:** new section "The Joplin API token": where it lives, keep `--quiet` and the `/dev/null` link, and rotate
+  again after restoring any backup from before this change.
+- **Rollback of the logging change** (not expected): `cp run-joplin-headless.sh.bak-20261216 run-joplin-headless.sh`,
+  `rm data/log-clipper.txt`, stop Task Sync, run the script, start Task Sync. That brings the token back into the logs.
+
 ## Deploy record (Task Sync T34, T35, T37, 2026-12-16)
 
 Task Sync only (the dashboard and headless images are unchanged). `main` at merge `ffa968c` (T34-T37 from branch
