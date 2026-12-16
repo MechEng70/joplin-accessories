@@ -75,16 +75,49 @@ class RetryTests(unittest.TestCase):
     @mock.patch("joplin_task_sync.time.sleep")
     def test_gives_up_after_the_last_delay(self, sleep):
         c = self.client([FakeResponse(500, "SQLITE_BUSY")] * 4)
-        with self.assertRaises(requests.HTTPError):
+        with self.assertRaises(jts.NoteUnreadable):     # 5xx: the note's state is unknown
             c.get_note("n1")
         self.assertEqual(len(c.session.calls), 4)
 
     @mock.patch("joplin_task_sync.time.sleep")
     def test_other_errors_are_not_retried(self, sleep):
         c = self.client([FakeResponse(404, "Not found")])
-        with self.assertRaises(requests.HTTPError):
+        with self.assertRaises(jts.NoteNotFound):
             c.get_note("n1")
         sleep.assert_not_called()
+
+
+class FailureKindTests(unittest.TestCase):
+    """Regression (2026-12-16): a dropped connection read as "note gone" closed 117 tasks on
+    2026-09-08. The client now tells deleted (404) from unknown (5xx) from unreachable."""
+
+    def client(self, answers):
+        c = jts.JoplinClient("http://joplin:80", "tok")
+        c.session = FakeSession(answers)
+        return c
+
+    def test_404_is_note_not_found(self):
+        with self.assertRaises(jts.NoteNotFound):
+            self.client([FakeResponse(404, "Not Found")]).get_note("n1")
+
+    def test_5xx_is_note_unreadable(self):
+        with self.assertRaises(jts.NoteUnreadable):
+            self.client([FakeResponse(502, "Bad gateway")]).get_note("n1")
+
+    def test_token_refused_is_unreachable(self):
+        with self.assertRaises(jts.JoplinUnreachable):
+            self.client([FakeResponse(403, "Forbidden")]).get_note("n1")
+
+    @mock.patch("joplin_task_sync.time.sleep")
+    def test_connection_reset_and_timeout_are_unreachable(self, sleep):
+        for err in (requests.ConnectionError("Connection reset by peer"), requests.Timeout("read timed out")):
+            with self.subTest(err=err):
+                with self.assertRaises(jts.JoplinUnreachable):
+                    self.client([err]).get_note("n1")
+                with self.assertRaises(jts.JoplinUnreachable):
+                    self.client([err]).update_note("n1", "x")
+                with self.assertRaises(jts.JoplinUnreachable):
+                    self.client([err]).get_all_notes()
 
 
 class EnvTests(unittest.TestCase):

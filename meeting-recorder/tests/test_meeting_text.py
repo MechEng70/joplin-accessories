@@ -39,9 +39,8 @@ def test_bad_date_returns_none():
 
 # action item format
 @pytest.mark.parametrize("line", [
-    "- [ ] Send the catalog links (Owner: Jonathan)",
     "- [ ] Send samples to Kessel (Owner: Jason, due: 2027-01-09)",
-    "- [ ] Define Phase 2 requirements by late January (Owner: Jason)",
+    "- [ ] Send the catalog links (Owner: Jonathan, due: 2026-12-18)",
 ])
 def test_good_action_items(line):
     assert action_item_problems(line) == []
@@ -54,6 +53,9 @@ def test_good_action_items(line):
     ("- [ ] Send samples (Owner: Jason, due: 2027-13-45)", "bad date"),
     ("- [ ] Send samples (Owner: Jason, due: next week)", "format"),
     ("- [ ] Send samples", "format"),
+    # v2.3: a checkbox needs a due date; undated items belong under Proposed.
+    ("- [ ] Send the catalog links (Owner: Jonathan)", "format"),
+    ("- [ ] Define Phase 2 requirements by late January (Owner: Jason)", "format"),
 ])
 def test_bad_action_items(line, problem):
     assert problem in action_item_problems(line)
@@ -106,7 +108,7 @@ def test_action_section_none_is_fine():
 
 
 def test_action_section_with_good_items():
-    items = "- [ ] Send the notes (Owner: Dana)\n- [ ] Book a room (Owner: Jason, due: 2026-12-18)"
+    items = "- [ ] Send the notes (Owner: Dana, due: 2026-12-19)\n- [ ] Book a room (Owner: Jason, due: 2026-12-18)"
     assert action_section_problems(NOTE.format(items=items)) == []
 
 

@@ -830,7 +830,7 @@ class SharedFixtureTests(unittest.TestCase):
                 if c["due_iso"]:
                     d = date.fromisoformat(c["due_iso"])
                     want = (["Overdue"] if d < today else
-                            [c["due_iso"]] if (d - today).days < jts.NUM_DAYS_LOOKAHEAD else ["No Due Date"])
+                            [c["due_iso"]] if (d - today).days < jts.NUM_DAYS_LOOKAHEAD else ["Later"])
                 self.assertEqual(jts.calendar_columns_for(c["text"], today), want)
         body = jts.build_kanban_body("Work", {"n1": {"title": "N", "sub_path": "", "tasks": [
             {"tid": "aaa111", "text": self.CASES[0]["text"]}]}}, "")

@@ -35,22 +35,30 @@ TITLE_INSTRUCTION = (
     "Then a blank line, then the notes."
 )
 
+# Filled by summarize.build_prompt: {date} is the meeting date, {date_table} three weeks of dates
+# with weekdays (so the model does not count weekdays itself). v2.3: a checkbox needs a stated
+# owner and a date; everything else is Proposed. actions.enforce() checks the reply in code.
 ACTION_ITEM_RULES = (
-    "Add an action item only when someone said they would do something, or was asked to and agreed. "
-    "Ideas, interest and small talk are not action items. "
-    "If nobody committed to anything, write None under Action Items and nothing else.\n"
-    "Write each action item exactly as: - [ ] Text (Owner: Name, due: YYYY-MM-DD)\n"
+    "Add an item only when someone said they would do something, or was asked to and agreed. "
+    "Ideas, interest and small talk are not items.\n"
+    "A checkbox item needs both an owner the speakers named and a due date. Write it exactly as:\n"
+    "- [ ] Text (Owner: Name, due: YYYY-MM-DD)\n"
     "Start Text with a verb and do not repeat the owner's name in it. "
-    "Add \", due: YYYY-MM-DD\" only when the speakers named one specific day, such as "
-    "\"next Friday\", \"December 9\" or \"the 9th\". Count weekdays and days of the month "
-    "forward from the meeting date. "
-    "For vague timing such as \"late January\", \"early next year\", \"Q1\" or \"soon\", "
-    "leave due out and keep the phrase in Text, for example: "
-    "- [ ] Define Phase 2 requirements by late January (Owner: Jason). "
-    "Never pick a date the speakers did not say. "
-    "When there is no due date, end the item with (Owner: Name). "
-    "When a commitment is clear but the owner is not, the owner is Jason. "
-    "Do not use semicolons. Never write \"Not identified\" or \"TBD\" in an action item."
+    "Work out the date from the meeting date ({date}) with this calendar:\n"
+    "{date_table}\n"
+    "A named day such as \"December 9\" or \"the 9th\" is that date, counted forward from the meeting. "
+    "\"By Friday\" or another weekday is the first such day after the meeting date. "
+    "\"This week\" is the Friday of the meeting's week; \"next week\" is the Friday of the week after. "
+    "Never pick a date the speakers did not say this way, and never a date before the meeting date.\n"
+    "Every other item (no owner named, no date said, or vague timing such as \"late January\", "
+    "\"early next year\", \"Q1\" or \"soon\") goes under a separate heading right after this section:\n"
+    "## Proposed (needs a date or owner)\n"
+    "as a plain bullet with no checkbox: - Text (Owner: Name) or - Text (Owner: not stated). "
+    "Keep vague timing words in Text, for example: - Define Phase 2 requirements by late January "
+    "(Owner: Jason). Do not make Jason the owner unless the transcript says he took it on.\n"
+    "If there are no checkbox items, write None under this section. "
+    "If nobody committed to anything, write None under this section and leave Proposed out. "
+    "Do not use semicolons. Never write \"Not identified\" or \"TBD\" in an item."
 )
 
 ATTENDEES_KNOWN = (
@@ -65,6 +73,7 @@ ATTENDEES_UNKNOWN = (
 BUILTIN_PROFILES = [
     {
         "id":       "medical_device_meeting",
+        "enforce_actions": True,     # actions.enforce() runs on the reply (v2.3)
         "name":     "Medical Device Meeting",
         "builtin":  True,
         "title_line": True,
@@ -124,6 +133,7 @@ TRANSCRIPT:
     },
     {
         "id":       "general_meeting",
+        "enforce_actions": True,     # actions.enforce() runs on the reply (v2.3)
         "name":     "General Meeting",
         "builtin":  True,
         "title_line": True,
@@ -223,6 +233,7 @@ TRANSCRIPT:
     },
     {
         "id":       "client_call",
+        "enforce_actions": True,     # actions.enforce() runs on the reply (v2.3)
         "name":     "Client Call",
         "builtin":  True,
         "system":   (
@@ -256,7 +267,7 @@ A concise paragraph (3-5 sentences) describing the call purpose and outcomes.
 Include owner and timeline if mentioned.
 
 ## Action Items
-- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)
+{action_item_rules}
 
 ## Relationship Notes
 - Context worth remembering: client concerns, preferences, upcoming events, key priorities.
@@ -453,6 +464,7 @@ TRANSCRIPT:
     },
     {
         "id":       "ip_assessment",
+        "enforce_actions": True,     # actions.enforce() runs on the reply (v2.3)
         "name":     "Technology and IP Assessment",
         "builtin":  True,
         "system":   (
@@ -497,7 +509,7 @@ A concise paragraph (3-5 sentences) describing the technology and the purpose of
 - Barriers to commercialization discussed.
 
 ## Recommended Next Steps
-- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)
+{action_item_rules}
 
 ## Open Questions
 - Unresolved technical, legal, or commercial questions requiring follow-up.
@@ -557,6 +569,32 @@ def profile_to_form(p: dict) -> dict:
         "include_location":  p.get("include_location", True),
     }
 
+# Form sections that ask for checkbox items. A profile made from the form with one of them gets
+# ACTION_ITEM_RULES in its prompt and enforce_actions (v2.3). Saved custom profiles are not
+# changed; one edited later gets the flag only if it has one of these sections.
+ITEM_SECTIONS = ("action_items", "next_steps")
+
+
+def form_enforces_actions(form: dict) -> bool:
+    return any(sec in ITEM_SECTIONS for sec in form.get("sections", []))
+
+
+def profile_from_form(form: dict, existing_id: str | None, system: str, prompt: str) -> dict:
+    """The profile the editor saves: the form fields, the prompts, and enforce_actions when the
+    form asks for checkbox items (both in form and advanced mode)."""
+    profile = {
+        "id":      existing_id or f"custom_{form['name'].lower().replace(' ', '_')}",
+        "name":    form["name"],
+        "builtin": False,
+        **form,
+        "system":  system,
+        "prompt":  prompt,
+    }
+    if form_enforces_actions(form):
+        profile["enforce_actions"] = True
+    return profile
+
+
 def form_to_prompts(form: dict) -> tuple[str, str]:
     """
     Generate system prompt and user prompt template from simple-form fields.
@@ -603,7 +641,7 @@ def form_to_prompts(form: dict) -> tuple[str, str]:
     section_templates = {
         "summary":           "## Summary\nA concise paragraph (3-5 sentences) describing the purpose and key outcomes.",
         "decisions":         "## Decisions\n- Bullet list of concrete decisions made, with enough context to stand alone.",
-        "action_items":      "## Action Items\n- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)",
+        "action_items":      "## Action Items\n{action_item_rules}",
         "open_questions":    "## Open Questions\n- Unresolved items, questions raised without resolution, or topics for follow-up.",
         "key_takeaways":     "## Key Takeaways\n- Bullet list of the most important points, insights, or conclusions.",
         "notable_details":   "## Notable Details\n- Specific facts, figures, references, or examples worth capturing.",
@@ -613,7 +651,7 @@ def form_to_prompts(form: dict) -> tuple[str, str]:
         "technology_description": "## Technology Description\n- Core innovation, stage of development, key differentiators.",
         "ip_landscape":      "## IP Landscape\n- Patents, freedom to operate, gaps or risks identified.",
         "commercialization": "## Commercialization Potential\n- Target markets, potential partners, barriers discussed.",
-        "next_steps":        "## Recommended Next Steps\n- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)",
+        "next_steps":        "## Recommended Next Steps\n{action_item_rules}",
     }
 
     for sec in sections:

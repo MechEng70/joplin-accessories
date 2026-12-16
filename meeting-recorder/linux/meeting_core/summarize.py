@@ -2,6 +2,7 @@
 
 import datetime
 import re
+from meeting_core import actions
 from meeting_core.config import CONFIG
 from meeting_core.store import get_model
 from meeting_core.profiles import ACTION_ITEM_RULES, ATTENDEES_KNOWN, ATTENDEES_UNKNOWN, TITLE_INSTRUCTION, USER_CONTEXT, USER_NAME_WORDS, WHO_RULE, load_profiles
@@ -48,8 +49,26 @@ def build_prompt(profile: dict, transcript: str, date_str: str, attendees: str =
         user_context=USER_CONTEXT,
         attendees_context=attendees_context(attendees),
         title_instruction=TITLE_INSTRUCTION.format(date=date_str),
-        action_item_rules=ACTION_ITEM_RULES,
+        action_item_rules=ACTION_ITEM_RULES.format(date=date_str, date_table=date_table(date_str)),
     )
+
+
+def date_table(date_str: str, weeks: int = 3) -> str:
+    """Monday of the meeting's week through `weeks` weeks, one week per line, the meeting day
+    marked: 'Mon 2026-12-14, Tue 2026-12-15, Wed 2026-12-16 (meeting), ...'."""
+    try:
+        day = datetime.date.fromisoformat(date_str)
+    except ValueError:
+        return ""
+    monday = day - datetime.timedelta(days=day.weekday())
+    rows = []
+    for w in range(weeks):
+        cells = []
+        for i in range(7):
+            d = monday + datetime.timedelta(days=7 * w + i)
+            cells.append(d.strftime("%a %Y-%m-%d") + (" (meeting)" if d == day else ""))
+        rows.append(", ".join(cells))
+    return "\n".join(rows)
 
 _TITLE_LINE_RE  = re.compile(r"^\s*[*#_`\s]*TITLE\s*:[*_`\s]*(.*?)[*_`\s]*$", re.IGNORECASE)
 
@@ -83,7 +102,7 @@ def split_title(text: str, user_words: tuple = USER_NAME_WORDS) -> tuple[str | N
     return value[:TITLE_MAX_LEN], body
 
 _ACTION_ITEM_RE = re.compile(
-    r"^- \[ \] (?P<text>\S.*) \(Owner: (?P<owner>[^;,()]+?)(?:, due: (?P<due>\d{4}-\d{2}-\d{2}))?\)$"
+    r"^- \[ \] (?P<text>\S.*) \(Owner: (?P<owner>[^;,()]+?), due: (?P<due>\d{4}-\d{2}-\d{2})\)$"
 )
 
 def action_item_problems(line: str) -> list[str]:
@@ -232,8 +251,17 @@ def propose_title(note_body: str, meeting_date: str, notebook_parts=(), generic_
 
 def summarize_note(transcript: str, profile: dict | None = None, attendees: str = "",
                    meeting_date: str | None = None) -> tuple[str | None, str]:
-    """summarize() then split_title() for profiles flagged title_line. Returns (title, body)."""
+    """summarize() then split_title() for profiles flagged title_line, then, for profiles flagged
+    enforce_actions (and the default), actions.enforce(): a checkbox without a stated owner and a
+    due date on or after the meeting date moves to Proposed. Every path that files a summary
+    (new recording, Resume Pending, history re-summarize, the CLI) comes through here.
+    Returns (title, body)."""
     raw = summarize(transcript, profile=profile, attendees=attendees, meeting_date=meeting_date)
     if profile is None or profile.get("title_line"):
-        return split_title(raw)
-    return None, raw
+        title, body = split_title(raw)
+    else:
+        title, body = None, raw
+    if profile is None or profile.get("enforce_actions"):
+        date_str = meeting_date or datetime.datetime.now().strftime("%Y-%m-%d")
+        body, _ = actions.enforce(body, date_str)
+    return title, body

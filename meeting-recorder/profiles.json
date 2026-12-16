@@ -1,6 +1,7 @@
 [
   {
     "id": "medical_device_meeting",
+    "enforce_actions": true,
     "name": "Medical Device Meeting",
     "builtin": true,
     "title_line": true,
@@ -18,6 +19,7 @@
   },
   {
     "id": "general_meeting",
+    "enforce_actions": true,
     "name": "General Meeting",
     "builtin": true,
     "title_line": true,
@@ -51,10 +53,11 @@
   },
   {
     "id": "client_call",
+    "enforce_actions": true,
     "name": "Client Call",
     "builtin": true,
     "system": "You are a professional client relationship assistant. Capture the key outcomes, commitments, and relationship context from client calls. Write with precision. Omit filler. Do not fabricate details. If a field cannot be determined, write 'Not identified'.",
-    "prompt": "Produce structured client call notes in Markdown from the transcript below.\nThe meeting date is {date}.\n\n---\n\n**Date:** {date}\n\n**Client / Attendees:** Extract all names, companies, and roles mentioned. If not identifiable, write \"Not identified.\"\n\n**Call Type:** Discovery, check-in, deliverable review, strategic discussion, etc. Infer from context or write \"Not identified.\"\n\n**Topics Discussed:**\n- Bullet list of topics covered, in the order they arose.\n\n## Summary\nA concise paragraph (3-5 sentences) describing the call purpose and outcomes.\n\n## Commitments Made\n- Bullet list of explicit commitments, promises, or deliverables agreed to by either party. Include owner and timeline if mentioned.\n\n## Action Items\n- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)\n\n## Relationship Notes\n- Context worth remembering: client concerns, preferences, upcoming events, key priorities.\n\n## Follow-up Required\n- Items needing follow-up before the next interaction.\n\n---\nTRANSCRIPT:\n{transcript}\n",
+    "prompt": "Produce structured client call notes in Markdown from the transcript below.\nThe meeting date is {date}.\n\n---\n\n**Date:** {date}\n\n**Client / Attendees:** Extract all names, companies, and roles mentioned. If not identifiable, write \"Not identified.\"\n\n**Call Type:** Discovery, check-in, deliverable review, strategic discussion, etc. Infer from context or write \"Not identified.\"\n\n**Topics Discussed:**\n- Bullet list of topics covered, in the order they arose.\n\n## Summary\nA concise paragraph (3-5 sentences) describing the call purpose and outcomes.\n\n## Commitments Made\n- Bullet list of explicit commitments, promises, or deliverables agreed to by either party. Include owner and timeline if mentioned.\n\n## Action Items\n{action_item_rules}\n\n## Relationship Notes\n- Context worth remembering: client concerns, preferences, upcoming events, key priorities.\n\n## Follow-up Required\n- Items needing follow-up before the next interaction.\n\n---\nTRANSCRIPT:\n{transcript}\n",
     "focus": "Client relationship management and call documentation",
     "sections": [
       "summary",
@@ -121,10 +124,11 @@
   },
   {
     "id": "ip_assessment",
+    "enforce_actions": true,
     "name": "Technology and IP Assessment",
     "builtin": true,
     "system": "You are a technology and intellectual property assessment assistant with expertise in evaluating inventions, patents, and commercialization potential. Write with precision. Omit filler. Do not fabricate details. If a field cannot be determined from the transcript, write 'Not identified'.",
-    "prompt": "Produce a structured IP and technology assessment in Markdown from the transcript below.\nThe meeting date is {date}.\n\n---\n\n**Date:** {date}\n\n**Technology / Invention:** Identify the technology or invention being discussed. Include inventors or institution if mentioned.\n\n**Attendees:** Extract all names, organizations, and roles. If not identifiable, write \"Not identified.\"\n\n**Topics Discussed:**\n- Bullet list of topics covered, in the order they arose.\n\n## Summary\nA concise paragraph (3-5 sentences) describing the technology and the purpose of the discussion.\n\n## Technology Description\n- Core innovation and how it works.\n- Stage of development (concept, prototype, validated, etc.).\n- Key differentiators from existing solutions.\n\n## IP Landscape\n- Known patents, patent applications, or trade secrets discussed.\n- Freedom to operate considerations raised.\n- Gaps or risks identified.\n\n## Commercialization Potential\n- Target markets and applications identified.\n- Potential licensees or partners mentioned.\n- Barriers to commercialization discussed.\n\n## Recommended Next Steps\n- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)\n\n## Open Questions\n- Unresolved technical, legal, or commercial questions requiring follow-up.\n\n---\nTRANSCRIPT:\n{transcript}\n",
+    "prompt": "Produce a structured IP and technology assessment in Markdown from the transcript below.\nThe meeting date is {date}.\n\n---\n\n**Date:** {date}\n\n**Technology / Invention:** Identify the technology or invention being discussed. Include inventors or institution if mentioned.\n\n**Attendees:** Extract all names, organizations, and roles. If not identifiable, write \"Not identified.\"\n\n**Topics Discussed:**\n- Bullet list of topics covered, in the order they arose.\n\n## Summary\nA concise paragraph (3-5 sentences) describing the technology and the purpose of the discussion.\n\n## Technology Description\n- Core innovation and how it works.\n- Stage of development (concept, prototype, validated, etc.).\n- Key differentiators from existing solutions.\n\n## IP Landscape\n- Known patents, patent applications, or trade secrets discussed.\n- Freedom to operate considerations raised.\n- Gaps or risks identified.\n\n## Commercialization Potential\n- Target markets and applications identified.\n- Potential licensees or partners mentioned.\n- Barriers to commercialization discussed.\n\n## Recommended Next Steps\n{action_item_rules}\n\n## Open Questions\n- Unresolved technical, legal, or commercial questions requiring follow-up.\n\n---\nTRANSCRIPT:\n{transcript}\n",
     "focus": "IP evaluation, patent landscape, commercialization strategy",
     "sections": [
       "summary",
