@@ -1,5 +1,25 @@
 # Meeting Recorder changelog
 
+## 2.3 (no undated tasks)
+- A checkbox now needs both an owner the speakers named and a due date:
+  `- [ ] Text (Owner: Name, due: YYYY-MM-DD)`. Since v2.1 the due date was left out when none was said and an unclear
+  owner became Jason, and Task Sync and the dashboard turn every checkbox into a task.
+- Everything else goes under `## Proposed (needs a date or owner)` as a plain bullet: `- Text (Owner: Name or not
+  stated)`. Jason is never the default owner.
+- Dates come from the meeting date: the prompt carries a three-week calendar; "by Friday" is the first Friday after
+  the meeting, "this week" and "next week" are that week's Friday. A date before the meeting date is not valid.
+  Vague timing ("late January", "Q1") goes to Proposed with the words kept.
+- Checked in code after the model replies (`meeting_core/actions.py`), not only asked for in the prompt: a checkbox
+  without a stated owner (not "not stated", "Not identified", "TBD", "Speaker 2" and the like) and a real date on or
+  after the meeting date moves to Proposed. No item is dropped; a section left empty says None. Runs for new
+  recordings, Resume Pending, history re-summarize and `python -m meeting_core summarize`.
+- Profiles: Medical Device Meeting, General Meeting, Client Call and Technology and IP Assessment (Recommended Next
+  Steps). BeeKeeping - Hive Inspection is unchanged. Custom profiles are not touched: the two in use
+  (BeeKeeping - Club Meeting, BeeKeeping - Learning Session) can still write checkboxes without a date.
+- The notebook picker shows what the note adds, for example "4 tasks, 6 proposed", and so does the Note created
+  message. The CLI prints the same line and the Proposed section with `--parts actions`.
+- `action_item_problems` and `action_section_problems` now require the due date.
+
 ## 2.2 (Phase 1 of docs/REDESIGN-PLAN.md)
 - Core split: everything that is not a window moved verbatim into `linux/meeting_core/` (recorder, transcribe, summarize,
   profiles, joplin, store, config, notify, route). `meeting_gui.py` keeps only GTK. No behavior change. Install now

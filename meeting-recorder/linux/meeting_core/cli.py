@@ -23,6 +23,7 @@ import re
 import sys
 from pathlib import Path
 
+from meeting_core.actions import save_step_label
 from meeting_core import joplin, store, summarize
 from meeting_core.context import fallback_title, history_meeting_start
 from meeting_core.profiles import load_profiles
@@ -104,9 +105,15 @@ def _cmd_summarize(args, out) -> int:
             out(_section(body, r"\*\*Attendees:\*\*", r"\n\*\*Location|\n\*\*Agenda|\n## "))
         if "actions" in parts:
             out(_section(body, r"## Action Items", r"\n## "))
+            proposed = _section(body, r"## Proposed", r"\n## ")
+            if proposed.strip():
+                out(proposed)
     if profile.get("title_line"):
         problems = summarize.action_section_problems(body)
         out("action items check: " + ("ok" if not problems else "; ".join(problems)))
+    label = save_step_label(body)
+    if label:
+        out(f"items: {label}")
 
     if args.save:
         if not args.notebook:

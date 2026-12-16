@@ -1,6 +1,6 @@
 # Meeting Recorder redesign plan v2 (from v2.1)
 
-Status: Phase 1 built (steps 1.1 to 1.5, version 2.2), waiting for Jason's hand checks. Open questions answered by Jason on 2026-12-15 (section 8).
+Status: Phase 1 built (steps 1.1 to 1.5, version 2.2), waiting for Jason's hand checks. Version 2.3 (no undated tasks, section 5 "v2.3") built 2026-12-16 between Phase 1 and Phase 2. Open questions answered by Jason on 2026-12-15 (section 8).
 Base: v2.1 (`meeting-recorder/linux/meeting_gui.py`, commit `58f5e62`). Line numbers below refer to that commit.
 Replaces the plan drafted from v1.11. Written so a fresh session can pick up any phase cold.
 
@@ -37,7 +37,7 @@ New items from the v2.1 review (all in Phase 1):
 | 3 | No context in the prompt | Partly fixed | `USER_CONTEXT` L488 states who the user is. Left: nothing about who was invited, the event title or what the meeting was for. |
 | 4 | Filing is manual | Open | `NotebookPicker` L1866 opens only after the summary is done, nothing selected. It does list every notebook with sub-notebooks (`build_display_tree` L1261 sorts by full path and indents with an arrow), so sub-notebooks are visible. No search, no best guess, no Inbox default. |
 | 5 | No tags | Open | No tag code at all. `create_joplin_note` L1288 posts only title, body and `parent_id`. |
-| 6 | Action-item format | Fixed for the two meeting profiles | `ACTION_ITEM_RULES` L499, `action_item_problems` L1186. Left: the filler-item rule, and "forward from the current date" must become the meeting date. |
+| 6 | Action-item format | Fixed for the two meeting profiles (v2.3: owner and date required, else Proposed) | `ACTION_ITEM_RULES` L499, `action_item_problems` L1186. Left: the filler-item rule, and "forward from the current date" must become the meeting date. |
 | 7 | Mic and call mixed in both channels | Open | `start_recording` L378, filter at L405 (`amerge` then `pan=stereo\|c0<c0+c2\|c1<c1+c3`). `transcribe` L450 hands the file to faster-whisper, which downmixes to mono, and returns plain text with no timestamps and no speaker. |
 | 8 | One large GUI file | Open | 3328 lines. Pure functions start at L70, GTK classes at L1310, the whole pipeline lives in `MeetingRecorderWindow._process` (L2634). Tests only reach the pure helpers through an `ast` extraction (`tests/test_meeting_text.py`) because importing the file starts GTK and logging. |
 
@@ -180,7 +180,18 @@ Recommended commit order, with a pause for you after 1.2 because everything afte
   names you; `reprocess --retitle --limit 5` dry run, read the list, apply it, check in Joplin that only the titles
   changed (bodies identical), then undo one.
 
-### Phase 2: Dashboard events endpoint and the recorder's calendar client
+### v2.3 (2026-12-16, between Phase 1 and Phase 2): no undated tasks
+
+Replaces Phase 1's "owner is Jason when unclear" rule and the optional due date. A checkbox needs an owner the speakers
+named and a due date on or after the meeting date (`- [ ] Text (Owner: Name, due: YYYY-MM-DD)`); every other item is
+a plain bullet under `## Proposed (needs a date or owner)` (`- Text (Owner: Name or not stated)`). The prompt gets a
+three-week date table; "this week" and "next week" mean that week's Friday. `meeting_core/actions.py` enforces it after
+the reply for profiles flagged `enforce_actions` (Medical Device, General, Client Call, IP Assessment), so every path
+(new recording, Resume Pending, re-summarize, CLI) gets it; nothing is dropped. The notebook picker shows
+"N tasks, M proposed"; Phase 4's review screen should show the same line. BeeKeeping - Hive Inspection and custom
+profiles are unchanged; `form_to_prompts` (new custom profiles from the form) still writes the old item template.
+
+ and the recorder's calendar client
 
 - **Dashboard (separate deploy):** new `calendar_events.py` (pure parse of one event into the JSON above), the
   `GET /api/calendar/events` route, a new env var row in `docs/DEPLOY.md` and `.env.example`, and a `docs/HANDOFF.md` deploy

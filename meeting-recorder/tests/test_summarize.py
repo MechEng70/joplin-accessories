@@ -90,7 +90,8 @@ def test_summarize_uses_the_model_setting(fake_api):
 def test_prompt_uses_the_meeting_date_wording():
     p = sm.build_prompt(MED, "t", "2026-11-03", "")
     assert "The meeting date is 2026-11-03." in p and "current date" not in p
-    assert "forward from the meeting date" in p
+    assert "Work out the date from the meeting date (2026-11-03)" in p
+    assert "Mon 2026-11-02, Tue 2026-11-03 (meeting)" in p          # the date table
 
 
 def test_summarize_passes_the_meeting_date_into_the_prompt(fake_api):
@@ -126,13 +127,16 @@ def test_who_rule_is_in_both_title_profiles():
         assert "main outside person or organization" in p and "other attendees' first names" in p
 
 
-def test_no_commitment_means_none_and_filler_owner_rule_is_gone():
+def test_no_commitment_means_none_and_no_owner_defaults_to_jason():
     p = sm.build_prompt(MED, "t", "2026-12-15", "")
-    assert "write None under Action Items" in p
+    assert "If nobody committed to anything, write None under this section" in p
     assert "write None when nobody committed" in p                 # the Medical Device header sentence
     assert "Omit Decisions, Action Items" not in p
     assert "If no owner is clear, the owner is Jason" not in p
-    assert "When a commitment is clear but the owner is not, the owner is Jason" in p
+    # v2.3: an unclear owner no longer becomes Jason.
+    assert "the owner is Jason" not in p
+    assert "Do not make Jason the owner unless the transcript says he took it on" in p
+    assert "## Proposed (needs a date or owner)" in p
 
 
 def test_reply_that_skips_the_title_gives_no_title(fake_api):

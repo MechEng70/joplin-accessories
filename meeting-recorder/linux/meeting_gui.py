@@ -59,6 +59,7 @@ except ImportError:
     sys.exit(1)
 
 # Core (no GTK): everything that is not a window.
+from meeting_core.actions import save_step_label
 from meeting_core.config import missing_env_vars
 from meeting_core.context import fallback_title, file_meeting_start, history_meeting_start, iso, parse_user_datetime
 from meeting_core.joplin import create_joplin_note, get_notebooks, joplin_is_reachable
@@ -70,7 +71,7 @@ from meeting_core.route import build_display_tree
 from meeting_core.store import HISTORY_FILE, _format_history_label, clear_history, load_history, load_settings, update_settings
 
 # Version
-APP_VERSION = "2.2"
+APP_VERSION = "2.3"
 
 
 # GPU monitoring
@@ -664,7 +665,7 @@ class ProfileManagerWindow(Gtk.Window):
 
 # NotebookPicker
 class NotebookPicker(Gtk.Window):
-    def __init__(self, parent, tree: list[dict]):
+    def __init__(self, parent, tree: list[dict], summary_line: str | None = None):
         super().__init__(title="Select Notebook")
         self.set_transient_for(parent)
         self.set_modal(True)
@@ -673,6 +674,13 @@ class NotebookPicker(Gtk.Window):
         self._response_cb = None
 
         outer  = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        if summary_line:
+            # v2.3: what the note will add, e.g. "4 tasks, 6 proposed".
+            head = Gtk.Label(label=summary_line, xalign=0)
+            head.set_margin_top(10)
+            head.set_margin_start(16)
+            head.set_margin_end(16)
+            outer.append(head)
         scroll = Gtk.ScrolledWindow()
         scroll.set_vexpand(True)
         scroll.set_margin_top(8)
@@ -1554,7 +1562,8 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             self._show_joplin_mid_error(summary, str(e), title)
             return
 
-        picker = NotebookPicker(self, build_display_tree(notebooks))
+        counts = save_step_label(summary)
+        picker = NotebookPicker(self, build_display_tree(notebooks), counts)
 
         def on_response(dlg, response):
             notebook_id = dlg.get_selected_id()
@@ -1567,7 +1576,7 @@ class MeetingRecorderWindow(Gtk.ApplicationWindow):
             note_title = title or f"Meeting Notes - {timestamp}"
             try:
                 create_joplin_note(note_title, summary, notebook_id)
-                notify("Meeting Recorder", f'Note created: "{note_title}"')
+                notify("Meeting Recorder", f'Note created: "{note_title}"' + (f" ({counts})" if counts else ""))
             except Exception as e:
                 notify("Joplin Error", str(e))
             finally:

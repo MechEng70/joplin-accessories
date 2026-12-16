@@ -35,22 +35,30 @@ TITLE_INSTRUCTION = (
     "Then a blank line, then the notes."
 )
 
+# Filled by summarize.build_prompt: {date} is the meeting date, {date_table} three weeks of dates
+# with weekdays (so the model does not count weekdays itself). v2.3: a checkbox needs a stated
+# owner and a date; everything else is Proposed. actions.enforce() checks the reply in code.
 ACTION_ITEM_RULES = (
-    "Add an action item only when someone said they would do something, or was asked to and agreed. "
-    "Ideas, interest and small talk are not action items. "
-    "If nobody committed to anything, write None under Action Items and nothing else.\n"
-    "Write each action item exactly as: - [ ] Text (Owner: Name, due: YYYY-MM-DD)\n"
+    "Add an item only when someone said they would do something, or was asked to and agreed. "
+    "Ideas, interest and small talk are not items.\n"
+    "A checkbox item needs both an owner the speakers named and a due date. Write it exactly as:\n"
+    "- [ ] Text (Owner: Name, due: YYYY-MM-DD)\n"
     "Start Text with a verb and do not repeat the owner's name in it. "
-    "Add \", due: YYYY-MM-DD\" only when the speakers named one specific day, such as "
-    "\"next Friday\", \"December 9\" or \"the 9th\". Count weekdays and days of the month "
-    "forward from the meeting date. "
-    "For vague timing such as \"late January\", \"early next year\", \"Q1\" or \"soon\", "
-    "leave due out and keep the phrase in Text, for example: "
-    "- [ ] Define Phase 2 requirements by late January (Owner: Jason). "
-    "Never pick a date the speakers did not say. "
-    "When there is no due date, end the item with (Owner: Name). "
-    "When a commitment is clear but the owner is not, the owner is Jason. "
-    "Do not use semicolons. Never write \"Not identified\" or \"TBD\" in an action item."
+    "Work out the date from the meeting date ({date}) with this calendar:\n"
+    "{date_table}\n"
+    "A named day such as \"December 9\" or \"the 9th\" is that date, counted forward from the meeting. "
+    "\"By Friday\" or another weekday is the first such day after the meeting date. "
+    "\"This week\" is the Friday of the meeting's week; \"next week\" is the Friday of the week after. "
+    "Never pick a date the speakers did not say this way, and never a date before the meeting date.\n"
+    "Every other item (no owner named, no date said, or vague timing such as \"late January\", "
+    "\"early next year\", \"Q1\" or \"soon\") goes under a separate heading right after this section:\n"
+    "## Proposed (needs a date or owner)\n"
+    "as a plain bullet with no checkbox: - Text (Owner: Name) or - Text (Owner: not stated). "
+    "Keep vague timing words in Text, for example: - Define Phase 2 requirements by late January "
+    "(Owner: Jason). Do not make Jason the owner unless the transcript says he took it on.\n"
+    "If there are no checkbox items, write None under this section. "
+    "If nobody committed to anything, write None under this section and leave Proposed out. "
+    "Do not use semicolons. Never write \"Not identified\" or \"TBD\" in an item."
 )
 
 ATTENDEES_KNOWN = (
@@ -65,6 +73,7 @@ ATTENDEES_UNKNOWN = (
 BUILTIN_PROFILES = [
     {
         "id":       "medical_device_meeting",
+        "enforce_actions": True,     # actions.enforce() runs on the reply (v2.3)
         "name":     "Medical Device Meeting",
         "builtin":  True,
         "title_line": True,
@@ -124,6 +133,7 @@ TRANSCRIPT:
     },
     {
         "id":       "general_meeting",
+        "enforce_actions": True,     # actions.enforce() runs on the reply (v2.3)
         "name":     "General Meeting",
         "builtin":  True,
         "title_line": True,
@@ -223,6 +233,7 @@ TRANSCRIPT:
     },
     {
         "id":       "client_call",
+        "enforce_actions": True,     # actions.enforce() runs on the reply (v2.3)
         "name":     "Client Call",
         "builtin":  True,
         "system":   (
@@ -256,7 +267,7 @@ A concise paragraph (3-5 sentences) describing the call purpose and outcomes.
 Include owner and timeline if mentioned.
 
 ## Action Items
-- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)
+{action_item_rules}
 
 ## Relationship Notes
 - Context worth remembering: client concerns, preferences, upcoming events, key priorities.
@@ -453,6 +464,7 @@ TRANSCRIPT:
     },
     {
         "id":       "ip_assessment",
+        "enforce_actions": True,     # actions.enforce() runs on the reply (v2.3)
         "name":     "Technology and IP Assessment",
         "builtin":  True,
         "system":   (
@@ -497,7 +509,7 @@ A concise paragraph (3-5 sentences) describing the technology and the purpose of
 - Barriers to commercialization discussed.
 
 ## Recommended Next Steps
-- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)
+{action_item_rules}
 
 ## Open Questions
 - Unresolved technical, legal, or commercial questions requiring follow-up.
