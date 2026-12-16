@@ -19,6 +19,8 @@
 - The notebook picker shows what the note adds, for example "4 tasks, 6 proposed", and so does the Note created
   message. The CLI prints the same line and the Proposed section with `--parts actions`.
 - `action_item_problems` and `action_section_problems` now require the due date.
+- New profiles made from the profile form with an Action Items or Recommended Next Steps section get the same rules
+  and the code check (in form and advanced mode). Saved custom profiles are not changed.
 
 ## 2.2 (Phase 1 of docs/REDESIGN-PLAN.md)
 - Core split: everything that is not a window moved verbatim into `linux/meeting_core/` (recorder, transcribe, summarize,

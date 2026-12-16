@@ -215,3 +215,55 @@ def test_resummarize_uses_the_stored_meeting_date(fake_api):
     assert actions.counts(body)["tasks"] == 1
     _, body = pipeline.resummarize("t", MED, "", "2026-12-20")
     assert actions.counts(body)["tasks"] == 0
+
+
+# -- profiles made from the profile form ------------------------------------------------
+
+from meeting_core.profiles import form_enforces_actions, form_to_prompts, profile_from_form
+
+FORM = {"name": "Vendor Sync", "focus": "supplier calls", "transcribe_only": False,
+        "include_attendees": True, "include_location": False,
+        "sections": ["summary", "decisions", "action_items", "open_questions"]}
+# The section lists of the two custom beekeeping profiles in use (no item sections).
+BEE_CLUB = ["summary", "practices_recommendations", "treatments_products_equipment", "seasonal_timing",
+            "qa_highlights", "club_business", "takeaways"]
+BEE_LEARN = ["learning_objectives", "topics_covered", "core_concepts", "lecturer_insights",
+             "student_questions", "glossary", "references", "self_study", "key_takeaways"]
+
+
+@pytest.mark.parametrize("section", ["action_items", "next_steps"])
+def test_form_profile_gets_the_rules_and_the_check(section, fake_api):
+    form = dict(FORM, sections=["summary", section])
+    system, prompt = form_to_prompts(form)
+    assert "{action_item_rules}" in prompt and "Owner: Name if identifiable" not in prompt
+    prof = profile_from_form(form, None, system, prompt)
+    assert prof["enforce_actions"] is True and prof["id"] == "custom_vendor_sync"
+    built = sm.build_prompt(prof, "t", DAY, "")
+    assert "## Proposed (needs a date or owner)" in built and "Mon 2026-12-14" in built
+    fake_api.reply = body_of("- [ ] Book a room (Owner: Dana)\n- [ ] Send the deck (Owner: Dana, due: 2026-12-18)")
+    _, body = sm.summarize_note("t", profile=prof, meeting_date=DAY)
+    assert actions.counts(body) == {"tasks": 1, "proposed": 1}
+
+
+def test_advanced_mode_form_profile_still_gets_the_check():
+    prof = profile_from_form(FORM, "custom_x", "my system", "my prompt {transcript}")
+    assert prof["enforce_actions"] is True and prof["prompt"] == "my prompt {transcript}"
+
+
+@pytest.mark.parametrize("sections", [BEE_CLUB, BEE_LEARN, ["summary", "decisions"]])
+def test_form_profile_without_item_sections_is_not_checked(sections):
+    form = dict(FORM, sections=sections)
+    assert not form_enforces_actions(form)
+    assert "enforce_actions" not in profile_from_form(form, "beekeeping_club_meeting", "s", "p")
+
+
+def test_saved_custom_profiles_are_not_changed(tmp_path, monkeypatch):
+    import json
+    from meeting_core import profiles
+    f = tmp_path / "profiles.json"
+    monkeypatch.setattr(profiles, "PROFILES_FILE", f)
+    mine = {"id": "beekeeping_club_meeting", "name": "BeeKeeping - Club Meeting", "builtin": False,
+            "sections": BEE_CLUB, "system": "s", "prompt": "- [ ] x (Due: date if mentioned)\n{transcript}"}
+    f.write_text(json.dumps([mine]))
+    loaded = next(p for p in profiles.load_profiles() if p["id"] == mine["id"])
+    assert loaded == mine

@@ -65,7 +65,7 @@ from meeting_core.context import fallback_title, file_meeting_start, history_mee
 from meeting_core.joplin import create_joplin_note, get_notebooks, joplin_is_reachable
 from meeting_core.notify import notify
 from meeting_core.pipeline import Reporter, process_job, resummarize, resume_job, run_job
-from meeting_core.profiles import form_to_prompts, load_profiles, save_profiles
+from meeting_core.profiles import form_to_prompts, load_profiles, profile_from_form, save_profiles
 from meeting_core.recorder import discard_pending, kill_all_orphan_ffmpeg, list_pending, pending_dir, pid_file_for, start_recording, state, stop_recording, update_sidecar, write_sidecar
 from meeting_core.route import build_display_tree
 from meeting_core.store import HISTORY_FILE, _format_history_label, clear_history, load_history, load_settings, update_settings
@@ -512,14 +512,7 @@ class ProfileEditorWindow(Gtk.Window):
         else:
             system, prompt = form_to_prompts(form)
 
-        profile = {
-            "id":      self._editing.get("id") or f"custom_{form['name'].lower().replace(' ','_')}",
-            "name":    form["name"],
-            "builtin": False,
-            **form,
-            "system":  system,
-            "prompt":  prompt,
-        }
+        profile = profile_from_form(form, self._editing.get("id"), system, prompt)
 
         if self._on_save:
             self._on_save(profile)

@@ -569,6 +569,32 @@ def profile_to_form(p: dict) -> dict:
         "include_location":  p.get("include_location", True),
     }
 
+# Form sections that ask for checkbox items. A profile made from the form with one of them gets
+# ACTION_ITEM_RULES in its prompt and enforce_actions (v2.3). Saved custom profiles are not
+# changed; one edited later gets the flag only if it has one of these sections.
+ITEM_SECTIONS = ("action_items", "next_steps")
+
+
+def form_enforces_actions(form: dict) -> bool:
+    return any(sec in ITEM_SECTIONS for sec in form.get("sections", []))
+
+
+def profile_from_form(form: dict, existing_id: str | None, system: str, prompt: str) -> dict:
+    """The profile the editor saves: the form fields, the prompts, and enforce_actions when the
+    form asks for checkbox items (both in form and advanced mode)."""
+    profile = {
+        "id":      existing_id or f"custom_{form['name'].lower().replace(' ', '_')}",
+        "name":    form["name"],
+        "builtin": False,
+        **form,
+        "system":  system,
+        "prompt":  prompt,
+    }
+    if form_enforces_actions(form):
+        profile["enforce_actions"] = True
+    return profile
+
+
 def form_to_prompts(form: dict) -> tuple[str, str]:
     """
     Generate system prompt and user prompt template from simple-form fields.
@@ -615,7 +641,7 @@ def form_to_prompts(form: dict) -> tuple[str, str]:
     section_templates = {
         "summary":           "## Summary\nA concise paragraph (3-5 sentences) describing the purpose and key outcomes.",
         "decisions":         "## Decisions\n- Bullet list of concrete decisions made, with enough context to stand alone.",
-        "action_items":      "## Action Items\n- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)",
+        "action_items":      "## Action Items\n{action_item_rules}",
         "open_questions":    "## Open Questions\n- Unresolved items, questions raised without resolution, or topics for follow-up.",
         "key_takeaways":     "## Key Takeaways\n- Bullet list of the most important points, insights, or conclusions.",
         "notable_details":   "## Notable Details\n- Specific facts, figures, references, or examples worth capturing.",
@@ -625,7 +651,7 @@ def form_to_prompts(form: dict) -> tuple[str, str]:
         "technology_description": "## Technology Description\n- Core innovation, stage of development, key differentiators.",
         "ip_landscape":      "## IP Landscape\n- Patents, freedom to operate, gaps or risks identified.",
         "commercialization": "## Commercialization Potential\n- Target markets, potential partners, barriers discussed.",
-        "next_steps":        "## Recommended Next Steps\n- [ ] Action description (Owner: Name if identifiable, Due: date if mentioned)",
+        "next_steps":        "## Recommended Next Steps\n{action_item_rules}",
     }
 
     for sec in sections:

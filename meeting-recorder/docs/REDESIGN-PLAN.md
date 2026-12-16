@@ -189,7 +189,8 @@ three-week date table; "this week" and "next week" mean that week's Friday. `mee
 the reply for profiles flagged `enforce_actions` (Medical Device, General, Client Call, IP Assessment), so every path
 (new recording, Resume Pending, re-summarize, CLI) gets it; nothing is dropped. The notebook picker shows
 "N tasks, M proposed"; Phase 4's review screen should show the same line. BeeKeeping - Hive Inspection and custom
-profiles are unchanged; `form_to_prompts` (new custom profiles from the form) still writes the old item template.
+profiles are unchanged. New profiles made from the profile form with an Action Items or Next Steps section get the
+rules and `enforce_actions` (`profile_from_form`).
 
  and the recorder's calendar client
 
