@@ -62,6 +62,34 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.7.2, 2026-12-16)
+
+T33, commit `fc36d27`, annotated tag `v2.7.2` (pushed with `main`). Root `./check.sh` green before the tag. Dashboard only.
+
+- **Bug:** on the phone behind Cloudflare Access with an ended session, the page loaded but every `/api/*` fetch was
+  redirected to the Access login (a CORS failure in `fetch`). The tile stayed on "Checking…", Settings had nothing, no Sync
+  now. **Reproduced** in `jstests/signed_out.test.js` (a fake Access proxy: redirect to another origin, 403 HTML, HTML 200,
+  never answering) against v2.7.1: stuck on Checking. Fixed.
+- **What changed:** `Logic.classifyFetch` reads a redirect, a thrown CORS failure (probed with `redirect: manual`), HTML
+  instead of JSON and a 401/403 HTML page as **signed out**; 5xx HTML and timeouts as unreachable. A fetch never hangs past
+  15 s. Signed out: one wide red tile "Signed out, tap to sign in" (also the desktop line), and a tap does a full navigation
+  to the page (Access then shows the Google login; a `#hash` is dropped). After 10 s of Checking: "Can't reach server"
+  (amber; red once an error is known) with the reason and a Retry in the popover. Settings: Joplin, Edit access and
+  Calendar read "Signed out" or "Can't reach" with a note, plus a Sign in or Retry row. A good answer clears it.
+- **Item 4 confirmed:** `/` and all HTML are `Cache-Control: no-cache` (live check and `CacheTests`), so a reload always
+  goes through Access. Only `app.js?v=<commit>` style URLs are immutable.
+- **Live:** `joplin-dashboard:local` = `2988a4bea7a5`, v2.7.2 `fc36d27`, built 11:29 -05:00. Healthy within 20 s.
+- **Rollback image:** `joplin-dashboard:prev` = `43c2f0810947` (v2.7.1). `f59327c7d2ae` (v2.7.0) lost its tag; not a rollback
+  target. Rollback: `docker tag joplin-dashboard:prev joplin-dashboard:local && /srv/appdata/deploy/run-joplin-dashboard.sh`.
+- **Backup:** newest `/srv/appdata/joplin-dashboard.bak-*-pre-v2.7.2`. Remove on or after 2026-12-30 with the v2.7.0 and
+  v2.7.1 backups and `joplin-dashboard:prev`.
+- **Checked by Claude:** `/api/version` v2.7.2 `fc36d27`; `/` no-cache with the `app-build` meta and `app.js?v=fc36d27`; the
+  served `app.js` contains the new code; `/api/summary` same six fields; no traceback or `login?key` in the log. Not
+  checked: a real expired Access session on the phone (only the proxy model).
+- **Still to do (Jason):** the phone page that was stuck is an old page; one normal reload loads v2.7.2. To see the new state
+  for real, sign out of Access (dashboard.medtechcto.com/cdn-cgi/access/logout) in another tab, then reload: the tile should
+  read "Signed out, tap to sign in".
+
 ## Deploy record (v2.7.1, 2026-12-16)
 
 T32, commit `50712ac`, annotated tag `v2.7.1` (pushed with `main`). Root `./check.sh` green before the tag. Dashboard only.
