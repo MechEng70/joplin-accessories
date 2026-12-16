@@ -630,6 +630,66 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(set(v), {"version", "commit", "built", "label"})
         self.assertNotIn("secret", str(v))
 
+class CacheTests(unittest.TestCase):
+    """A deploy shows on a normal reload: HTML revalidates, our scripts and styles carry the build in their URL."""
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "version.json"
+        patch = mock.patch.object(jd, "VERSION_FILE", self.path)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.c = jd.app.test_client()
+
+    def build(self, commit="84584d9"):
+        import json
+        self.path.write_text(json.dumps({"version": "v2.8.0", "commit": commit, "built": "2026-12-10T00:36:00+00:00"}))
+
+    def test_html_is_no_cache(self):
+        self.build()
+        for url in ("/", "/static/index.html"):
+            r = self.c.get(url)
+            self.assertEqual(r.headers["Cache-Control"], "no-cache", url)
+
+    def test_page_urls_carry_the_commit(self):
+        self.build()
+        page = self.c.get("/").get_data(as_text=True)
+        for f in ("app.js", "logic.js", "theme.js", "app.css", "vendor/Sortable.min.js"):
+            self.assertIn(f'/static/{f}?v=84584d9"', page, f)
+        self.assertNotIn('app.js"', page)
+        self.assertIn('<meta name="app-build" content="84584d9">', page)
+        self.assertIn('/static/fonts/inter-latin-wght-normal.woff2"', page)   # fonts are not versioned
+
+    def test_next_build_changes_every_url(self):
+        self.build("1111111")
+        a = self.c.get("/").get_data(as_text=True)
+        self.build("2222222")
+        b = self.c.get("/").get_data(as_text=True)
+        self.assertIn("app.js?v=1111111", a)
+        self.assertIn("app.js?v=2222222", b)
+        self.assertNotIn("1111111", b.replace("app-build", ""))
+
+    def test_versioned_assets_are_immutable_everything_else_revalidates(self):
+        self.build()
+        for f in ("app.js", "logic.js", "theme.js", "app.css"):
+            r = self.c.get(f"/static/{f}?v=84584d9")
+            self.assertEqual(r.status_code, 200, f)
+            self.assertEqual(r.headers["Cache-Control"], "public, max-age=31536000, immutable", f)
+        for url in ("/static/app.js", "/static/app.js?v=0000000", "/static/themes/frost.json?v=84584d9", "/static/index.html?v=84584d9"):
+            self.assertEqual(self.c.get(url).headers["Cache-Control"], "no-cache", url)
+
+    def test_dev_build_is_never_cached_hard(self):
+        page = self.c.get("/").get_data(as_text=True)    # no version.json
+        self.assertIn('/static/app.js"', page)
+        self.assertIn('content="dev"', page)
+        self.assertEqual(self.c.get("/static/app.js?v=dev").headers["Cache-Control"], "no-cache")
+
+    def test_no_service_worker(self):
+        self.assertEqual(self.c.get("/sw.js").status_code, 404)
+        self.assertNotIn("serviceWorker", self.c.get("/static/app.js").get_data(as_text=True))
+
+
 class SyncStatusTests(unittest.TestCase):
     """Server sync status (last-sync.json) and the Sync now trigger on the shared volume."""
     ORIGIN = {"Origin": "http://localhost"}

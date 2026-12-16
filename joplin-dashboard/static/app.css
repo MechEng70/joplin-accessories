@@ -315,6 +315,8 @@ html.locked,html.locked body{overflow:hidden;overscroll-behavior:none}
 .dquick small{font-size:12px;color:var(--mute);font-weight:400}
 .dtask{font-weight:600;margin:4px 0}
 .dsheet .fld input[type=date]{display:block;width:100%;margin-top:6px;font:16px var(--font-text);padding:10px;min-height:48px;border:var(--border-w) solid var(--rule);border-radius:var(--radius-ctl);background:var(--bg);color:var(--ink)}
+.upd{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));margin:0 auto;max-width:360px;min-height:44px;background:var(--note-bg);color:var(--note-ink);border:0;border-radius:var(--radius-card);padding:10px 14px;font:inherit;font-size:14px;font-weight:600;box-shadow:var(--shadow-float);z-index:47;cursor:pointer}
+.upd[hidden]{display:none}
 .note{position:fixed;left:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 104px);background:var(--note-bg);color:var(--note-ink);border-radius:var(--radius-card);padding:10px 14px;font-size:14px;box-shadow:var(--shadow-float);z-index:30;display:none;pointer-events:none}
 
 /* Dashboard: notebooks and colors (and the other sheets): dialog on desktop, full-screen sheet on the phone */
@@ -685,6 +687,7 @@ ul.chk{list-style:none;padding-left:0}
   #v-today{padding-bottom:16px}
   /* Undo and messages sit above the bottom nav (they were under it: an Undo tap opened Tasks). */
   .toast,.note{bottom:calc(64px + 12px + env(safe-area-inset-bottom,0px));z-index:45}
+  .upd{bottom:calc(64px + 12px + env(safe-area-inset-bottom,0px))}
   /* Settings scrolls inside itself, between the header and the bottom nav, in the visible viewport. */
   .set{top:var(--set-top,64px);max-height:calc(var(--vvh,100dvh) - var(--set-top,64px) - 64px - env(safe-area-inset-bottom,0px) - 8px)}
   /* Short sheets (Set date) sit at the bottom, above the keyboard and inside the visible viewport. */

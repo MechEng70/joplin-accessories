@@ -2389,9 +2389,18 @@
   pollSync();
   setInterval(pollSync, L.SYNC_POLL_MS);
   // Version (baked into the image at build): Settings footer and the title's tooltip.
-  fetch('/api/version', { cache: 'no-store' }).then((r) => r.json()).then((v) => {
-    $('verfoot').textContent = v.label || '';
-    $('ttl').title = v.label || '';
-  }).catch(() => {});
+  // The page remembers the build it loaded with (meta app-build). When /api/version names another commit, a deploy
+  // happened: a tap-to-reload bar appears. Checked at start, when the tab comes back, and every 5 minutes.
+  const loadedBuild = (document.querySelector('meta[name=app-build]') || {}).content || '';
+  function checkVersion(first) {
+    return fetch('/api/version', { cache: 'no-store' }).then((r) => r.json()).then((v) => {
+      if (first) { $('verfoot').textContent = v.label || ''; $('ttl').title = v.label || ''; }
+      if (L.newVersionAvailable(loadedBuild, v)) $('upd').hidden = false;
+    }).catch(() => {});
+  }
+  $('upd').onclick = () => location.reload();
+  checkVersion(true);
+  setInterval(() => { if (!document.hidden) checkVersion(); }, L.VERSION_CHECK_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
   setInterval(() => { if (!document.hidden) renderSync(); }, 5000);   // keeps "12 s ago" current between polls
 })();

@@ -978,6 +978,23 @@ def _no_cache(resp):
     return resp
 
 
+_ASSET_RE = re.compile(r'(src|href)="(/static/[A-Za-z0-9_./-]+\.(?:js|css))"')
+
+
+def build_token():
+    """Who is running: the git commit baked into the image, or "dev" outside one."""
+    return load_version()["commit"] or "dev"
+
+
+def versioned_page(page):
+    """index.html with ?v=<commit> on every script and stylesheet of ours, so a deploy changes their URLs.
+    Without a commit (a dev run) the URLs stay plain: those files are always revalidated."""
+    commit = load_version()["commit"]
+    if commit:
+        page = _ASSET_RE.sub(lambda m: f'{m.group(1)}="{m.group(2)}?v={commit}"', page)
+    return page.replace("<!--BUILD-->", f'<meta name="app-build" content="{build_token()}">', 1)
+
+
 @app.route("/")
 def index():
     b = brand_info()
@@ -986,13 +1003,20 @@ def index():
     blob = json.dumps(b).replace("<", "\\u003c")
     page = page.replace("<title>Joplin tasks</title>", f"<title>{html.escape(b['title'])}</title>", 1)
     page = page.replace("<!--BRAND-->", f'<script type="application/json" id="brand">{blob}</script>', 1)
-    return _no_cache(Response(page, mimetype="text/html"))
+    return _no_cache(Response(versioned_page(page), mimetype="text/html"))
 
 
 @app.route("/static/<path:filename>")
 def static_files(filename):
     # send_from_directory refuses paths that climb out of STATIC_DIR.
-    return _no_cache(send_from_directory(str(STATIC_DIR), filename))
+    resp = send_from_directory(str(STATIC_DIR), filename)
+    # A URL carrying the running build's commit never changes content: cache it for good. Anything else
+    # (HTML, themes, a stale or missing ?v=) is revalidated every time.
+    commit = load_version()["commit"]
+    if commit and request.args.get("v") == commit and filename.rsplit(".", 1)[-1] in ("js", "css"):
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
+    return _no_cache(resp)
 
 
 # ── Branding ──────────────────────────────────────────────────────────────────

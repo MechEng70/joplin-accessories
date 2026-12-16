@@ -2285,3 +2285,13 @@ test('task lists form check: bounds, whole numbers, trimmed text', () => {
     assert.match(L.taskListsCheck(form(bad), b).error, /Minimum gap/);
   }
 });
+
+test('newVersionAvailable: only a different commit than the page loaded with', () => {
+  assert.equal(L.newVersionAvailable('84584d9', { commit: '84584d9' }), false);
+  assert.equal(L.newVersionAvailable('84584d9', { commit: '1111111' }), true);
+  assert.equal(L.newVersionAvailable('dev', { commit: null }), false);       // a dev build reads "dev"
+  assert.equal(L.newVersionAvailable('84584d9', { commit: null }), true);    // image replaced by one with no commit
+  assert.equal(L.newVersionAvailable('', { commit: '1111111' }), false);     // page does not know its build
+  assert.equal(L.newVersionAvailable('84584d9', null), false);
+  assert.equal(L.newVersionAvailable('84584d9', undefined), false);
+});
