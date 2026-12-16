@@ -62,6 +62,25 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.7.1, 2026-12-16)
+
+T32, commit `50712ac`, annotated tag `v2.7.1` (pushed with `main`). Root `./check.sh` green before the tag. Dashboard only.
+
+- **What changed:** new versions load on a normal reload. `/` and other HTML are `Cache-Control: no-cache`; scripts and
+  styles are requested as `?v=<commit>` and served `immutable` only when `v` is the running build's commit (any other
+  `?v=` or none revalidates, so a dev run is never cached hard). No service worker exists and none was added. The page
+  carries its build in `<meta name="app-build">`; when `/api/version` names another commit (checked at start, on tab
+  return, every 5 min) a "New version available, tap to reload" bar appears above the bottom nav.
+- **Live:** `joplin-dashboard:local` = `43c2f0810947`, v2.7.1 `50712ac`, built 11:12 -05:00. Healthy within 20 s.
+- **Rollback image:** `joplin-dashboard:prev` = `f59327c7d2ae` (v2.7.0). `75bc9f84b9cb` (v2.6.0) lost its tag; not a rollback
+  target. Rollback: `docker tag joplin-dashboard:prev joplin-dashboard:local && /srv/appdata/deploy/run-joplin-dashboard.sh`.
+- **Backup:** `/srv/appdata/joplin-dashboard.bak-<stamp>-pre-v2.7.1` (newest `pre-v2.7.1` in `/srv/appdata`). Remove on or
+  after 2026-12-30 with the v2.7.0 backup.
+- **Checked by Claude:** `/api/version` v2.7.1 `50712ac` on dash.glithero.icu; `/` is no-cache with `app.js?v=50712ac` and
+  the `app-build` meta; `app.js?v=50712ac` is immutable; no traceback or `login?key` in the log.
+- **Note for the phone:** pages loaded before this deploy have no bar (they predate it). One normal reload loads v2.7.1;
+  from then on a deploy shows the bar. If Cloudflare caches `.js` or `.css` at the edge, the `?v=` URLs bypass that.
+
 ## Deploy record (v2.7.0, 2026-12-16)
 
 T31, commit `151f94a`, annotated tag `v2.7.0` (pushed with `main`). Root `./check.sh` green before the tag (dashboard 232 node
