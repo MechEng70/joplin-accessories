@@ -62,6 +62,30 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (v2.7.0, 2026-12-16)
+
+T31, commit `151f94a`, annotated tag `v2.7.0` (pushed with `main`). Root `./check.sh` green before the tag (dashboard 232 node
+tests incl. Chrome, Python suite, Task Sync, headless, Semgrep, Snyk 0 high, Snyk Code gate passed). Dashboard only; Task Sync
+and headless untouched.
+
+- **What changed:** phone header row 3 is the Joplin and Sync tiles plus refresh, Sync now and settings (checked at 360 and
+  412 px); tiles tinted ok / stale / failed / grey Checking... with a glyph and words; tap opens a popover (Joplin host and
+  last fetch, server sync time and reason, Lists time and notes written, errors). Desktop keeps one detailed line with the
+  same labels and glyphs and the same popover. `/api/sync-status` now also returns `tasksync` (Task Sync's last pass). Six
+  optional theme tokens `st-*` (all four shipped themes set them; AA checked per theme). Appearance storage unchanged.
+- **Live:** `joplin-dashboard:local` = `f59327c7d2ae`, v2.7.0 `151f94a`, built 10:44 -05:00. Healthy within 20 s.
+- **Rollback image:** `joplin-dashboard:prev` = `75bc9f84b9cb` (v2.6.0). Untagged now and not rollback targets: `a0b14683b854`
+  (v2.5.0), `275efcd10a07` (v2.4.2); `docker image prune` can take them. Rollback:
+  `docker tag joplin-dashboard:prev joplin-dashboard:local && /srv/appdata/deploy/run-joplin-dashboard.sh`.
+- **Backup:** `/srv/appdata/joplin-dashboard.bak-20261216-154441-pre-v2.7.0` (data folder). Remove on or after 2026-12-30,
+  with `joplin-dashboard:prev`.
+- **Checked by Claude:** `/api/version` v2.7.0 `151f94a` on the LAN and dash.glithero.icu; `/api/sync-status` returns
+  `tasksync` with its five fields; `/api/summary` same six fields; unauthenticated POST 403; new `tJoplin` markup served; no
+  traceback and no `login?key` in the log.
+- **Still to do (Jason, phone on dashboard.medtechcto.com):** hard refresh; tiles show green Joplin and Sync HH:MM at 360 px
+  with all five items in one row; tap each tile for the popover; ZZ test is not needed (no write path changed).
+- **Note:** a stale sync reads amber with "!" (not a check or cross); that glyph keeps amber distinct from red without color.
+
 ## Deploy record (v2.6.0, 2026-12-14)
 
 T30, commit `d2cc185`, annotated tag `v2.6.0` (pushed with `main`). Root `./check.sh` green before the tag (dashboard 484
