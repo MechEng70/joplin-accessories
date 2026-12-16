@@ -122,6 +122,18 @@ still unticked (all from that pass). Separately, unticking a line never reopened
   and lists the ones that are not (completed in state, or no task yet, with a "may be" earlier tid). `--once --reopen
   tid,...` opens chosen ones (`--dry-run` first).
 
+### Notes that reach headless Joplin late (T37, 2026-12-16)
+
+The note-side report found 2 lines with no tid in a note edited hours before the last pass. Joplin sync keeps the
+desktop's edit time, so a note that reaches headless Joplin after a pass can carry an `updated_time` older than
+`last_run`, and the sweep (`updated_time > last_run`) never read it. Now the Phase 0 listing returns each live note's
+`updated_time`, and `state["note_times"]` keeps the time each note had when it was last swept. A pass sweeps every note
+that is new or whose time differs, older or newer (the 00 notes never). The times are merged at the end of a finished
+pass only, so a dropped connection marks nothing swept. A note Task Sync writes gets the time Joplin answers with (or
+reads back), so our own writes do not cause a repeat sweep; a failed write is swept again. State from before T37 has no
+times: the first pass sweeps every note once, which the T34 rules make safe (no old completed task reopened, no date
+cleared). `--reset` clears the times.
+
 ### Weekly board Later column (T35, 2026-12-16)
 
 No Due Date holds only tasks with no usable date. Dated tasks past the last day column go to `Later`, after it, soonest

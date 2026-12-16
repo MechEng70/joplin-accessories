@@ -368,7 +368,7 @@ class DropTests(ReopenCase):
 
     def test_drop_during_the_sweep(self):
         self.j.edit(self.md_note, ticked(self.j.body(self.md_note)))
-        self.j.drop = lambda op, nid: op == "get_all_notes"
+        self.j.drop = lambda op, nid: op == "get_all_notes" or (op == "get_note" and nid == self.md_note)
         self.assertFalse(self.run_once())
         self.assert_pass_ended()
         self.assertEqual(self.j.writes, [])

@@ -381,21 +381,25 @@ class MigrationTests(ViewsCase):
 
     def test_first_pass_sweeps_every_note_once(self):
         # Old state: Personal was excluded, so its unedited notes were never swept and
-        # last_run is newer than them. The upgrade pass sweeps every note once.
+        # last_run is newer than them. The upgrade pass sweeps every note once. (Since T37 the
+        # per-note sweep times catch such a note on any pass.)
         self.run_sync()
         self.run_sync()
         old = self.j.add("Old list", "- [ ] Renew passport\n", self.pe)   # never swept
         state = json.loads(jts.STATE_FILE.read_text())
         state["last_run"] = "2099-01-01T00:00:00+00:00"
         jts.STATE_FILE.write_text(json.dumps(state))
-        self.run_sync()                                               # incremental: not swept
-        self.assertNotIn("tid:", self.j.body(old))
+        self.run_sync()                    # incremental: swept anyway, by its per-note time (T37)
+        self.assertIn("tid:", self.j.body(old))
+        state = json.loads(jts.STATE_FILE.read_text())
+        state.pop("note_times")            # state from before T37: only last_run to go by
         state = json.loads(jts.STATE_FILE.read_text())
         state["last_run"] = "2099-01-01T00:00:00+00:00"
         state.pop("sweep_scope")
         jts.STATE_FILE.write_text(json.dumps(state))
+        older = self.j.add("Older list", "- [ ] Renew licence\n", self.pe)   # never swept
         self.run_sync()                                               # upgrade: full sweep
-        self.assertIn("tid:", self.j.body(old))
+        self.assertIn("tid:", self.j.body(older))
         self.assertEqual(json.loads(jts.STATE_FILE.read_text())["sweep_scope"], jts.SWEEP_SCOPE)
 
 

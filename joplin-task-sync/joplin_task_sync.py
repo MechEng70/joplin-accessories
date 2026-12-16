@@ -54,6 +54,11 @@ connection that fails, resets or times out (or a refused token) ends the pass: n
 writes, state not saved, last_run not advanced. Source notes are written before the 00
 notes, so a drop never leaves a rebuilt list hiding a tick that did not reach its source.
 
+Sweep (T37): a pass sweeps every note that is new or whose updated_time differs from the
+one it had at its last sweep (state["note_times"], saved only by a pass that finished), so
+a note that syncs in late with an old edit time is not missed. Our own writes record their
+new time, so they cause no repeat sweep.
+
 Weekly board (T35): Overdue | No Due Date (no usable date) | the next NUM_DAYS_LOOKAHEAD days
 | Later (dated after that, soonest first) | Done. A drag into Later changes no date.
 
@@ -83,7 +88,7 @@ Usage:
   python3 joplin_task_sync.py                    # one pass (timer default)
   python3 joplin_task_sync.py --loop             # timed passes plus nudges, settings from a file (Docker)
   python3 joplin_task_sync.py --once --dry-run   # print planned writes only
-  python3 joplin_task_sync.py --reset            # clear last_run, rescan everything
+  python3 joplin_task_sync.py --reset            # clear last_run and note times, rescan everything
   python3 joplin_task_sync.py --note-id X        # targeted sync for one note
   python3 joplin_task_sync.py --unticked-report  # read only: unticked lines with no open task
   python3 joplin_task_sync.py --once --reopen a1b2c3,d4e5f6 [--dry-run]   # reopen chosen tasks
@@ -433,6 +438,8 @@ class NoteUnreadable(Exception):
 
 # A pass that meets more unreadable notes than this treats Joplin as unreachable and ends.
 UNREADABLE_MAX = 3
+# More new-or-changed notes than this: one full listing (bodies included) instead of a read each.
+SWEEP_FETCH_ALL = 40
 
 
 class JoplinClient:
@@ -488,8 +495,16 @@ class JoplinClient:
             raise NoteUnreadable(f"{nid}: HTTP {r.status_code}")
         return r.json()
 
-    def update_note(self, nid: str, body: str) -> None:
-        self._call("PUT", f"notes/{nid}", params=self._p(), json={"body": body}).raise_for_status()
+    def update_note(self, nid: str, body: str) -> Optional[int]:
+        """Write the body. Returns the note's new updated_time when Joplin's answer has it
+        (it answers with the saved note), else None."""
+        r = self._call("PUT", f"notes/{nid}", params=self._p(), json={"body": body})
+        r.raise_for_status()
+        try:
+            t = r.json().get("updated_time")
+        except (ValueError, AttributeError):
+            t = None
+        return t if isinstance(t, int) else None
 
     def create_note(self, title: str, body: str, parent_id: str) -> dict:
         r = self._call("POST", "notes", params=self._p(),
@@ -509,18 +524,23 @@ class JoplinClient:
             page += 1
         return results
 
-    def get_live_note_ids(self) -> set:
-        """Every note id outside the trash (Joplin's listing leaves trashed notes out), all
-        pages. Raises if any page fails: a partial set must never count as the truth."""
-        ids, page = set(), 1
+    def get_live_notes(self) -> dict:
+        """{note id: updated_time} for every note outside the trash (Joplin's listing leaves
+        trashed notes out), all pages. Raises if any page fails: a partial listing must never
+        count as the truth."""
+        times, page = {}, 1
         while True:
-            r = self._call("GET", "notes", params=self._p({"page": page, "limit": 100, "fields": "id"}))
+            r = self._call("GET", "notes", params=self._p({"page": page, "limit": 100,
+                                                           "fields": "id,updated_time"}))
             r.raise_for_status()
             data = r.json()
-            ids |= {n["id"] for n in data.get("items", [])}
+            times.update({n["id"]: n.get("updated_time") for n in data.get("items", [])})
             if not data.get("has_more"):
-                return ids
+                return times
             page += 1
+
+    def get_live_note_ids(self) -> set:
+        return set(self.get_live_notes())
 
     def get_all_notes(self, since_ms: Optional[int] = None) -> list[dict]:
         results, page = [], 1
@@ -1628,6 +1648,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         return out
 
     unreadable: set[str] = set()
+    seen_times:    dict[str, int] = {}   # note id -> updated_time it was swept at
+    written_times: dict[str, int] = {}   # note id -> updated_time after our own write
 
     def read_body(nid: str) -> str:
         """The note body (cached for the pass). NoteNotFound: deleted. NoteUnreadable: state
@@ -1795,10 +1817,12 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     gone_list: list[dict] = []
     warning:   Optional[str] = None
     live:      Optional[set] = None
+    live_times: Optional[dict] = None
     returned:  list[str] = []
     if not target_note_id:
         try:
-            live = set(client.get_live_note_ids())
+            live_times = client.get_live_notes()
+            live = set(live_times)
         except JoplinUnreachable:
             raise
         except Exception as e:
@@ -1853,15 +1877,44 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     carry_done = set(state.pop("carry_completed", None) or [])
     reopened: list[str] = []
 
+    saved_times = state.get("note_times")
     if target_note_id:
         raw_notes = [client.get_note(target_note_id)]
         log.info(f"Targeted sync for note {target_note_id}.")
+    elif live_times is not None and saved_times is not None and not full_sweep and not migrating:
+        # Late-sync fix: sweep every note that is new or whose updated_time differs (older or
+        # newer) from the one it had when it was last swept. A note that reaches headless
+        # Joplin late keeps its desktop edit time, often older than last_run, so "updated since
+        # last_run" missed it. The 00 notes are never swept.
+        skip = {vnid for _, map_key, _ in VIEW_KINDS for vnid in state.get(map_key, {}).values()}
+        changed = [nid for nid, t in live_times.items()
+                   if nid not in skip and saved_times.get(nid) != t]
+        changed += [nid for nid in returned if nid not in changed]
+        if len(changed) > SWEEP_FETCH_ALL:
+            want = set(changed)
+            raw_notes = [n for n in client.get_all_notes() if n["id"] in want]
+        else:
+            raw_notes = []
+            for nid in changed:
+                try:
+                    raw_notes.append(client.get_note(nid))
+                except NoteNotFound:
+                    continue
+                except NoteUnreadable as e:
+                    unreadable.add(nid)
+                    if len(unreadable) > UNREADABLE_MAX:
+                        raise JoplinUnreachable(f"{len(unreadable)} notes could not be read")
+                    log.warning(f"Could not read note {nid} ({e}): swept next pass.")
+            raw_notes.sort(key=lambda n: n.get("updated_time") or 0, reverse=True)
+        log.info(f"Sweep: {len(raw_notes)} note(s) new or changed since their last sweep.")
     else:
         since_ms = None
-        if state["last_run"] and not full_sweep:
+        if state["last_run"] and not full_sweep and (saved_times is not None or live_times is None):
             since_ms = int(datetime.fromisoformat(state["last_run"]).timestamp() * 1000)
         if full_sweep:
             log.info("Full sweep: tracking now covers every notebook except Trash.")
+        elif since_ms is None and live_times is not None and saved_times is None:
+            log.info("First pass with per-note sweep times: sweeping every note.")
         raw_notes = client.get_all_notes(since_ms=since_ms)
         swept = {n["id"] for n in raw_notes}
         for nid in returned:          # a restore need not change updated_time
@@ -1878,6 +1931,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         nid        = note["id"]
         title      = note.get("title", "Untitled")
         nb_id      = note.get("parent_id", "")
+        if isinstance(note.get("updated_time"), int):
+            seen_times[nid] = note["updated_time"]
 
         if title in {TASK_LIST_TITLE, KANBAN_TITLE, WEEKLY_BOARD_TITLE} or title in EXCLUDED_NOTE_TITLES:
             continue
@@ -2363,6 +2418,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         "gone":            gone_list,
         "warning":         warning,
         "reopened":        reopened,
+        "swept":           sorted(seen_times),
         "retried":         retried,
         "plan":            "",
     }
@@ -2386,12 +2442,22 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     # (a tick from a list, say) is still missing, so the list still shows what to redo.
     for nid in sorted(planned, key=lambda n: n in managed):
         try:
-            client.update_note(nid, body_cache[nid])
+            t = client.update_note(nid, body_cache[nid])
         except JoplinUnreachable:
             raise
         except Exception as e:
             failed.add(nid)
             log.error(f"Failed to write note {nid}: {e}")
+            continue
+        if t is None and nid not in managed:
+            try:
+                t = client.get_note(nid).get("updated_time")
+            except JoplinUnreachable:
+                raise
+            except Exception:
+                t = None
+        if isinstance(t, int):
+            written_times[nid] = t      # our own write: the next pass need not sweep it
     summary["failed"] = sorted(failed)
 
     for d in deletes:
@@ -2451,6 +2517,17 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     if not migrating:
         state["last_run"] = now_iso
         state["sweep_scope"] = SWEEP_SCOPE
+        # Per-note sweep times, only here, at the end of a pass that finished: a pass that
+        # ends early raises before this and run_once saves no state, so no note counts as
+        # swept. A failed write is swept again next pass.
+        times = dict(state.get("note_times") or {})
+        times.update(seen_times)
+        times.update(written_times)
+        for nid in failed:
+            times.pop(nid, None)
+        if live is not None:
+            times = {nid: t for nid, t in times.items() if nid in live}
+        state["note_times"] = times
     log.info("Sync complete.")
     return summary
 
@@ -2687,7 +2764,8 @@ def run_once(args, token: str, interval: Optional[int] = None, report: Optional[
 
         if getattr(args, "reset", False):
             state["last_run"] = None
-            log.info("last_run cleared. Next sweep will reprocess all notes.")
+            state.pop("note_times", None)
+            log.info("last_run and note sweep times cleared. Next sweep will reprocess all notes.")
 
         if getattr(args, "reopen", None):
             problems = reopen_tasks(state, args.reopen)

@@ -14,6 +14,8 @@ class FakeJoplin:
         # drop(op, note_id) -> True: Joplin stops answering at that call (JoplinUnreachable).
         # op is get_note, get_all_notes, get_live_note_ids, update_note, delete_note, search.
         self.drop = None
+        self.write_answers_no_time = False         # update_note answers without updated_time
+        self.reads: list[str] = []                 # note ids read one by one (get_note)
         self._next = 0
 
     # -- test helpers -------------------------------------------------------
@@ -36,10 +38,22 @@ class FakeJoplin:
     def edit(self, nid: str, body: str) -> None:
         """A user edit: newer than any run that already happened."""
         self.notes[nid]["body"] = body
-        self.notes[nid]["updated_time"] = self._now() + 1000
+        # Strictly newer than the note's last time: two real edits never share a millisecond.
+        self.notes[nid]["updated_time"] = max(self._now() + 1000, self.notes[nid]["updated_time"] + 1)
 
     def body(self, nid: str) -> str:
         return self.notes[nid]["body"]
+
+    def arrive_late(self, nid: str, body: str, minutes_ago: int = 60) -> None:
+        """A desktop edit that reaches headless Joplin after a pass: Joplin sync keeps the
+        desktop's edit time, so updated_time is older than the last run."""
+        self.notes[nid]["body"] = body
+        self.notes[nid]["updated_time"] = self._now() - minutes_ago * 60_000
+
+    def add_late(self, title: str, body: str, parent_id: str = "nb1", minutes_ago: int = 60) -> str:
+        nid = self.add(title, body, parent_id)
+        self.notes[nid]["updated_time"] = self._now() - minutes_ago * 60_000
+        return nid
 
     def by_title(self, title: str, parent_id: str = None) -> str:
         return next(n["id"] for n in self.notes.values() if n["title"] == title
@@ -80,25 +94,30 @@ class FakeJoplin:
     def get_note(self, nid: str) -> dict:
         from joplin_task_sync import NoteNotFound, NoteUnreadable
         self._maybe_drop("get_note", nid)
+        self.reads.append(nid)
         if nid in self.unreadable:
             raise NoteUnreadable(f"{nid}: HTTP 500 (test)")
         if nid not in self.notes:
             raise NoteNotFound(nid)
         return {"deleted_time": 0, **self.notes[nid]}
 
-    def get_live_note_ids(self) -> set[str]:
+    def get_live_notes(self) -> dict[str, int]:
         self._maybe_drop("get_live_note_ids")
         if self.fail_listing:
             raise ConnectionError("notes listing failed on page 2")
-        return {n["id"] for n in self._live()}
+        return {n["id"]: n["updated_time"] for n in self._live()}
 
-    def update_note(self, nid: str, body: str) -> None:
+    def get_live_note_ids(self) -> set[str]:
+        return set(self.get_live_notes())
+
+    def update_note(self, nid: str, body: str):
         self._maybe_drop("update_note", nid)
         if nid in self.fail_writes:
             raise ConnectionError(f"write to {nid} failed")
         self.writes.append((nid, body))
         self.notes[nid]["body"] = body
         self.notes[nid]["updated_time"] = self._now()
+        return None if self.write_answers_no_time else self.notes[nid]["updated_time"]
 
     def create_note(self, title: str, body: str, parent_id: str) -> dict:
         nid = self.add(title, body, parent_id)
