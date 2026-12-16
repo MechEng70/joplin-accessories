@@ -703,7 +703,7 @@ test('360x780: sheet header buttons never overlap or clip (Dashboard: notebooks 
     // Settings rows at 360px: the longer v2.4.2 descriptions wrap, every Edit button keeps its full size.
     await page.tap('#gear');
     await sleep(300);
-    const squeezed = await page.ev(`[...document.querySelectorAll('#set .row button.chip')].filter((b) => { const r = b.getBoundingClientRect(); return b.scrollWidth > b.clientWidth + 1 || r.width < 44 || r.right > innerWidth; }).map((b) => b.id)`);
+    const squeezed = await page.ev(`[...document.querySelectorAll('#set .row button.chip')].filter((b) => b.offsetParent && (() => { const r = b.getBoundingClientRect(); return b.scrollWidth > b.clientWidth + 1 || r.width < 44 || r.right > innerWidth; })()).map((b) => b.id)`);
     assert.deepStrictEqual(squeezed, [], 'squeezed Settings buttons: ' + squeezed.join(', '));
     const widths = await page.ev(`[...new Set(['apEdit', 'calEdit', 'pplEdit', 'nbedit', 'kvEdit'].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().width)))]`);
     assert.strictEqual(widths.length, 1, 'all Edit buttons the same width: ' + widths.join(', '));

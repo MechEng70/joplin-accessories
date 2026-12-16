@@ -29,6 +29,7 @@
 
   // ── State ──────────────────────────────────────────────────────────────────
   const S = {
+    link: null, t0: Date.now(),   // link: why the page cannot reach its server ({kind: signed-out | unreachable, reason}); t0: page start
     data: null, tasks: [], error: null, loading: false, lastLoad: 0,
     today: parse(iso(new Date())), tz: undefined,
     owner: ME, nb: null, sub: null,   // sub: a sub-notebook below nb (second chip row), its whole subtree
@@ -240,13 +241,49 @@
 
   // ── Loading ────────────────────────────────────────────────────────────────
   // Resolves true (loaded), false (failed; the screen keeps the last good data) or null (a load is already running).
+  // ── Reaching our own server (Cloudflare Access) ───────────────────────────
+  // linkFetch: fetch() for the status polls and the data read. It throws an Error with .link = {kind, reason} when the
+  // server cannot be reached or the Access login has ended (redirect, CORS failure, HTML instead of JSON), never hangs
+  // past 15 s, and clears S.link when the server answers properly. Logic.classifyFetch holds the rules.
+  const LINK_TIMEOUT_MS = 15000;
+  async function probeAccess() {
+    try {
+      const r = await fetch('/api/version?probe=1', { redirect: 'manual', cache: 'no-store' });
+      if (r.type === 'opaqueredirect') return 'redirect';
+      return /json/i.test(r.headers.get('content-type') || '') ? 'ok' : 'redirect';
+    } catch (_) { return 'network'; }
+  }
+  function linkError(c) { const e = new Error(c.reason); e.link = { kind: c.kind, reason: c.reason }; return e; }
+  async function linkFetch(url, opts) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), LINK_TIMEOUT_MS);
+    let r;
+    try { r = await fetch(url, { ...(opts || {}), signal: ctl.signal }); } catch (e) {
+      clearTimeout(timer);
+      const aborted = e && e.name === 'AbortError';
+      throw linkError(L.classifyFetch({ threw: true, aborted, probe: aborted ? null : await probeAccess() }));
+    }
+    clearTimeout(timer);
+    const c = L.classifyFetch({ status: r.status, redirected: r.redirected, type: r.type, contentType: r.headers.get('content-type') || '' });
+    if (c.kind === 'signed-out' || c.kind === 'unreachable') throw linkError(c);
+    S.link = null;
+    return r;
+  }
+  // A full navigation to this page: Access sends a signed-out browser to its Google login and back.
+  function signIn() { location.assign(location.origin + location.pathname + location.search); }
+  function retryLink() {
+    S.t0 = Date.now();
+    hideStatusPop();
+    load(true); pollSync(); fetchStatus(); checkVersion();
+  }
+
   async function load(refresh) {
     if (S.loading) { if (refresh) S.again = true; return null; }
     S.loading = true;
     const syncAt = S.sync && S.sync.available ? S.sync.finished_at : null;   // the server sync this read includes
     $('refresh').classList.add('spin');
     try {
-      const r = await fetch(refresh ? '/api/data?refresh=1' : '/api/data', { cache: 'no-store' });
+      const r = await linkFetch(refresh ? '/api/data?refresh=1' : '/api/data', { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       S.access = L.accessFrom(S.access, d);
@@ -260,7 +297,9 @@
         if (syncAt && (S.syncSeen == null || Date.parse(syncAt) > Date.parse(S.syncSeen))) S.syncSeen = syncAt;
       }
     } catch (e) {
-      S.error = 'Network error: ' + e.message;
+      S.error = (e.link ? '' : 'Network error: ') + e.message;
+      if (e.link) S.link = e.link;
+      else if (!S.data) S.link = { kind: 'unreachable', reason: e.message };   // nothing on screen yet: do not sit on Checking
     } finally {
       S.loading = false;
       S.lastLoad = Date.now();
@@ -298,17 +337,17 @@
     if (document.hidden && !S.syncNow) return;
     let st;
     try {
-      const r = await fetch('/api/sync-status', { cache: 'no-store' });
+      const r = await linkFetch('/api/sync-status', { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       st = await r.json();
-    } catch (_) { return; }
+    } catch (e) { if (e.link) { S.link = e.link; renderHeader(); } return; }
     S.sync = st;
     if (st.available && S.syncSeen == null && S.lastLoad && !S.loading) S.syncSeen = st.finished_at;
     if (!S.syncNow && L.syncAdvanced(S.syncSeen, st)) AR.check(true);
     renderSync();
   }
   function statusState() {
-    return L.statusModel({ data: S.data, error: S.error, sync: S.sync, nowMs: Date.now(), syncing: !!S.syncNow, fmtClock, fmtClockSec });
+    return L.statusModel({ data: S.data, error: S.error, sync: S.sync, nowMs: Date.now(), syncing: !!S.syncNow, link: S.link, waitedMs: Date.now() - S.t0, fmtClock, fmtClockSec });
   }
   function renderSync() {
     const btn = $('syncnow');
@@ -342,7 +381,7 @@
   // Lists (Task Sync) time and notes written, any error. A popup like the others: the ghost-tap guard covers it.
   let spopFrom = null;
   function fillStatusPop(m) {
-    $('spop').innerHTML = m.popover.map((sec) => `<section><h3><span class="sp ${sec.state}">${esc(sec.glyph)} ${esc(sec.title)}</span></h3>${sec.lines.map((l) => `<p>${esc(l)}</p>`).join('')}</section>`).join('');
+    $('spop').innerHTML = m.popover.map((sec) => `<section><h3><span class="sp ${sec.state}">${esc(sec.glyph)} ${esc(sec.title)}</span></h3>${sec.lines.map((l) => `<p>${esc(l)}</p>`).join('')}${sec.retry ? '<button class="chip" type="button" data-retry>Retry</button>' : ''}</section>`).join('');
   }
   function hideStatusPop() {
     $('spop').style.display = 'none';
@@ -365,7 +404,9 @@
     btn.setAttribute('aria-expanded', 'true');
     spopFrom = btn;
   }
-  ['sline', 'tJoplin', 'tSync'].forEach((id) => { $(id).onclick = () => showStatusPop($(id)); });
+  ['sline', 'tJoplin', 'tSync'].forEach((id) => { $(id).onclick = () => { const a = statusState().action; if (a === 'signin') signIn(); else showStatusPop($(id)); }; });
+  $('sLinkBtn').onclick = () => { if ($('sLinkBtn').dataset.act === 'signin') signIn(); else retryLink(); };
+  $('spop').addEventListener('click', (e) => { if (e.target.closest('[data-retry]')) retryLink(); });
   document.addEventListener('click', (e) => { if (spopFrom && !e.target.closest('#spop,#sline,#tJoplin,#tSync')) hideStatusPop(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && spopFrom) { const b = spopFrom; hideStatusPop(); b.focus(); } });
   addEventListener('scroll', () => { if (spopFrom) hideStatusPop(); }, { passive: true });
@@ -806,7 +847,7 @@
     b.textContent = S.error ? `Tasks may be out of date: ${S.error}` : '';
 
     // Unknown reads "Checking…": nothing here turns negative while the first load is still on its way.
-    const rows = L.settingsRows({ data: d, error: S.error, access: S.access, session: S.session, fmtClock });
+    const rows = L.settingsRows({ data: d, error: S.error, access: S.access, session: S.session, link: S.link, waitedMs: Date.now() - S.t0, fmtClock });
     $('sJoplin').textContent = rows.joplin.note;
     $('sJoplinV').textContent = rows.joplin.value;
     $('sAccess').textContent = rows.access.note;
@@ -814,19 +855,22 @@
     $('sAccessOut').hidden = !rows.access.signout;
     $('sCal').textContent = rows.calendar.note;
     $('sCalV').textContent = rows.calendar.value;
+    // Signed out or unreachable: one row with the way out (Sign in = a full navigation; Retry = ask again).
+    $('sLinkRow').hidden = !rows.link;
+    if (rows.link) { $('sLinkMsg').textContent = rows.joplin.value === 'Signed out' ? 'Signed out' : "Can't reach server"; $('sLinkBtn').textContent = rows.link.button; $('sLinkBtn').dataset.act = rows.link.kind === 'signed-out' ? 'signin' : 'retry'; }
   }
 
   // /api/status: write access and the calendar source in milliseconds, without waiting for Joplin or the feed.
   async function fetchStatus() {
     try {
-      const r = await fetch('/api/status', { cache: 'no-store' });
+      const r = await linkFetch('/api/status', { cache: 'no-store' });
       if (!r.ok) return;
       const j = await r.json();
       S.session = j;
       S.access = L.accessFrom(S.access, j);
       renderHeader();
       if (S.data) render();
-    } catch (_) { /* offline: keep what we knew */ }
+    } catch (e) { if (e.link) { S.link = e.link; renderHeader(); } /* else offline: keep what we knew */ }
   }
 
   // ── Assign: picker, single assign, bulk assign ─────────────────────────────
@@ -2393,14 +2437,15 @@
   // happened: a tap-to-reload bar appears. Checked at start, when the tab comes back, and every 5 minutes.
   const loadedBuild = (document.querySelector('meta[name=app-build]') || {}).content || '';
   function checkVersion(first) {
-    return fetch('/api/version', { cache: 'no-store' }).then((r) => r.json()).then((v) => {
+    return linkFetch('/api/version', { cache: 'no-store' }).then((r) => r.json()).then((v) => {
       if (first) { $('verfoot').textContent = v.label || ''; $('ttl').title = v.label || ''; }
       if (L.newVersionAvailable(loadedBuild, v)) $('upd').hidden = false;
-    }).catch(() => {});
+    }).catch((e) => { if (e.link) { S.link = e.link; renderHeader(); } });
   }
   $('upd').onclick = () => location.reload();
   checkVersion(true);
   setInterval(() => { if (!document.hidden) checkVersion(); }, L.VERSION_CHECK_MS);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
-  setInterval(() => { if (!document.hidden) renderSync(); }, 5000);   // keeps "12 s ago" current between polls
+  setTimeout(() => renderHeader(), L.CHECKING_MAX_MS + 100);   // still Checking after 10 s: say it cannot reach the server
+  setInterval(() => { if (!document.hidden) renderHeader(); }, 5000);   // keeps "12 s ago" current between polls
 })();

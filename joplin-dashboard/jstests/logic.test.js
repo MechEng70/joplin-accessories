@@ -2295,3 +2295,69 @@ test('newVersionAvailable: only a different commit than the page loaded with', (
   assert.equal(L.newVersionAvailable('84584d9', null), false);
   assert.equal(L.newVersionAvailable('84584d9', undefined), false);
 });
+
+// ── Signed out (Cloudflare Access) and "Can't reach server" ──────────────────
+test('classifyFetch: every way Access shows up is signed out, not offline', () => {
+  const out = (o) => L.classifyFetch(o).kind;
+  assert.equal(out({ threw: true, probe: 'redirect' }), 'signed-out');                                  // CORS failure, probe sees the redirect
+  assert.equal(out({ status: 0, type: 'opaqueredirect', contentType: '' }), 'signed-out');
+  assert.equal(out({ status: 200, redirected: true, type: 'cors', contentType: 'application/json' }), 'signed-out');
+  assert.equal(out({ status: 200, contentType: 'text/html; charset=utf-8' }), 'signed-out');             // HTML instead of JSON
+  assert.equal(out({ status: 403, contentType: 'text/html' }), 'signed-out');                           // Access denies
+  assert.equal(out({ status: 401, contentType: 'text/html' }), 'signed-out');
+});
+test('classifyFetch: unreachable, our own JSON answers, ok', () => {
+  assert.equal(L.classifyFetch({ threw: true, probe: 'network' }).kind, 'unreachable');
+  assert.match(L.classifyFetch({ threw: true, aborted: true }).reason, /15 s/);
+  assert.equal(L.classifyFetch({ status: 502, contentType: 'text/html' }).kind, 'unreachable');
+  assert.match(L.classifyFetch({ status: 530, contentType: 'text/html' }).reason, /HTTP 530/);
+  assert.equal(L.classifyFetch({ status: 403, contentType: 'application/json' }).kind, 'http');          // read-only: our own answer
+  assert.equal(L.classifyFetch({ status: 500, contentType: 'application/json' }).kind, 'http');
+  assert.equal(L.classifyFetch({ status: 200, contentType: 'application/json' }).kind, 'ok');
+});
+test('linkProblem: nothing until 10 s, then "cannot reach"; a set link always wins', () => {
+  assert.equal(L.linkProblem(null, true, L.CHECKING_MAX_MS - 1), null);
+  assert.deepEqual(L.linkProblem(null, true, L.CHECKING_MAX_MS), { kind: 'unreachable', reason: 'No answer from the server yet.', confirmed: false });
+  assert.equal(L.linkProblem(null, false, 60000), null);                                                 // data on screen: not unknown
+  assert.equal(L.linkProblem({ kind: 'signed-out', reason: 'x' }, false, 0).kind, 'signed-out');
+});
+test('status tiles: signed out says so, bad, one wide tile, tap signs in', () => {
+  const m = stModel({ data: null, sync: null, link: { kind: 'signed-out', reason: 'The sign-in session ended.' }, waitedMs: 0 });
+  assert.equal(m.tiles.joplin.state, 'bad');
+  assert.equal(m.tiles.joplin.glyph, '✕');
+  assert.equal(m.tiles.joplin.label, 'Signed out, tap to sign in');
+  assert.equal(m.tiles.sync, null);
+  assert.equal(m.action, 'signin');
+  assert.deepEqual(m.popover, []);
+  assert.equal(m.line[0].text, 'Signed out · tap to sign in');
+  // signed out while data is on screen: still signed out
+  assert.equal(stModel({ link: { kind: 'signed-out', reason: '' } }).tiles.joplin.label, 'Signed out, tap to sign in');
+});
+test('status tiles: still Checking after 10 s is "Can\'t reach server" (amber, Retry), never red without an error', () => {
+  const first = stModel({ data: null, sync: null, waitedMs: 9000 });
+  assert.equal(first.tiles.joplin.state, 'wait');
+  assert.equal(first.action, null);
+  const slow = stModel({ data: null, sync: null, waitedMs: 10000 });
+  assert.equal(slow.tiles.joplin.state, 'warn');
+  assert.equal(slow.tiles.joplin.label, "Can't reach server");
+  assert.equal(slow.action, 'retry');
+  assert.equal(slow.popover[0].retry, true);
+  assert.match(slow.popover[0].lines[1], /^Reason: No answer/);
+  const dead = stModel({ data: null, sync: null, link: { kind: 'unreachable', reason: 'No network, or the server is down.' }, waitedMs: 1000 });
+  assert.equal(dead.tiles.joplin.state, 'bad');
+  assert.match(dead.line[0].text, /^Can't reach server . No network/);
+  assert.equal(stModel({ waitedMs: 600000 }).tiles.joplin.state, 'ok');                                  // data on screen: never
+});
+test('settings rows: Signed out / Can\'t reach in every row, with a button; unchanged when fine', () => {
+  const clock = (s) => s.slice(11, 16);
+  const out = L.settingsRows({ data: null, error: null, access: null, session: null, link: { kind: 'signed-out', reason: 'x' }, fmtClock: clock });
+  for (const k of ['joplin', 'access', 'calendar']) { assert.equal(out[k].value, 'Signed out'); assert.ok(out[k].note); }
+  assert.equal(out.link.button, 'Sign in');
+  const slow = L.settingsRows({ data: null, error: null, access: null, session: null, waitedMs: 10000, fmtClock: clock });
+  for (const k of ['joplin', 'access', 'calendar']) assert.equal(slow[k].value, "Can't reach");
+  assert.equal(slow.joplin.note, 'No answer from the server yet.');
+  assert.equal(slow.link.button, 'Retry');
+  const early = L.settingsRows({ data: null, error: null, access: null, session: null, waitedMs: 3000, fmtClock: clock });
+  assert.equal(early.joplin.value, 'Checking…');
+  assert.equal(early.link, undefined);
+});

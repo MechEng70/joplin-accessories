@@ -139,6 +139,8 @@ button:disabled{cursor:default}
 .stat{display:none}
 .stile{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-height:48px;min-width:0;padding:4px 6px;text-align:left;border:var(--border-w) solid color-mix(in srgb,currentColor 35%,transparent);border-radius:var(--radius-card)}
 .stile[hidden]{display:none}
+.spop .chip{margin-top:8px}
+#sLinkRow[hidden]{display:none}
 .stile .g{font-size:17px;font-family:var(--font-num);font-weight:700;line-height:1.1}
 .stile .l{display:block;font-size:10.5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stile:focus-visible,.stile[aria-expanded=true]{outline:2px solid var(--header-active-bg);outline-offset:1px}
@@ -382,7 +384,7 @@ button.disc:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .tabs{width:100%;order:4;display:flex}
   .tabs button{flex:1;min-height:40px;padding:6px}
   .tbox{flex:1 1 100%;order:1}
-  .stat{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;order:2;flex:1 1 0;min-width:0}
+  .stat{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;order:2;flex:1 1 0;min-width:0}
   .icons{order:3;flex:none}
   .set{top:64px}
   .tx{font-size:14px}

@@ -372,6 +372,12 @@
   // so nothing says "Not connected", "Read-only" or "not set" before the server has said so.
   // o: {data, error, access, session (/api/status body or null), fmtClock}.
   function settingsRows(o) {
+    const lp = linkProblem(o.link, !o.data && !o.session && o.access == null, o.waitedMs || 0);
+    if (lp) {
+      const out = lp.kind === 'signed-out';
+      const row = { value: out ? 'Signed out' : "Can't reach", note: out ? 'The sign-in session ended. Tap Sign in.' : lp.reason };
+      return { joplin: row, access: { ...row }, calendar: { ...row }, link: { kind: lp.kind, button: out ? 'Sign in' : 'Retry' } };
+    }
     const d = o.data, s = o.session || (d && typeof d.calendar_configured === 'boolean' ? d : null);
     const host = (s && s.joplin_host) || (d && d.joplin_host) || 'joplin';
     const loaded = !!(d && d.connected);
@@ -449,6 +455,37 @@
     return `${Math.floor(s / 86400)} d ago`;
   }
 
+  // ── Can the page reach its own server? ─────────────────────────────────────
+  // Behind Cloudflare Access an expired or missing login does not give our JSON back: the browser is sent to the
+  // Access login page. Seen from fetch() that is a redirect, a CORS failure (a thrown TypeError), HTML where JSON
+  // was expected, or a 401/403 HTML page. All of them mean "signed out", not "offline".
+  // o: {threw, probe ('redirect' | 'network' | 'ok' | null: what a redirect:manual probe of /api/version saw),
+  //     aborted, status, redirected, type, contentType}.
+  // Returns {kind: 'ok' | 'signed-out' | 'unreachable' | 'http', reason}. 'http' is our own JSON error: callers handle it.
+  function classifyFetch(o) {
+    if (o.threw) {
+      if (o.probe === 'redirect') return { kind: 'signed-out', reason: 'The sign-in session ended.' };
+      if (o.aborted) return { kind: 'unreachable', reason: 'No answer from the server in 15 s.' };
+      return { kind: 'unreachable', reason: o.probe === 'ok' ? 'The request failed, the server is answering.' : 'No network, or the server is down.' };
+    }
+    const json = /json/i.test(o.contentType || '');
+    if (o.type === 'opaqueredirect' || o.redirected) return { kind: 'signed-out', reason: 'The sign-in session ended.' };
+    if (!json && (o.status === 200 || o.status === 401 || o.status === 403)) return { kind: 'signed-out', reason: 'The sign-in session ended.' };
+    if (!json && o.status >= 500) return { kind: 'unreachable', reason: `The server answered HTTP ${o.status}.` };
+    if (!json) return { kind: 'http', reason: `HTTP ${o.status}` };
+    return { kind: o.status >= 200 && o.status < 300 ? 'ok' : 'http', reason: o.status >= 200 && o.status < 300 ? '' : `HTTP ${o.status}` };
+  }
+
+  // Longest a first load may read "Checking\u2026". After that the page says it cannot reach the server.
+  const CHECKING_MAX_MS = 10 * 1000;
+  // The link problem to show, or null. link: what a failed fetch set ({kind, reason}); unknown: nothing has
+  // answered yet; waitedMs: time since the page started.
+  function linkProblem(link, unknown, waitedMs) {
+    if (link && (link.kind === 'signed-out' || link.kind === 'unreachable')) return { kind: link.kind, reason: link.reason || '', confirmed: true };
+    if (unknown && waitedMs >= CHECKING_MAX_MS) return { kind: 'unreachable', reason: 'No answer from the server yet.', confirmed: false };
+    return null;
+  }
+
   // ── Header status: the Joplin and Sync tiles (phone), the detailed line (desktop) and the popover ──
   // One state per part: ok (green), warn (amber: stale or retrying), bad (red: failed), wait (grey: not known yet).
   // A state always has its own glyph and words, never only a color. Unknown is wait, never bad.
@@ -470,6 +507,15 @@
   //  popover: [{title, state, glyph, lines}] the three parts, any error text last in its part
   function statusModel(o) {
     const d = o.data, st = o.sync, now = o.nowMs;
+    const lp = linkProblem(o.link, !d && !(d && d.connected), o.waitedMs || 0);
+    if (lp) {
+      const out = lp.kind === 'signed-out';
+      const state = out || lp.confirmed ? 'bad' : 'warn';
+      const label = out ? 'Signed out, tap to sign in' : "Can't reach server";
+      const joplin = { state, glyph: ST_GLYPH[state], label, title: out ? 'Signed out. Tap to sign in.' : `Can't reach server. ${lp.reason}` };
+      const popover = out ? [] : [{ title: 'Server', state, glyph: ST_GLYPH[state], lines: ["Can't reach server", `Reason: ${lp.reason}`], retry: true }];
+      return { tiles: { joplin, sync: null }, line: [{ part: 'joplin', state, glyph: ST_GLYPH[state], text: out ? 'Signed out \u00b7 tap to sign in' : `Can't reach server \u00b7 ${lp.reason}` }], popover, action: out ? 'signin' : 'retry' };
+    }
     const host = (d && d.joplin_host) || 'joplin';
     const cs = connStatus({ data: d, error: o.error, fmtClock: o.fmtClock });
     const j = cs.cls;
@@ -519,7 +565,7 @@
       if (ts.error) ll.push(`Error: ${ts.error}`);
       popover.push({ title: 'Lists', state: tsState, glyph: ST_GLYPH[tsState], lines: ll });
     }
-    return { tiles: { joplin, sync }, line, popover };
+    return { tiles: { joplin, sync }, line, popover, action: null };
   }
 
   // A new build is live: /api/version names a different commit than the page loaded with. An unreadable
@@ -1404,7 +1450,7 @@
     return { ok: true, settings: { interval_minutes: iv, nudge_enabled: form.nudge_enabled === true, min_gap_seconds: gap } };
   }
 
-  const api = { taskListsLine, taskListsCheck, calendarSheetModel, kanbanPassLines, KV_STALE_MS, notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, newVersionAvailable, VERSION_CHECK_MS, syncState, statusModel, ST_GLYPH, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS };
+  const api = { taskListsLine, taskListsCheck, calendarSheetModel, kanbanPassLines, KV_STALE_MS, notebookRows, subSummary, nbOpenState, setNbOpen, mergeCalendarLists, migratePrefs, createAutoRefresh, loadResult, connStatus, accessFrom, settingsRows, tapAllowed, TAP_GUARD_MS, menuPlace, MENU_GAP, quickDates, newVersionAvailable, VERSION_CHECK_MS, classifyFetch, linkProblem, CHECKING_MAX_MS, syncState, statusModel, ST_GLYPH, syncAge, syncAdvanced, syncNowStep, syncNowMessage, autoRefreshMs, SYNC_STALE_MS, SYNC_POLL_MS, SYNC_NOW_POLL_MS, SYNC_NOW_TIMEOUT_MS, scheduleModel, fmtMins, LONG_BLOCK_H, VIEWS, TASK_GROUPS, viewFromHash, taskGroup, DUE_GROUPS, dueGroup, searchTasks, tasksModel, sectionId, toggleClosed, closedList, subSectionId, subChips, nbSubgroups, pathCmp, lineKey, bulkRemaining, bulkButton, applyOwnerChange, ownerAction, pruneSelection, selectionPlan, checkOwnerName, applyBulkLocal, knownPeople, pickerGroups, nbOwners, browseNotebooks, searchNames, peopleList, sortNames, letterOf, jumpBar, similarOwners, toggleHidden, mergeTargets, mergeReady, bulkTargets, bulkPayload, ownerChips, ownerSummary, ownerLine, filterTasks, partition, boardPref, toggleBoardPref, phoneColumns, kpis, highestImpact, todayModel, kpiTarget, summaryLine, personHue, initials, reassignStep1, reassignTitle, AV_COUNT, boardColumns, firstWeek, clampWeek, dayKey, columnOf, COL_MIN_PX, COL_MAX_PX, COL_FLOOR_PX, RAIL_PX, boardTracks, trackTemplate, boardMode, actionsCollapsed, BOARD_NARROW_BELOW, boardKey, dueForColumn, appearance, glassOpacity, glassLevel, GLASS, GLASS_PHONE_BLUR_MAX, isHex, flatten, themeIdFor, contrast, readableText, failingPairs, THEME_PAIRS, AA, iso, parse, add, diffDays, monday, nextMonday, firstOfNextMonth, bucket, dueForBucket, esc, mdInline, ownerCounts, createQueue, kanbanRouting, kanbanRouteText, kanbanRemovals, KV_VIEWS, KV_FLAGS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
