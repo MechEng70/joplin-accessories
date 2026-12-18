@@ -62,6 +62,59 @@ Branch `redesign`. `./check.sh` is green (Python unittest 241 tests, 132 node te
   - **Secret check:** no tokens, keys, `.env`, `settings.json*`, `owner_changes.jsonl` or `done_snapshot.json` are tracked or in history; no key-shaped strings in tracked files; the corrected rsync list sends none of them. Only `.env.example` (empty values) is tracked.
 - "Assign all shown to..." shows disabled "Nothing to assign" when empty.
 
+## Deploy record (T40: Task Sync quiet period and write audit, dashboard v2.7.3, 2026-12-18)
+
+Task Sync and the dashboard (Settings > Task lists gets the new field); headless unchanged. `main` at `55cfb83`
+(branch `t40-quiet-period`, fast-forward), tag `v2.7.3`. Root `./check.sh` green on that commit (Task Sync 327 tests with
+15 new in `test_quiet_period.py`, dashboard 492 + 241 node, headless 25, recorder, Semgrep, Snyk 0 issues). Run with
+Jason; he ran the sudo backup.
+
+- **Why:** conflict copies rose to about 5 a day. A note made on the laptop (recorder or a Claude chat) synced up, Task
+  Sync injected tids within a minute, the laptop edited the note again before it pulled, and Joplin made a conflict copy:
+  e88cfc1d (made 13:28:14 EST, tids 13:28:49), 72c353be (made 13:29:11, tids 13:29:50, conflict 13:30:29), cb2e82ed (made
+  16:09:00, tids 16:09:35, conflict 16:10:05; the laptop version won and Task Sync then gave the same lines new tids,
+  yojznr then of6g4j). Desktop `sync.interval` was 1800 s; Jason is moving it to 5 minutes.
+- **What went live:** `quiet_minutes` (default 10, 0 to 120, 0 = off; no settings file on the server yet, so the default
+  applies): no source write to a note whose `updated_time` is younger. Held tid injections, ticks and edits land on the
+  first pass after; the 00 notes show them at once. A rewritten pending line stays listed as a new task. `sync.log` now
+  has `Source write <id> '<title>': <reasons>` for every source write and `Held source write <id> ...` for every held one.
+- **Investigation (2026-12-18, 19:30 to 19:50 UTC, 14:30 to 14:50 in `sync.log`, which is EST):** Task Sync wrote one
+  source note then (tid injection into "2026-12-18 - Rafael ...", 19:34:27). The other source notes (Tasks, GEBS 506E:
+  tasks, HomeLab Tasks, Joplin wrap-up, Guilhem, OrthoPreserve, Equity Status, 2027 Italy Visit, Rafael, DenoGuard Call
+  Debrief) were written by the dashboard from Jason's clicks: 15 due changes and 4 done, matched to the second in its
+  log and `task_changes.jsonl`; every one changed its line. Task Sync only swept them. The 19:48:23 UTC changes to
+  medara Meeting Notes, medara Intro Call Prep and DenoGuard Intro Call Prep were notebook moves made by a Claude chat on
+  the laptop through the desktop Web Clipper API (POST /folders, then PUT on five notes), not drags; two of the three
+  bodies were unchanged (`parent_id` only). Not explained by any log: e88cfc1d at 19:35:53 UTC and c52931c1 at 19:36:20
+  UTC were changed on the server between passes with no Task Sync or dashboard line. The new `Source write` lines will
+  show the writer next time.
+- **Order (DEPLOY.md "Backup order"):** rsync (10 code and test files), `:prev` tagged for both, both images built and
+  import-checked, dashboard settings copied, `docker stop -t 120 joplin-task-sync` (exited 21:45 UTC), then Jason:
+  `docker stop joplin`, sudo backup, `docker start joplin` (healthy). Dry run with Task Sync stopped
+  (`~/task-sync-dryrun-20261218-2200.txt` on the server): sweep 0 notes, nothing to write, hold, delete, hide, reopen or
+  retry; 39 lines re-matched in memory (T38), none written; no `token=` in it. Then `run-joplin-dashboard.sh`, then
+  `run-joplin-task-sync.sh`.
+- **Live:** `joplin-dashboard:local` = `6392e62d2f54` (v2.7.3 · 55cfb83, healthy, `/api/version` and `/api/summary` 200
+  on localhost and dash.glithero.icu, the new field is in the page). `joplin-task-sync:local` = `35948a96df82`, started
+  22:03:30 UTC, healthy.
+- **Passes watched:** 22:03:30 UTC (timer) and 22:08:30 UTC (timer): `Sweep: 0`, nothing written, `ok`; state has
+  `held_notes: {}` and no `tid_pending` task. No note change came in while watching, so no `Source write` line yet.
+- **Rollback images:** `joplin-task-sync:prev` = `81052e3af85c`, `joplin-dashboard:prev` = `2988a4bea7a5`. Untagged by
+  this deploy and no longer rollback targets: `7477aa1ca1fb` (Task Sync before T37) and `43c2f0810947` (dashboard
+  before v2.7.2): `docker rmi` them with the 2026-12-30 clean-up.
+- **Backups:** `~/Backups/joplin-20261218-pre-t40.tgz` (mode 600, 103,123,855 bytes: `joplin-shared`,
+  `joplin-dashboard`, `joplin-task-sync`, `joplin-headless`, `deploy`), `/srv/appdata/joplin-dashboard.bak-20261218-pre-v2.7.3`,
+  `~/task-sync-dryrun-20261218-2200.txt`. Remove on or after 2027-01-01, with both `:prev` images.
+- **Rollback:** dashboard: `docker tag joplin-dashboard:prev joplin-dashboard:local`, `run-joplin-dashboard.sh` (the new
+  `quiet_minutes` key in the settings file is ignored by the old code). Task Sync: `docker stop -t 120 joplin-task-sync`;
+  `docker tag joplin-task-sync:prev joplin-task-sync:local`; `run-joplin-task-sync.sh`. The old image ignores `held_notes`
+  and `tid_pending`; a task still pending is then matched by text in memory every pass and its marker is written only with
+  the note's next real change (the T38 behaviour). Restore `state.json` from the tgz only if state looks wrong.
+- **Still to do (Jason):** set desktop Joplin's sync interval to 5 minutes. Device test: on the laptop add a task line
+  to a note; within a minute or two it shows on the 00 list with no tid in the note; about 10 minutes after your last
+  edit to that note the tid appears in the note, and `sync.log` shows `Held source write <id>` then
+  `Source write <id> '<title>': tid injection [...]`. Watch for new conflict copies over the next few days.
+
 ## Deploy record (T39: Joplin token out of the logs, rotated, 2026-12-16)
 
 Server config only; no code or image change. Found during the T37 deploy: headless Joplin's API server logs every request
