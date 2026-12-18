@@ -117,13 +117,15 @@ class SettingsEndpointTests(SharedCase):
     def test_defaults_when_no_file(self):
         self.login()
         d = self.c.get("/api/task-sync/lists").get_json()
-        self.assertEqual(d["settings"], {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 30})
-        self.assertEqual(d["bounds"], {"interval_minutes": [1, 60], "min_gap_seconds": [10, 600]})
+        self.assertEqual(d["settings"], {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 30,
+                                         "quiet_minutes": 10})
+        self.assertEqual(d["bounds"], {"interval_minutes": [1, 60], "min_gap_seconds": [10, 600],
+                                       "quiet_minutes": [0, 120]})
         self.assertEqual((d["problems"], d["last"], d["pending"], d["shared"]), ([], None, False, True))
 
     def test_round_trip_and_the_file_task_sync_reads(self):
         self.login()
-        want = {"interval_minutes": 12, "nudge_enabled": False, "min_gap_seconds": 90}
+        want = {"interval_minutes": 12, "nudge_enabled": False, "min_gap_seconds": 90, "quiet_minutes": 0}
         r = self.post("/api/task-sync/lists", **want)
         self.assertEqual((r.status_code, r.get_json()["settings"]), (200, want))
         self.assertEqual(self.c.get("/api/task-sync/lists").get_json()["settings"], want)
@@ -134,7 +136,7 @@ class SettingsEndpointTests(SharedCase):
         self.login()
         for bad in ({"interval_minutes": 0}, {"interval_minutes": 61}, {"interval_minutes": "5"},
                     {"interval_minutes": True}, {"min_gap_seconds": 9}, {"min_gap_seconds": 601},
-                    {"nudge_enabled": "yes"}):
+                    {"nudge_enabled": "yes"}, {"quiet_minutes": 121}, {"quiet_minutes": -1}):
             r = self.post("/api/task-sync/lists", **{**{"interval_minutes": 5}, **bad})
             self.assertEqual(r.status_code, 400, bad)
         self.assertFalse(self.settings.exists())
@@ -142,14 +144,16 @@ class SettingsEndpointTests(SharedCase):
     def test_unknown_keys_are_dropped(self):
         self.login()
         r = self.post("/api/task-sync/lists", interval_minutes=7, evil="x")
-        self.assertEqual(sorted(r.get_json()["settings"]), ["interval_minutes", "min_gap_seconds", "nudge_enabled"])
+        self.assertEqual(sorted(r.get_json()["settings"]), ["interval_minutes", "min_gap_seconds", "nudge_enabled",
+                                                              "quiet_minutes"])
         self.assertNotIn("evil", self.settings.read_text())
 
     def test_bad_saved_file_is_shown_with_the_problems(self):
         self.login()
         self.settings.write_text(json.dumps({"interval_minutes": 500, "min_gap_seconds": 60}))
         d = self.c.get("/api/task-sync/lists").get_json()
-        self.assertEqual(d["settings"], {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 60})
+        self.assertEqual(d["settings"], {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 60,
+                                         "quiet_minutes": 10})
         self.assertEqual(len(d["problems"]), 1)
 
     def test_no_shared_folder(self):

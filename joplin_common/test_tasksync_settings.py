@@ -8,7 +8,7 @@ from pathlib import Path
 
 from joplin_common import tasksync_settings as t
 
-D = {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 30}
+D = {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 30, "quiet_minutes": 10}
 
 
 class ParseTests(unittest.TestCase):
@@ -19,15 +19,18 @@ class ParseTests(unittest.TestCase):
     def test_valid_values_are_kept_including_the_bounds(self):
         for iv in (1, 60):
             for gap in (10, 600):
-                s, p = t.parse_settings({"interval_minutes": iv, "nudge_enabled": False, "min_gap_seconds": gap})
-                self.assertEqual((s, p), ({"interval_minutes": iv, "nudge_enabled": False, "min_gap_seconds": gap}, []))
+                for quiet in (0, 120):
+                    raw = {"interval_minutes": iv, "nudge_enabled": False, "min_gap_seconds": gap,
+                           "quiet_minutes": quiet}
+                    self.assertEqual(t.parse_settings(raw), (raw, []))
 
     def test_each_invalid_value_falls_back_alone_and_is_reported(self):
         for key, bad in (("interval_minutes", 0), ("interval_minutes", 61), ("interval_minutes", -3),
                          ("interval_minutes", "5"), ("interval_minutes", 2.5), ("interval_minutes", True),
                          ("interval_minutes", None), ("min_gap_seconds", 9), ("min_gap_seconds", 601),
                          ("min_gap_seconds", "30"), ("nudge_enabled", "true"), ("nudge_enabled", 1),
-                         ("nudge_enabled", None)):
+                         ("nudge_enabled", None), ("quiet_minutes", -1), ("quiet_minutes", 121),
+                         ("quiet_minutes", "10"), ("quiet_minutes", 2.5), ("quiet_minutes", False)):
             other = "min_gap_seconds" if key != "min_gap_seconds" else "interval_minutes"
             s, p = t.parse_settings({key: bad, other: 20})
             self.assertEqual(s[key], D[key], (key, bad))
@@ -40,6 +43,9 @@ class ParseTests(unittest.TestCase):
             s, p = t.parse_settings(raw)
             self.assertEqual(s, D)
             self.assertEqual(len(p), 1)
+
+    def test_quiet_minutes_zero_means_off_and_is_valid(self):
+        self.assertEqual(t.parse_settings({"quiet_minutes": 0}), ({**D, "quiet_minutes": 0}, []))
 
     def test_unknown_keys_are_ignored(self):
         self.assertEqual(t.parse_settings({"other": 1}), (D, []))
@@ -72,14 +78,16 @@ class FileTests(unittest.TestCase):
 
     def test_save_is_atomic_mode_640_and_reads_back(self):
         out = t.save_settings(self.f, {"interval_minutes": 15, "nudge_enabled": False})
-        self.assertEqual(out, {"interval_minutes": 15, "nudge_enabled": False, "min_gap_seconds": 30})
+        self.assertEqual(out, {"interval_minutes": 15, "nudge_enabled": False, "min_gap_seconds": 30,
+                               "quiet_minutes": 10})
         self.assertEqual(t.load_settings(self.f), (out, []))
         self.assertEqual(stat.S_IMODE(self.f.stat().st_mode), 0o640)
         self.assertEqual([p.name for p in self.dir.iterdir()], [self.f.name])   # no temp file left
 
     def test_save_refuses_bad_values_and_keeps_the_old_file(self):
         t.save_settings(self.f, {"interval_minutes": 15})
-        for bad in ({"interval_minutes": 0}, {"min_gap_seconds": 5}, {"nudge_enabled": "no"}, [], "x", None):
+        for bad in ({"interval_minutes": 0}, {"min_gap_seconds": 5}, {"nudge_enabled": "no"}, {"quiet_minutes": 121},
+                    [], "x", None):
             with self.assertRaises(ValueError, msg=bad):
                 t.save_settings(self.f, bad)
         self.assertEqual(t.load_settings(self.f)[0]["interval_minutes"], 15)

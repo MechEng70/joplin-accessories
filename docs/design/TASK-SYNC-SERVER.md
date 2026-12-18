@@ -134,6 +134,30 @@ reads back), so our own writes do not cause a repeat sweep; a failed write is sw
 times: the first pass sweeps every note once, which the T34 rules make safe (no old completed task reopened, no date
 cleared). `--reset` clears the times.
 
+### Quiet period for source notes, and the write audit (T40, 2026-12-18)
+
+Conflict copies rose to about 5 a day. A note made on the laptop (recorder or a Claude chat) synced up, Task Sync
+injected tids within a minute, the laptop edited the note again before it pulled that write (desktop sync interval was
+30 minutes), and Joplin made a conflict copy (cb2e82ed, 72c353be, e88cfc1d on 2026-12-18).
+
+- **Quiet period.** `quiet_minutes` in `/shared/tasksync-settings.json` (0 to 120, default 10, 0 = off; Settings > Task
+  lists). Task Sync never writes a source note whose `updated_time` is younger than that, whoever made the edit (the
+  laptop, the dashboard, Task Sync itself). `write_body` returns False and the write is held: the body stays in memory
+  for the pass, the note goes into `state["held_notes"]` and is read again every pass, even with an unchanged time,
+  until the write lands. The 00 notes are not gated.
+- **Tid injection held.** New lines get tids in memory and show on the 00 notes at once; their records carry
+  `tid_pending`. Each pass matches the untagged lines by text (the T38 recovery). The first pass after the quiet period
+  writes the markers once; Phase 5 clears `tid_pending` when the marker is in the note. A pending tid whose line no
+  longer matches (rewritten or removed) is dropped from state, never marked completed; a rewritten line gets a tid of
+  its own, so an unticked line is never hidden. A marker the editor strips after it landed is never written back.
+- **Tick or edit from a view held.** A completion keeps `done_pending` (the task stays off the lists) and the T34 retry
+  ticks the line after the quiet period. A text, owner or due edit (list edit, kanban or weekly drag) shows on the
+  lists; its base, `kanban_columns`, `calendar_columns` and `card_due` are not advanced, so the next pass sees the same
+  edit and writes it once the note is quiet.
+- **Audit.** Every source write is logged as `Source write <note id> '<title>': <reasons>` (`tid injection [tids]`,
+  `completion [tid] from <view>`, `completion retry [tid]`, `edit [tid] from <views>`), each held write as `Held source
+  write <note id> ...` with the note's age, a failed write with its reasons. The dry run lists both.
+
 ### Weekly board Later column (T35, 2026-12-16)
 
 No Due Date holds only tasks with no usable date. Dated tasks past the last day column go to `Later`, after it, soonest

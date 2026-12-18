@@ -3,11 +3,14 @@ Shared by Task Sync (reads them every loop) and the dashboard (Settings > Task l
 
 Settings file (server: /shared/tasksync-settings.json):
 
-    {"interval_minutes": 5, "nudge_enabled": true, "min_gap_seconds": 30}
+    {"interval_minutes": 5, "nudge_enabled": true, "min_gap_seconds": 30, "quiet_minutes": 10}
 
 - interval_minutes: a pass at least this often (1 to 60, default 5).
 - nudge_enabled: act on the trigger file (default true).
 - min_gap_seconds: least pause between a pass and a nudged pass (10 to 600, default 30).
+- quiet_minutes: Task Sync never writes a source note edited less than this long ago (0 to 120,
+  default 10; 0 turns the check off). Its writes wait for a later pass. Stops conflict copies
+  when the laptop edits a note again before it pulls Task Sync's write (T40).
 
 A missing file, a missing key or an invalid value falls back to the default for that key.
 `problems` says what was replaced, so the caller can log it. Nothing here raises on bad input.
@@ -22,8 +25,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-DEFAULTS = {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 30}
-BOUNDS = {"interval_minutes": (1, 60), "min_gap_seconds": (10, 600)}
+DEFAULTS = {"interval_minutes": 5, "nudge_enabled": True, "min_gap_seconds": 30, "quiet_minutes": 10}
+BOUNDS = {"interval_minutes": (1, 60), "min_gap_seconds": (10, 600), "quiet_minutes": (0, 120)}
 MAX_FILE_BYTES = 16 * 1024
 LAST_REASONS = ("timer", "nudge", "manual")
 

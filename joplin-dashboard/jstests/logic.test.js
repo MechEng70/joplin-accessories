@@ -2271,11 +2271,14 @@ test('task lists line: updated, failed, nothing yet', () => {
 });
 
 test('task lists form check: bounds, whole numbers, trimmed text', () => {
-  const b = { interval_minutes: [1, 60], min_gap_seconds: [10, 600] };
-  const form = (o) => ({ interval_minutes: '5', nudge_enabled: true, min_gap_seconds: '30', ...o });
-  assert.deepEqual(L.taskListsCheck(form({}), b), { ok: true, settings: { interval_minutes: 5, nudge_enabled: true, min_gap_seconds: 30 } });
-  assert.deepEqual(L.taskListsCheck(form({ interval_minutes: ' 60 ', min_gap_seconds: '10', nudge_enabled: false }), b).settings,
-    { interval_minutes: 60, nudge_enabled: false, min_gap_seconds: 10 });
+  const b = { interval_minutes: [1, 60], min_gap_seconds: [10, 600], quiet_minutes: [0, 120] };
+  const form = (o) => ({ interval_minutes: '5', nudge_enabled: true, min_gap_seconds: '30', quiet_minutes: '10', ...o });
+  assert.deepEqual(L.taskListsCheck(form({}), b), { ok: true, settings: { interval_minutes: 5, nudge_enabled: true, min_gap_seconds: 30, quiet_minutes: 10 } });
+  assert.deepEqual(L.taskListsCheck(form({ interval_minutes: ' 60 ', min_gap_seconds: '10', nudge_enabled: false, quiet_minutes: '0' }), b).settings,
+    { interval_minutes: 60, nudge_enabled: false, min_gap_seconds: 10, quiet_minutes: 0 });
+  for (const bad of [{ quiet_minutes: '-1' }, { quiet_minutes: '121' }, { quiet_minutes: '' }, { quiet_minutes: '2.5' }]) {
+    assert.match(L.taskListsCheck(form(bad), b).error, /Leave-alone/);
+  }
   for (const bad of [{ interval_minutes: '0' }, { interval_minutes: '61' }, { interval_minutes: '' }, { interval_minutes: '2.5' }, { interval_minutes: 'abc' }, { interval_minutes: '-1' }]) {
     const r = L.taskListsCheck(form(bad), b);
     assert.equal(r.ok, false, JSON.stringify(bad));

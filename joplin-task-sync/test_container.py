@@ -154,6 +154,8 @@ class PassCase(unittest.TestCase):
         jts.STATUS_FILE = d / "shared" / "task-sync-status.json"
         (d / "shared").mkdir()
         jts.CONFIG_FILE.write_text(json.dumps({"excluded_notebooks": []}))
+        # Notes here are made "now": no quiet period unless a test asks for one (T40).
+        (d / "tasksync-settings.json").write_text(json.dumps({"quiet_minutes": 0}))
         self.j = FakeJoplin()
         self.j.add("Note", "- [ ] Do it (Owner: Jason)\n")
         self.args = SimpleNamespace(dry_run=False, reset=False, full_reset=False, note_id=None)

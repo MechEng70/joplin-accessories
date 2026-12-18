@@ -43,6 +43,8 @@ class ViewsCase(unittest.TestCase):
         jts.CONFLICTS_FILE = d / "conflicts.log"
         jts.VIEWS_FILE = d / "task-sync-views.json"
         jts.CONFIG_FILE.write_text(json.dumps({"excluded_notebooks": ["Personal"]}))
+        # Notes here are made "now": no quiet period unless a test asks for one (T40).
+        (d / "tasksync-settings.json").write_text(json.dumps({"quiet_minutes": 0}))
 
         j = self.j = FakeJoplin()
         j.notebooks.clear()

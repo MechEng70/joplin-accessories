@@ -99,7 +99,8 @@ Environment:
   TASK_SYNC_DATA         state, config, logs, backups (default ~/.local/share/joplin-task-sync)
   TASK_SYNC_VIEWS_FILE   views config (default TASK_SYNC_DATA/task-sync-views.json)
   TASK_SYNC_STATUS_FILE  last-run status (default TASK_SYNC_DATA/task-sync-status.json)
-  TASK_SYNC_SETTINGS_FILE   --loop timing: interval_minutes, nudge_enabled, min_gap_seconds
+  TASK_SYNC_SETTINGS_FILE   --loop timing: interval_minutes, nudge_enabled, min_gap_seconds;
+                            every pass: quiet_minutes (no source write to a note edited sooner)
                             (default TASK_SYNC_DATA/tasksync-settings.json; server /shared/...)
   TASK_SYNC_TRIGGER_FILE    --loop nudge: a pass now when this file exists (default TASK_SYNC_DATA/tasksync-now)
   TASK_SYNC_LAST_FILE       --loop: what the last pass was and why (default TASK_SYNC_DATA/last-tasksync.json)
@@ -1527,7 +1528,8 @@ def backup_state_files(keep: int = BACKUP_KEEP) -> Optional[Path]:
 def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
                 managed: set, conflicts: list[dict], deletes: Optional[list[dict]] = None,
                 gone: Optional[list[dict]] = None, warning: Optional[str] = None,
-                reopened: Optional[list[str]] = None, retried: Optional[list[str]] = None) -> str:
+                reopened: Optional[list[str]] = None, retried: Optional[list[str]] = None,
+                reasons: Optional[dict] = None, held: Optional[dict] = None) -> str:
     """Human-readable list of the writes a run would make."""
     out = ["", "=== DRY RUN: planned writes (nothing was written) ==="]
     sources   = [n for n in planned if n not in managed]
@@ -1545,8 +1547,13 @@ def format_plan(planned: list[str], baseline: dict, bodies: dict, titles: dict,
 
     out.append(f"Source notes to write: {len(sources)}")
     for nid in sources:
-        out.append(f"  '{titles.get(nid, '?')}' ({nid[:8]})")
+        why = "; ".join((reasons or {}).get(nid) or [])
+        out.append(f"  '{titles.get(nid, '?')}' ({nid[:8]}){': ' + why if why else ''}")
         out += diff(nid, 200)
+    held = held or {}
+    out.append(f"Source notes held (edited within the quiet period, written by a later pass): {len(held)}")
+    for nid, why in sorted(held.items()):
+        out.append(f"  '{titles.get(nid, '?')}' ({nid[:8]}): {'; '.join(why)}")
     out.append(f"Generated notes to write: {len(generated)}")
     for nid in generated:
         label = titles.get(nid) or ("(new note)" if baseline.get(nid) is None else "?")
@@ -1589,10 +1596,11 @@ ROLLUP_REASON = "edit in a roll-up copy: not applied (edit it in the home list o
 
 
 def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = None,
-             dry_run: bool = False) -> dict:
+             dry_run: bool = False, quiet_minutes: int = 0, now_ms: Optional[int] = None) -> dict:
     """
     One sync pass. Returns a summary:
       {"planned": [note ids], "source_writes": [note ids], "failed": [note ids],
+       "held": {note id: [reasons]},
        "conflicts": [dict], "deleted": [dict], "rollup_rejected": int,
        "migration": bool, "views_migrated": bool, "plan": str}
     With dry_run nothing is written to Joplin, the conflicts log, the views file or bases.
@@ -1601,8 +1609,17 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     follow the views config: home = nearest selected notebook at or above the task's
     notebook; roll-up copies in selected ancestors with include_subnotebooks. Text,
     owner and due edits count only from the home copies; completion from any copy.
+
+    Quiet period (T40): a source note whose updated_time is less than quiet_minutes old is
+    never written. Its writes (tid injection, a tick from a view, an edit from a view) are
+    held and done by the first pass after the note goes quiet; the 00 notes show the change
+    at once. Stops Joplin conflict copies when the laptop edits a note again before it has
+    pulled Task Sync's write. 0 turns the check off. now_ms: the clock (tests).
     """
     now_iso   = datetime.now(timezone.utc).isoformat()
+    if now_ms is None:
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    quiet_ms = max(0, int(quiet_minutes or 0)) * 60_000
     now_str   = datetime.now().strftime("%Y-%m-%d %H:%M")
     now_local = datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -1648,6 +1665,10 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         return out
 
     unreadable: set[str] = set()
+    note_upd:      dict[str, int] = {}   # note id -> updated_time as read this pass (quiet check)
+    reasons:       dict[str, list] = {}  # source note id -> why it is written this pass
+    held:          dict[str, list] = {}  # source note id -> writes held for the quiet period
+    held_edits:    set[str] = set()      # tids whose list edit waits: base not advanced
     seen_times:    dict[str, int] = {}   # note id -> updated_time it was swept at
     written_times: dict[str, int] = {}   # note id -> updated_time after our own write
 
@@ -1668,14 +1689,27 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             titles.setdefault(nid, note.get("title", ""))
             if note.get("parent_id") is not None:
                 note_parent[nid] = note["parent_id"]
+            if isinstance(note.get("updated_time"), int):
+                note_upd.setdefault(nid, note["updated_time"])
         return body_cache[nid]
 
-    def write_body(nid: str, body: str) -> None:
+    def age_min(nid: str) -> Optional[float]:
+        t = note_upd.get(nid)
+        return None if t is None else (now_ms - t) / 60_000
+
+    def is_young(nid: str) -> bool:
+        """Edited (by anyone, Task Sync included) less than the quiet period ago."""
+        return quiet_ms > 0 and isinstance(note_upd.get(nid), int) and now_ms - note_upd[nid] < quiet_ms
+
+    def write_body(nid: str, body: str, reason: Optional[str] = None) -> bool:
+        """Queue a write for Phase 5. False when it is not queued: a source note in its quiet
+        period (held: the body is kept in memory for this pass, the write is done by a later
+        pass) or the migration pass. True when queued, or when there is nothing to write."""
         if migrating and nid not in managed_ids():
             # Kept in memory (restored tids still count this run), never written.
             body_cache[nid] = body
             log.info(f"  Migration: not writing source note '{titles.get(nid, nid)}'.")
-            return
+            return False
         # Skip the write when it would not change the note. Rewriting an
         # unchanged note bumps its revision and makes every client re-sync it.
         if nid not in baseline:
@@ -1683,15 +1717,27 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                 note = client.get_note(nid)
                 baseline[nid] = note["body"]
                 titles.setdefault(nid, note.get("title", ""))
+                if isinstance(note.get("updated_time"), int):
+                    note_upd.setdefault(nid, note["updated_time"])
             except JoplinUnreachable:
                 raise
             except Exception:
                 baseline[nid] = None
+        managed = nid in managed_ids()
         body_cache[nid] = body
-        if _same_content(baseline.get(nid), body, loose=nid in managed_ids()):
+        if _same_content(baseline.get(nid), body, loose=managed):
             dirty.discard(nid)
-        else:
-            dirty.add(nid)
+            reasons.pop(nid, None)
+            held.pop(nid, None)
+            return True
+        if not managed and is_young(nid):
+            dirty.discard(nid)
+            held.setdefault(nid, []).append(reason or "unspecified")
+            return False
+        dirty.add(nid)
+        if not managed:
+            reasons.setdefault(nid, []).append(reason or "unspecified")
+        return True
 
     def add_conflict(tid: str, src_text: str, list_text: str,
                      origins: list[str], reason: str, extra: Optional[dict] = None) -> None:
@@ -1796,9 +1842,11 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             return
         new_src, changed = mark_checked_in_body(src_body, tid, ref_text(tid) or rec["text"])
         if changed:
-            write_body(src_nid, new_src)
             rec["done_pending"] = True      # cleared in Phase 5 once the write lands
-            log.info(f"  Propagated completion to source note for [{tid}].")
+            if write_body(src_nid, new_src, f"completion [{tid}] from {view}"):
+                log.info(f"  Propagated completion to source note for [{tid}].")
+            else:
+                log.info(f"  Completion of [{tid}] held: the source note is in its quiet period.")
         else:
             line = next((t for t in parse_tasks(src_body) if t["tid"] == tid), None)
             if line is not None and line["checked"]:
@@ -1877,6 +1925,14 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
     carry_done = set(state.pop("carry_completed", None) or [])
     reopened: list[str] = []
 
+    # Source notes with writes held by the quiet period (T40): read again every pass, even when
+    # their updated_time has not changed, until the write lands.
+    hold_notes = set(state.get("held_notes") or {})
+    hold_notes |= {r.get("source_note_id") for r in state["tasks"].values()
+                   if r.get("tid_pending") and not r.get("source_gone")}
+    hold_notes.discard(None)
+    pending_drop: list[str] = []
+
     saved_times = state.get("note_times")
     if target_note_id:
         raw_notes = [client.get_note(target_note_id)]
@@ -1890,6 +1946,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         changed = [nid for nid, t in live_times.items()
                    if nid not in skip and saved_times.get(nid) != t]
         changed += [nid for nid in returned if nid not in changed]
+        changed += [nid for nid in sorted(hold_notes) if nid in live_times and nid not in changed]
         if len(changed) > SWEEP_FETCH_ALL:
             want = set(changed)
             raw_notes = [n for n in client.get_all_notes() if n["id"] in want]
@@ -1917,7 +1974,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             log.info("First pass with per-note sweep times: sweeping every note.")
         raw_notes = client.get_all_notes(since_ms=since_ms)
         swept = {n["id"] for n in raw_notes}
-        for nid in returned:          # a restore need not change updated_time
+        for nid in returned + sorted(hold_notes - set(returned)):
+            # a restore need not change updated_time; a held note must be read again
             if nid not in swept:
                 try:
                     raw_notes.append(client.get_note(nid))
@@ -1946,15 +2004,28 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         recovered.discard(nid)      # the listing's body is fresh: recover its markers again
         titles[nid] = title
         note_parent[nid] = nb_id
+        if isinstance(note.get("updated_time"), int):
+            note_upd[nid] = note["updated_time"]
 
-        # Put back tids the editor dropped, then mint tids only for lines
-        # that are really new (a source write, so not during migration)
+        # Put back tids the editor dropped (pending ones included: matched by text), then mint
+        # tids only for lines that are really new (a source write, so not during migration).
+        # Markers are written only for new or pending tids; a marker the editor dropped from a
+        # task whose tid already reached the note is never written back on its own.
         ensure_recovered(nid)
         if not migrating:
-            new_body, modified = inject_tids(body_cache[nid], existing_tids)
-            if modified:
-                write_body(nid, new_body)
-                log.info(f"Injected task IDs into '{title}'.")
+            new_body, _ = inject_tids(body_cache[nid], existing_tids)
+            in_joplin = {t["tid"] for t in parse_tasks(baseline.get(nid) or "") if t["tid"]}
+            to_write = [t["tid"] for t in parse_tasks(new_body)
+                        if t["tid"] and t["tid"] not in in_joplin
+                        and (t["tid"] not in state["tasks"] or state["tasks"][t["tid"]].get("tid_pending"))]
+            if to_write:
+                if write_body(nid, new_body, f"tid injection [{', '.join(to_write)}]"):
+                    log.info(f"Injected task IDs into '{title}'.")
+                else:
+                    log.info(f"Task IDs for '{title}' held: edited {age_min(nid):.0f} min ago "
+                             f"(quiet period {quiet_ms // 60_000} min). Lists show the tasks now.")
+            else:
+                body_cache[nid] = new_body
 
         sub_path = get_sub_path(nb_id, root_id, nb_map)
 
@@ -1976,6 +2047,10 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
                     "text":              task["text"],
                     "completed":         task["checked"] or carried,
                     "src_checked":       task["checked"],
+                    # Its marker is not in the note yet (cleared in Phase 5 when it lands). Until
+                    # then the line is matched by text; if it no longer matches, this record is
+                    # dropped and the line gets a tid of its own.
+                    "tid_pending":       True,
                 }
                 if task["checked"]:
                     log.info(f"  Skipping already-completed [{tid}]: {task['text'][:60]}")
@@ -2012,9 +2087,19 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         note_tids = {t["tid"] for t in parse_tasks(body_cache[nid]) if t["tid"]}
         for tid, rec in state["tasks"].items():
             if rec.get("source_note_id") == nid and tid not in note_tids:
-                if not rec.get("completed"):
+                if rec.get("tid_pending"):
+                    # Never written to the note, and its line no longer matches (rewritten or
+                    # removed): drop the tid. A rewritten line got its own tid above.
+                    pending_drop.append(tid)
+                    log.info(f"  Pending task [{tid}] matches no line in '{title}' now: dropped "
+                             f"(a rewritten line is tracked as a new task).")
+                elif not rec.get("completed"):
                     log.info(f"  Task [{tid}] removed from source note. Marking completed.")
                     rec["completed"] = True
+
+    for tid in pending_drop:
+        state["tasks"].pop(tid, None)
+    pending_drop.clear()
 
     # Hide the tasks of source notes that are no longer live, within the safety cap.
     if live is not None:
@@ -2069,9 +2154,11 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             continue
         new_body, changed = mark_checked_in_body(body, tid)
         if changed:
-            write_body(nid, new_body)
-            retried.append(tid)
-            log.info(f"  Completion of [{tid}] not in the source note yet: ticking it again.")
+            if write_body(nid, new_body, f"completion retry [{tid}]"):
+                retried.append(tid)
+                log.info(f"  Completion of [{tid}] not in the source note yet: ticking it again.")
+            else:
+                log.info(f"  Completion of [{tid}] still held: the source note is in its quiet period.")
 
     # -----------------------------------------------------------------------
     # Phase 2: Read every generated note, per notebook. Checks and Done columns
@@ -2231,6 +2318,10 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             rec["source_notebook_id"] = note_parent[src_nid]   # note moved since the sweep
 
         task_map = {t["tid"]: t for t in parse_tasks(src_body) if t["tid"]}
+        if tid not in task_map and rec.get("tid_pending"):
+            pending_drop.append(tid)
+            log.info(f"Pending task [{tid}] matches no line in its source note now: dropped.")
+            continue
         if tid not in task_map:
             log.info(f"Task [{tid}] no longer in source note. Marking completed.")
             rec["completed"] = True
@@ -2274,12 +2365,21 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             final = canonical_meta(strip_rollup_suffix(final).strip())
             new_src, changed = update_task_line_in_body(src_body, tid, final, False)
             if changed:
-                write_body(src_nid, new_src)
-                log.info(f"  Task [{tid}] edited in {', '.join(origins)}: source note "
-                         f"updated: '{final[:60]}'")
+                if write_body(src_nid, new_src, f"edit [{tid}] from {', '.join(origins)}"):
+                    log.info(f"  Task [{tid}] edited in {', '.join(origins)}: source note "
+                             f"updated: '{final[:60]}'")
+                else:
+                    # The lists show the edit now; the base stays, so the next pass sees the
+                    # same edit and writes it once the note is quiet.
+                    held_edits.add(tid)
+                    log.info(f"  Task [{tid}] edited in {', '.join(origins)}: held, the source "
+                             f"note is in its quiet period: '{final[:60]}'")
         elif outcome == "conflict":
             add_conflict(tid, src, cand, origins, "both changed: source wins")
         rec["text"] = final
+
+    for tid in pending_drop:
+        state["tasks"].pop(tid, None)
 
     # -----------------------------------------------------------------------
     # Phase 4: Rebuild the generated notes of every selected notebook from
@@ -2420,13 +2520,19 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         "reopened":        reopened,
         "swept":           sorted(seen_times),
         "retried":         retried,
+        "held":            {nid: list(r) for nid, r in sorted(held.items())},
         "plan":            "",
     }
+    for nid, why in sorted(held.items()):
+        age = age_min(nid)
+        log.info(f"Held source write {nid} '{titles.get(nid, '?')}': {'; '.join(why)} (edited "
+                 f"{age:.0f} min ago, quiet period {quiet_ms // 60_000} min).")
 
     if dry_run:
         summary["plan"] = format_plan(planned, baseline, body_cache, titles, managed,
                                       conflicts, deletes, gone_list, warning,
-                                      reopened=reopened, retried=retried)
+                                      reopened=reopened, retried=retried,
+                                      reasons=reasons, held=held)
         log.info(f"DRY RUN: {len(planned)} note(s) would be written, {len(deletes)} "
                  f"deleted, {len(conflicts)} conflict(s) would be logged, "
                  f"{len(gone_list)} task(s) hidden.")
@@ -2447,8 +2553,12 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
             raise
         except Exception as e:
             failed.add(nid)
-            log.error(f"Failed to write note {nid}: {e}")
+            why = f" ({'; '.join(reasons[nid])})" if nid in reasons else ""
+            log.error(f"Failed to write note {nid}{why}: {e}")
             continue
+        if nid not in managed:
+            log.info(f"Source write {nid} '{titles.get(nid, '?')}': "
+                     f"{'; '.join(reasons.get(nid) or ['unspecified'])}")
         if t is None and nid not in managed:
             try:
                 t = client.get_note(nid).get("updated_time")
@@ -2481,11 +2591,16 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         if gone and d["map_key"] and state.get(d["map_key"], {}).get(d["notebook_id"]) == d["note_id"]:
             del state[d["map_key"]][d["notebook_id"]]
 
+    landed = {nid: body_cache[nid] for nid in planned if nid not in failed}
     for tid, rec in state["tasks"].items():
         if rec.get("done_pending") and rec["source_note_id"] in planned \
                 and rec["source_note_id"] not in failed:
             rec.pop("done_pending", None)          # the tick is in the source note now
             rec["src_checked"] = True
+        if rec.get("tid_pending"):
+            in_note = landed.get(rec["source_note_id"], baseline.get(rec["source_note_id"]))
+            if in_note is not None and f"tid:{tid}" in in_note:
+                rec.pop("tid_pending", None)       # the marker is in the note now
         if rec.get("completed"):
             rec.pop("base", None)
             continue
@@ -2497,6 +2612,8 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         if touched & failed:
             log.warning(f"  Base for [{tid}] not advanced: a write failed.")
             continue
+        if tid in held_edits:
+            continue                               # the edit waits for the quiet period
         rec["base"]             = rec["text"]
         rec["kanban_columns"]   = p["kanban"]
         rec["calendar_columns"] = p["calendar"]
@@ -2505,6 +2622,7 @@ def run_sync(client: JoplinClient, state: dict, target_note_id: Optional[str] = 
         rec["shown_in"]         = p["shown"]
 
     state["base_version"] = BASE_VERSION
+    state["held_notes"] = {nid: list(r) for nid, r in sorted(held.items())}
     append_conflicts(conflicts)
     if views_migrated:
         try:
@@ -2783,9 +2901,13 @@ def run_once(args, token: str, interval: Optional[int] = None, report: Optional[
             client.create_note = lambda *a, **kw: {"id": "dryrun"}
             client.delete_note = lambda *a, **kw: None
 
+        # Quiet period (T40) from the shared settings file, read for every pass.
+        settings, problems = tss.load_settings(settings_path())
+        for pr in problems:
+            log.warning(f"Task Sync settings: {pr}")
         try:
             summary = run_sync(client, state, target_note_id=getattr(args, "note_id", None),
-                               dry_run=args.dry_run)
+                               dry_run=args.dry_run, quiet_minutes=settings["quiet_minutes"])
             if args.dry_run:
                 print(summary["plan"])
         except KeyboardInterrupt:

@@ -1846,7 +1846,7 @@
     try { paintTlLine(await loadTaskLists()); } catch (_) { paintTlLine(null); }
   }
   function tlForm() {
-    return { interval_minutes: $('tlint').value, nudge_enabled: $('tlnudge').checked, min_gap_seconds: $('tlgap').value };
+    return { interval_minutes: $('tlint').value, nudge_enabled: $('tlnudge').checked, min_gap_seconds: $('tlgap').value, quiet_minutes: $('tlquiet').value };
   }
   function tlButtons() {
     $('tlsave').disabled = !tl || !canWrite() || !tl.shared;
@@ -1870,8 +1870,10 @@
     $('tlint').value = d.settings.interval_minutes;
     $('tlnudge').checked = d.settings.nudge_enabled;
     $('tlgap').value = d.settings.min_gap_seconds;
+    $('tlquiet').value = d.settings.quiet_minutes;
     $('tlinth').textContent = `${d.bounds.interval_minutes[0]} to ${d.bounds.interval_minutes[1]}`;
     $('tlgaph').textContent = `${d.bounds.min_gap_seconds[0]} to ${d.bounds.min_gap_seconds[1]}`;
+    $('tlquieth').textContent = `${d.bounds.quiet_minutes[0]} to ${d.bounds.quiet_minutes[1]}`;
     $('tlmsg').textContent = d.shared ? (d.problems.length ? 'Some saved values were not valid; Task Sync is using the defaults for them: ' + d.problems.join('; ') : '')
       : 'The shared folder is not set up on this server, so nothing can be saved.';
     tlButtons();
